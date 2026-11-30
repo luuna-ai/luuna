@@ -1199,6 +1199,11 @@ async fn pipeline(
     let others: Vec<PathBuf> = worktrees.values().map(|path| path.to_path_buf()).collect();
     let (sandbox, sandbox_status) =
         crate::agent_sandbox::for_session(state, &plan.project_id, &agent_worktree, &directory, &others);
+    // Recorded as its own event, as for writers, so the warning shows in
+    // the desktop timeline and the terminal event line (ADR 0072).
+    let mut recorded = sandbox_status.clone();
+    recorded["agent"] = json!("reviewer");
+    let _ = state.event(id, "agent.sandbox", recorded);
     let config = PiConfig {
         sandbox,
         program: state.config.pi_program.clone(),

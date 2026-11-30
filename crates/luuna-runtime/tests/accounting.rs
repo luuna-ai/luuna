@@ -755,8 +755,18 @@ async fn agents_run_in_the_os_sandbox_or_the_run_says_why_not() {
     assert_eq!(settled["evidence"]["status"], "reviewed", "{settled}");
     let events = harness.events(&id).await;
     let sandbox = of_type(&events, "agent.sandbox");
-    assert_eq!(sandbox.len(), 1, "{events:?}");
-    let status = &sandbox[0]["payload"];
+    // One for the writer and one for the reviewer, each standing alone so
+    // its warning is shown.
+    assert_eq!(sandbox.len(), 2, "{events:?}");
+    assert_eq!(sandbox[0]["payload"]["agent"], "writer");
+    assert_eq!(sandbox[1]["payload"]["agent"], "reviewer");
+    assert_eq!(
+        sandbox[0]["payload"]["status"],
+        sandbox[1]["payload"]["status"]
+    );
+    let mut status = sandbox[0]["payload"].clone();
+    status.as_object_mut().unwrap().remove("agent");
+    let status = &status;
     let probe = luuna_sandbox::launch::probe(luuna_sandbox::host_backend());
     match probe {
         Ok(()) => assert_eq!(status["status"], "on", "{status}"),

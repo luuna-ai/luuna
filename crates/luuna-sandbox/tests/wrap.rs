@@ -91,3 +91,28 @@ fn an_empty_command_is_refused() {
     );
     assert!(launch::wrap(&sandbox, &[], &[], &dir).is_err());
 }
+
+/// A `PATH` entry that is the home, or contains it, is never a toolchain
+/// grant; a tool folder inside the home still is.
+#[test]
+fn a_path_entry_as_broad_as_the_home_is_never_granted() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let home = root.join("home/dev");
+    let tools = home.join(".cargo/bin");
+    let worktree = root.join("worktree");
+    for dir in [&tools, &worktree] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let sandbox = plan(
+        "p",
+        &[("worktree".into(), worktree)],
+        &root.join("sandbox"),
+        Network::Open,
+        host_backend(),
+    );
+    let path = std::env::join_paths([&home, &root.join("home"), &tools]).unwrap();
+    let grants =
+        luuna_sandbox::path_toolchains(&path, &sandbox, &[], &[], std::slice::from_ref(&home));
+    assert_eq!(grants, vec![tools]);
+}

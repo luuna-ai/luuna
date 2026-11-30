@@ -337,8 +337,31 @@ pub fn toolchain_dirs(
     let Some(path) = std::env::var_os("PATH") else {
         return Vec::new();
     };
+    let homes: Vec<PathBuf> = ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter(|home| !home.is_empty())
+        .map(|home| {
+            std::fs::canonicalize(&home)
+                .map(|h| PathBuf::from(display(&h)))
+                .unwrap_or_else(|_| PathBuf::from(home))
+        })
+        .collect();
+    path_toolchains(&path, plan, covered, skipped_prefixes, &homes)
+}
+
+/// [`toolchain_dirs`] for a given `PATH` and home folders. A `PATH` entry
+/// that is a home folder or contains one is never granted: it would open
+/// `.ssh`, credentials and every other checkout to the sandbox.
+pub fn path_toolchains(
+    path: &std::ffi::OsStr,
+    plan: &SandboxPlan,
+    covered: &[&str],
+    skipped_prefixes: &[&str],
+    homes: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path) {
         if !dir.is_absolute() || !dir.is_dir() {
             continue;
         }
@@ -350,6 +373,7 @@ pub fn toolchain_dirs(
             || skipped_prefixes.iter().any(|root| inside(root))
             || plan.repositories.iter().any(|r| inside(&r.host_path))
             || inside(&plan.home)
+            || homes.iter().any(|home| home.starts_with(&dir))
             || out.iter().any(|seen| dir.starts_with(seen))
         {
             continue;

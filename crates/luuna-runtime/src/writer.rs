@@ -3207,7 +3207,9 @@ pub(crate) async fn writer_worker(
         &pi_dir,
         &producers,
     );
-    let _ = state.event(&job.run_id, "agent.sandbox", sandbox_status.clone());
+    let mut recorded = sandbox_status.clone();
+    recorded["agent"] = json!("writer");
+    let _ = state.event(&job.run_id, "agent.sandbox", recorded);
     let config = PiConfig {
         sandbox,
         program: state.config.pi_program.clone(),
