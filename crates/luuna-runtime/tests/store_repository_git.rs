@@ -1333,6 +1333,13 @@ async fn a_legacy_runtime_layout_migrates_and_a_linked_one_is_refused() {
         "{\"id\":\"private-outside-record\"}\n",
     )
     .unwrap();
+    // The layout upgrade would rename this file; through a link it must not.
+    fs::create_dir_all(outside.path().join("atlas")).unwrap();
+    fs::write(
+        outside.path().join("atlas/mulch.config.yaml"),
+        "outside: true\n",
+    )
+    .unwrap();
     let second = checkout(parent.path(), "app", Tracking::Ignored, &STORES).await;
     register_only(data.path(), &second);
     let workspace = data.path().join("components/projects/app");
@@ -1349,6 +1356,8 @@ async fn a_legacy_runtime_layout_migrates_and_a_linked_one_is_refused() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(!contains(&second.join(".luuna"), "private-outside-record"));
     assert_eq!(store_file(data.path()), None);
+    assert!(outside.path().join("atlas/mulch.config.yaml").is_file());
+    assert!(!outside.path().join("atlas/config.yaml").exists());
 }
 
 /// ADR 0073: when the mode cannot be written last, the checkout is put back

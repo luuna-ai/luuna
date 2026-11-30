@@ -546,9 +546,21 @@ pub async fn migrate(
     .path()
     .to_owned();
     // Every folder from the data folder down to each store must be a real
-    // folder: a link anywhere would copy records from outside the store.
-    let real_dir = |path: &FsPath| {
-        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    // folder: a link anywhere would copy records from outside the store, and
+    // the layout upgrade below would rename files through it. Only a missing
+    // folder counts as absent; any other error refuses the migration, so
+    // unreadable stores are never treated as empty.
+    let inspect = |path: &FsPath, what: &str| -> Result<bool, ApiError> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err(conflict(format!(
+                "The runtime {what} is a link or not a folder; nothing was migrated"
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(conflict(format!(
+                "The runtime {what} cannot be read; nothing was migrated"
+            ))),
+        }
     };
     let mut ancestor = state.config.data_dir.clone();
     for part in workspace
@@ -557,37 +569,31 @@ pub async fn migrate(
         .components()
     {
         ancestor.push(part);
-        if std::fs::symlink_metadata(&ancestor).is_ok() && !real_dir(&ancestor) {
-            return Err(conflict(
-                "The runtime store's folder is a link or not a folder; nothing was migrated",
-            ));
-        }
+        inspect(&ancestor, "store's folder")?;
     }
+    let source = workspace.join(".luuna");
+    let check_stores = || -> Result<Vec<&'static str>, ApiError> {
+        let mut present = Vec::new();
+        if inspect(&source, "store's .luuna")? {
+            for component in STORES {
+                if inspect(&source.join(component), &format!("{component} store"))? {
+                    present.push(component);
+                }
+            }
+        }
+        Ok(present)
+    };
+    // Checked before the layout upgrade, which renames files in place, and
+    // again after it.
+    check_stores()?;
     // A store still in the pre-ADR-0028 layout is upgraded first, exactly as
     // any component call would, so its records are not left behind.
-    if real_dir(&workspace) {
+    if inspect(&workspace, "store's folder")? {
         luuna_components::adopt_legacy_layout(&workspace).map_err(|_| {
             conflict("The runtime store's older layout could not be upgraded; nothing was migrated")
         })?;
     }
-    let source = workspace.join(".luuna");
-    if std::fs::symlink_metadata(&source).is_ok() && !real_dir(&source) {
-        return Err(conflict(
-            "The runtime store's .luuna is a link or not a folder; nothing was migrated",
-        ));
-    }
-    let mut present: Vec<&str> = Vec::new();
-    for component in STORES {
-        match std::fs::symlink_metadata(source.join(component)) {
-            Ok(_) if real_dir(&source.join(component)) => present.push(component),
-            Ok(_) => {
-                return Err(conflict(format!(
-                    "The runtime {component} store is a link or not a folder; nothing was migrated"
-                )))
-            }
-            Err(_) => {}
-        }
-    }
+    let present = check_stores()?;
     let luuna = checkout.join(".luuna");
     let staging = checkout
         .join(".git")
