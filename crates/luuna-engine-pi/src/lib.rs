@@ -238,8 +238,9 @@ fn canonical(path: &Path) -> Option<PathBuf> {
         .map(|real| PathBuf::from(luuna_sandbox::display(&real)))
 }
 
-fn package_or_parent(real: &Path) -> Option<PathBuf> {
-    real.ancestors()
+fn package_or_parent(real: &Path, homes: &[PathBuf]) -> Option<PathBuf> {
+    let grant = real
+        .ancestors()
         .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
         .map(Path::to_path_buf)
         .or_else(|| {
@@ -249,7 +250,29 @@ fn package_or_parent(real: &Path) -> Option<PathBuf> {
                 real.parent().map(Path::to_path_buf)
             }
         })
-        .filter(|dir| dir.parent().is_some())
+        .filter(|dir| dir.parent().is_some())?;
+    // A launcher kept loose in the home folder must not open the whole home
+    // (.ssh, other checkouts, Pi's own credentials): only the file itself is
+    // granted, and a folder that broad is not granted at all.
+    if too_broad(&grant, homes) {
+        return (!real.is_dir()).then(|| real.to_path_buf());
+    }
+    Some(grant)
+}
+
+/// The user's home folders, by their real paths.
+fn user_homes() -> Vec<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .filter(|home| !home.is_empty())
+        .map(|home| canonical(Path::new(&home)).unwrap_or_else(|| PathBuf::from(&home)))
+        .collect()
+}
+
+/// A home folder, or a folder that contains one.
+fn too_broad(dir: &Path, homes: &[PathBuf]) -> bool {
+    homes.iter().any(|home| home.starts_with(dir))
 }
 
 fn add_once(list: &mut Vec<PathBuf>, dir: Option<PathBuf>) {
@@ -261,6 +284,10 @@ fn add_once(list: &mut Vec<PathBuf>, dir: Option<PathBuf>) {
 }
 
 pub fn launcher_grants(program: &Path, launcher_args: &[String]) -> LauncherGrants {
+    grants_for(program, launcher_args, &user_homes())
+}
+
+fn grants_for(program: &Path, launcher_args: &[String], homes: &[PathBuf]) -> LauncherGrants {
     let bare = matches!(
         program.components().collect::<Vec<_>>()[..],
         [Component::Normal(_)]
@@ -279,12 +306,15 @@ pub fn launcher_grants(program: &Path, launcher_args: &[String]) -> LauncherGran
     };
     add_once(
         &mut grants.read,
-        resolved.as_deref().and_then(package_or_parent),
+        resolved
+            .as_deref()
+            .and_then(|real| package_or_parent(real, homes)),
     );
     let node = luuna_sandbox::find_on_path("node").and_then(|node| canonical(&node));
     add_once(
         &mut grants.read,
-        node.as_deref().and_then(package_or_parent),
+        node.as_deref()
+            .and_then(|real| package_or_parent(real, homes)),
     );
     let mut auth_file_next = false;
     for arg in launcher_args {
@@ -295,8 +325,13 @@ pub fn launcher_grants(program: &Path, launcher_args: &[String]) -> LauncherGran
             None
         };
         match (&real, auth_file_next) {
-            (Some(real), true) => add_once(&mut grants.write, real.parent().map(Path::to_path_buf)),
-            (Some(real), false) => add_once(&mut grants.read, package_or_parent(real)),
+            // The auth folder is writable; an auth file loose in the home
+            // only gets read access, never the home itself.
+            (Some(real), true) => match real.parent().filter(|dir| !too_broad(dir, homes)) {
+                Some(dir) => add_once(&mut grants.write, Some(dir.to_path_buf())),
+                None => add_once(&mut grants.read, Some(real.clone())),
+            },
+            (Some(real), false) => add_once(&mut grants.read, package_or_parent(real, homes)),
             _ => {}
         }
         auth_file_next = arg == "--luuna-auth-file";
@@ -1600,6 +1635,35 @@ async fn probe_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_loose_in_the_home_never_opens_the_home() {
+        let home = std::env::temp_dir().join(format!("luuna-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
+        std::fs::write(home.join("pi-launch.mjs"), "").unwrap();
+        std::fs::write(home.join("auth.json"), "{}").unwrap();
+        let args = vec![
+            home.join("pi-launch.mjs").to_string_lossy().into_owned(),
+            "--luuna-auth-file".to_owned(),
+            home.join("auth.json").to_string_lossy().into_owned(),
+            "--luuna-pi-root".to_owned(),
+            home.to_string_lossy().into_owned(),
+        ];
+        let grants = grants_for(Path::new("/bin/sh"), &args, std::slice::from_ref(&home));
+        assert!(
+            grants.read.contains(&home.join("pi-launch.mjs")),
+            "{grants:?}"
+        );
+        assert!(grants.read.contains(&home.join("auth.json")), "{grants:?}");
+        for dir in grants.read.iter().chain(&grants.write) {
+            assert!(!home.starts_with(dir), "{dir:?} would expose the home");
+        }
+        assert!(grants.write.is_empty(), "{grants:?}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
