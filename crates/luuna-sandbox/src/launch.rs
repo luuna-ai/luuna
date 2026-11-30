@@ -233,6 +233,33 @@ pub fn revoke(plan: &SandboxPlan, extra: &[PathBuf]) -> Result<(), SandboxError>
     }
 }
 
+/// `PATH` with each folder at its real location: toolchains are granted at
+/// their canonical paths, so a linked `PATH` entry would not resolve inside
+/// the sandbox.
+pub fn real_path_entries(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in std::env::split_paths(path) {
+        let entry = if entry.is_absolute() {
+            std::fs::canonicalize(&entry)
+                .map(|real| PathBuf::from(crate::display(&real)))
+                .unwrap_or(entry)
+        } else {
+            entry
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    std::env::join_paths(entries).ok()
+}
+
+fn with_real_path(mut environment: Vec<(String, String)>) -> Vec<(String, String)> {
+    if let Some(path) = std::env::var_os("PATH").and_then(|path| real_path_entries(&path)) {
+        environment.push(("PATH".into(), path.to_string_lossy().into_owned()));
+    }
+    environment
+}
+
 /// A command rewritten to run inside a plan's sandbox, for a caller that
 /// starts and supervises the process itself (the runtime's agents, ADR 0072).
 /// The caller still chooses the environment; `environment` lists the values
@@ -274,7 +301,7 @@ pub fn wrap(
                 program,
                 args: argv[1..].to_vec(),
                 // The host's temporary folder is not mounted; /tmp is private.
-                environment: vec![("TMPDIR".into(), "/tmp".into())],
+                environment: with_real_path(vec![("TMPDIR".into(), "/tmp".into())]),
             })
         }
         Backend::Seatbelt => {
@@ -304,7 +331,10 @@ pub fn wrap(
             Ok(Wrapped {
                 program: PathBuf::from(seatbelt::SANDBOX_EXEC),
                 args,
-                environment: vec![("TMPDIR".into(), temp.to_string_lossy().into_owned())],
+                environment: with_real_path(vec![(
+                    "TMPDIR".into(),
+                    temp.to_string_lossy().into_owned(),
+                )]),
             })
         }
         _ => Err(SandboxError::Unavailable(
@@ -392,6 +422,24 @@ mod resolver_tests {
             !grants.iter().any(|g| g.ends_with("hosts")),
             "a file under the mounts needs no grant"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    #[test]
+    fn linked_path_entries_are_given_at_their_real_location() {
+        let root = std::env::temp_dir().join(format!("luuna-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("toolchain/bin")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        std::os::unix::fs::symlink(root.join("toolchain"), root.join("tools")).unwrap();
+        let path = std::env::join_paths([root.join("tools/bin"), "/usr/bin".into()]).unwrap();
+        let real = super::real_path_entries(&path).unwrap();
+        let entries: Vec<_> = std::env::split_paths(&real).collect();
+        assert_eq!(entries[0], root.join("toolchain/bin"));
+        assert_eq!(entries.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
