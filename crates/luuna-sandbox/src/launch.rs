@@ -29,12 +29,61 @@ fn command_or_default(command: &[String]) -> Vec<String> {
 }
 
 /// Read-only toolchain directories for the Unix backends.
+/// Files name resolution reads. They live under /etc, which is mounted, but a
+/// host may link them elsewhere: systemd-resolved points /etc/resolv.conf into
+/// /run, which is not mounted.
+const RESOLVER_FILES: &[&str] = &["/etc/resolv.conf", "/etc/hosts"];
+
+/// Every hop of each link in `files` that lies outside the `covered` mounts,
+/// so the link still resolves inside the sandbox. Only those files are
+/// granted, read-only, never the folders around them.
+fn link_targets_outside(files: &[&str], covered: &[&str]) -> Vec<PathBuf> {
+    let inside = |path: &Path| covered.iter().any(|root| path.starts_with(root));
+    let mut grants = Vec::new();
+    for file in files {
+        let mut current = PathBuf::from(file);
+        for _ in 0..8 {
+            let Ok(target) = std::fs::read_link(&current) else {
+                break;
+            };
+            let next = match current.parent() {
+                Some(parent) if target.is_relative() => parent.join(&target),
+                _ => target,
+            };
+            // Normalize "..", which a relative link usually holds.
+            let mut normal = PathBuf::new();
+            for part in next.components() {
+                match part {
+                    std::path::Component::ParentDir => {
+                        normal.pop();
+                    }
+                    std::path::Component::CurDir => {}
+                    other => normal.push(other),
+                }
+            }
+            current = normal;
+            if !inside(&current) && current.exists() && !grants.contains(&current) {
+                grants.push(current.clone());
+            }
+        }
+        if let Ok(real) = std::fs::canonicalize(file) {
+            if !inside(&real) && real.is_file() && !grants.contains(&real) {
+                grants.push(real);
+            }
+        }
+    }
+    grants
+}
+
 fn unix_toolchains(plan: &SandboxPlan, extra: &[PathBuf]) -> Vec<PathBuf> {
     let (covered, skipped): (&[&str], &[&str]) = match plan.backend {
         Backend::Bwrap => (bwrap::SYSTEM_RO_MOUNTS, bwrap::SKIPPED_PREFIXES),
         _ => (seatbelt::SYSTEM_READ_SUBPATHS, &[]),
     };
     let mut dirs = toolchain_dirs(plan, covered, skipped);
+    if plan.backend == Backend::Bwrap {
+        dirs.extend(link_targets_outside(RESOLVER_FILES, covered));
+    }
     // An extra grant may be a single file, such as a CA bundle.
     dirs.extend(
         extra
@@ -184,6 +233,33 @@ pub fn revoke(plan: &SandboxPlan, extra: &[PathBuf]) -> Result<(), SandboxError>
     }
 }
 
+/// `PATH` with each folder at its real location: toolchains are granted at
+/// their canonical paths, so a linked `PATH` entry would not resolve inside
+/// the sandbox.
+pub fn real_path_entries(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in std::env::split_paths(path) {
+        let entry = if entry.is_absolute() {
+            std::fs::canonicalize(&entry)
+                .map(|real| PathBuf::from(crate::display(&real)))
+                .unwrap_or(entry)
+        } else {
+            entry
+        };
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    std::env::join_paths(entries).ok()
+}
+
+fn with_real_path(mut environment: Vec<(String, String)>) -> Vec<(String, String)> {
+    if let Some(path) = std::env::var_os("PATH").and_then(|path| real_path_entries(&path)) {
+        environment.push(("PATH".into(), path.to_string_lossy().into_owned()));
+    }
+    environment
+}
+
 /// A command rewritten to run inside a plan's sandbox, for a caller that
 /// starts and supervises the process itself (the runtime's agents, ADR 0072).
 /// The caller still chooses the environment; `environment` lists the values
@@ -225,7 +301,7 @@ pub fn wrap(
                 program,
                 args: argv[1..].to_vec(),
                 // The host's temporary folder is not mounted; /tmp is private.
-                environment: vec![("TMPDIR".into(), "/tmp".into())],
+                environment: with_real_path(vec![("TMPDIR".into(), "/tmp".into())]),
             })
         }
         Backend::Seatbelt => {
@@ -255,7 +331,10 @@ pub fn wrap(
             Ok(Wrapped {
                 program: PathBuf::from(seatbelt::SANDBOX_EXEC),
                 args,
-                environment: vec![("TMPDIR".into(), temp.to_string_lossy().into_owned())],
+                environment: with_real_path(vec![(
+                    "TMPDIR".into(),
+                    temp.to_string_lossy().into_owned(),
+                )]),
             })
         }
         _ => Err(SandboxError::Unavailable(
@@ -303,5 +382,64 @@ pub fn probe(backend: Backend) -> Result<(), String> {
             ))
         }
         Err(error) => Err(format!("the sandbox cannot start here: {error}")),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod resolver_tests {
+    use super::link_targets_outside;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_resolver_link_out_of_the_mounts_grants_only_its_targets() {
+        let root = std::env::temp_dir().join(format!("luuna-resolv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let etc = root.join("etc");
+        let run = root.join("run/systemd/resolve");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("stub-resolv.conf"), "nameserver 127.0.0.53\n").unwrap();
+        std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n").unwrap();
+        std::os::unix::fs::symlink(
+            "../run/systemd/resolve/stub-resolv.conf",
+            etc.join("resolv.conf"),
+        )
+        .unwrap();
+        let resolv = etc.join("resolv.conf").to_string_lossy().into_owned();
+        let hosts = etc.join("hosts").to_string_lossy().into_owned();
+        let covered = etc.to_string_lossy().into_owned();
+        let grants = link_targets_outside(&[resolv.as_str(), hosts.as_str()], &[covered.as_str()]);
+        let real_root = std::fs::canonicalize(&root).unwrap();
+        let expected: PathBuf = real_root.join("run/systemd/resolve/stub-resolv.conf");
+        assert!(grants
+            .iter()
+            .any(|g| std::fs::canonicalize(g).unwrap() == expected));
+        assert!(
+            grants.iter().all(|g| g.is_file()),
+            "only files are granted: {grants:?}"
+        );
+        assert!(
+            !grants.iter().any(|g| g.ends_with("hosts")),
+            "a file under the mounts needs no grant"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod path_tests {
+    #[test]
+    fn linked_path_entries_are_given_at_their_real_location() {
+        let root = std::env::temp_dir().join(format!("luuna-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("toolchain/bin")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        std::os::unix::fs::symlink(root.join("toolchain"), root.join("tools")).unwrap();
+        let path = std::env::join_paths([root.join("tools/bin"), "/usr/bin".into()]).unwrap();
+        let real = super::real_path_entries(&path).unwrap();
+        let entries: Vec<_> = std::env::split_paths(&real).collect();
+        assert_eq!(entries[0], root.join("toolchain/bin"));
+        assert_eq!(entries.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

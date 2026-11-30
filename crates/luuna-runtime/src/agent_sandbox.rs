@@ -41,6 +41,20 @@ fn backend_name(backend: Backend) -> &'static str {
     }
 }
 
+/// The real spelling of an agent-facing folder, created if missing: every
+/// path an agent is given (its working folder, configuration folder, scope
+/// roots, extensions) uses it, so a link in the data folder never leaves the
+/// agent a path the sandbox does not bind. Falls back to `path` as given.
+pub fn real_path(path: &Path) -> PathBuf {
+    canonical(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// [`real_path`] for a folder the session owns, creating it first.
+pub fn real_dir(path: &Path) -> PathBuf {
+    let _ = std::fs::create_dir_all(path);
+    real_path(path)
+}
+
 fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path).map(|p| PathBuf::from(luuna_sandbox::display(&p)))
 }

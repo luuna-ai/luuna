@@ -49,8 +49,11 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         &session,
     )
     .unwrap();
+    // The engine starts agents in the worktree; bwrap also changes into the
+    // plan's working folder, `sandbox-exec` keeps the caller's.
     let output = Command::new(&wrapped.program)
         .args(&wrapped.args)
+        .current_dir(&worktree)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .envs(wrapped.environment.iter().cloned())
@@ -69,7 +72,10 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         "session\n"
     );
     assert!(stdout.starts_with("certificate"), "{stdout}");
-    assert_eq!(stdout.lines().last().unwrap(), worktree.to_string_lossy());
+    assert_eq!(
+        std::fs::canonicalize(stdout.lines().last().unwrap()).unwrap(),
+        std::fs::canonicalize(&worktree).unwrap()
+    );
 }
 
 #[test]
@@ -84,4 +90,29 @@ fn an_empty_command_is_refused() {
         host_backend(),
     );
     assert!(launch::wrap(&sandbox, &[], &[], &dir).is_err());
+}
+
+/// A `PATH` entry that is the home, or contains it, is never a toolchain
+/// grant; a tool folder inside the home still is.
+#[test]
+fn a_path_entry_as_broad_as_the_home_is_never_granted() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let home = root.join("home/dev");
+    let tools = home.join(".cargo/bin");
+    let worktree = root.join("worktree");
+    for dir in [&tools, &worktree] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let sandbox = plan(
+        "p",
+        &[("worktree".into(), worktree)],
+        &root.join("sandbox"),
+        Network::Open,
+        host_backend(),
+    );
+    let path = std::env::join_paths([&home, &root.join("home"), &tools]).unwrap();
+    let grants =
+        luuna_sandbox::path_toolchains(&path, &sandbox, &[], &[], std::slice::from_ref(&home));
+    assert_eq!(grants, vec![tools]);
 }
