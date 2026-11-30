@@ -58,6 +58,20 @@ async fn main() -> std::process::ExitCode {
             }
         };
     }
+    // Credentials (ADR 0070): before the relaunch, so nothing saved is in the
+    // environment yet and `status` shows the real source of each value.
+    if argv.first().map(String::as_str) == Some("auth") {
+        return match luuna_tui::setup::auth(&argv[1..]) {
+            Ok(text) => {
+                print!("{text}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Luuna credentials: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if argv.first().map(String::as_str) == Some("config") {
         let result = (|| {
             let path = luuna_tui::config::path()

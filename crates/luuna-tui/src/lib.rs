@@ -6,6 +6,7 @@ pub mod client;
 pub mod commands;
 pub mod components;
 pub mod config;
+pub mod credentials;
 pub mod detect;
 pub mod failures;
 pub mod form;
