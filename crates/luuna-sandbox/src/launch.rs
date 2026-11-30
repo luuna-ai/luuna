@@ -29,12 +29,61 @@ fn command_or_default(command: &[String]) -> Vec<String> {
 }
 
 /// Read-only toolchain directories for the Unix backends.
+/// Files name resolution reads. They live under /etc, which is mounted, but a
+/// host may link them elsewhere: systemd-resolved points /etc/resolv.conf into
+/// /run, which is not mounted.
+const RESOLVER_FILES: &[&str] = &["/etc/resolv.conf", "/etc/hosts"];
+
+/// Every hop of each link in `files` that lies outside the `covered` mounts,
+/// so the link still resolves inside the sandbox. Only those files are
+/// granted, read-only, never the folders around them.
+fn link_targets_outside(files: &[&str], covered: &[&str]) -> Vec<PathBuf> {
+    let inside = |path: &Path| covered.iter().any(|root| path.starts_with(root));
+    let mut grants = Vec::new();
+    for file in files {
+        let mut current = PathBuf::from(file);
+        for _ in 0..8 {
+            let Ok(target) = std::fs::read_link(&current) else {
+                break;
+            };
+            let next = match current.parent() {
+                Some(parent) if target.is_relative() => parent.join(&target),
+                _ => target,
+            };
+            // Normalize "..", which a relative link usually holds.
+            let mut normal = PathBuf::new();
+            for part in next.components() {
+                match part {
+                    std::path::Component::ParentDir => {
+                        normal.pop();
+                    }
+                    std::path::Component::CurDir => {}
+                    other => normal.push(other),
+                }
+            }
+            current = normal;
+            if !inside(&current) && current.exists() && !grants.contains(&current) {
+                grants.push(current.clone());
+            }
+        }
+        if let Ok(real) = std::fs::canonicalize(file) {
+            if !inside(&real) && real.is_file() && !grants.contains(&real) {
+                grants.push(real);
+            }
+        }
+    }
+    grants
+}
+
 fn unix_toolchains(plan: &SandboxPlan, extra: &[PathBuf]) -> Vec<PathBuf> {
     let (covered, skipped): (&[&str], &[&str]) = match plan.backend {
         Backend::Bwrap => (bwrap::SYSTEM_RO_MOUNTS, bwrap::SKIPPED_PREFIXES),
         _ => (seatbelt::SYSTEM_READ_SUBPATHS, &[]),
     };
     let mut dirs = toolchain_dirs(plan, covered, skipped);
+    if plan.backend == Backend::Bwrap {
+        dirs.extend(link_targets_outside(RESOLVER_FILES, covered));
+    }
     // An extra grant may be a single file, such as a CA bundle.
     dirs.extend(
         extra
@@ -303,5 +352,46 @@ pub fn probe(backend: Backend) -> Result<(), String> {
             ))
         }
         Err(error) => Err(format!("the sandbox cannot start here: {error}")),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod resolver_tests {
+    use super::link_targets_outside;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_resolver_link_out_of_the_mounts_grants_only_its_targets() {
+        let root = std::env::temp_dir().join(format!("luuna-resolv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let etc = root.join("etc");
+        let run = root.join("run/systemd/resolve");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("stub-resolv.conf"), "nameserver 127.0.0.53\n").unwrap();
+        std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n").unwrap();
+        std::os::unix::fs::symlink(
+            "../run/systemd/resolve/stub-resolv.conf",
+            etc.join("resolv.conf"),
+        )
+        .unwrap();
+        let resolv = etc.join("resolv.conf").to_string_lossy().into_owned();
+        let hosts = etc.join("hosts").to_string_lossy().into_owned();
+        let covered = etc.to_string_lossy().into_owned();
+        let grants = link_targets_outside(&[resolv.as_str(), hosts.as_str()], &[covered.as_str()]);
+        let real_root = std::fs::canonicalize(&root).unwrap();
+        let expected: PathBuf = real_root.join("run/systemd/resolve/stub-resolv.conf");
+        assert!(grants
+            .iter()
+            .any(|g| std::fs::canonicalize(g).unwrap() == expected));
+        assert!(
+            grants.iter().all(|g| g.is_file()),
+            "only files are granted: {grants:?}"
+        );
+        assert!(
+            !grants.iter().any(|g| g.ends_with("hosts")),
+            "a file under the mounts needs no grant"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

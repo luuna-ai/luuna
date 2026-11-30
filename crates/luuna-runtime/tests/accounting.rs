@@ -35,6 +35,9 @@ impl Harness {
     fn with_pi(script: PathBuf) -> Self {
         let root =
             std::env::temp_dir().join(format!("luuna-accounting-test-{}", uuid::Uuid::new_v4()));
+        Self::at(root, script)
+    }
+    fn at(root: PathBuf, script: PathBuf) -> Self {
         let state = AppState::open(RuntimeConfig {
             data_dir: root.clone(),
             pi_program: python().into(),
@@ -770,6 +773,37 @@ async fn agents_run_in_the_os_sandbox_or_the_run_says_why_not() {
     assert_eq!(spawned[0]["payload"]["sandbox"], *status);
     let review = of_type(&events, "review.started");
     assert_eq!(review[0]["payload"]["sandbox"]["status"], status["status"]);
+}
+
+/// ADR 0072: a data folder reached through a link still gives the agent only
+/// paths the sandbox binds, so the session starts and is reviewed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_data_folder_gives_agents_only_real_paths() {
+    let real = std::env::temp_dir().join(format!("luuna-linked-real-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&real).unwrap();
+    let link = std::env::temp_dir().join(format!("luuna-linked-{}", uuid::Uuid::new_v4()));
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut harness = Harness::at(link.clone(), mock_pi());
+    harness.state = harness.state.clone().with_agent_sandbox(true);
+    harness.app = router(harness.state.clone());
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), vec![passing_check()]).await;
+    let id = harness.implemented("review_retry", json!({})).await;
+    assert_eq!(harness.validate(&id, false).await.0, StatusCode::ACCEPTED);
+    let settled = harness.candidate_settled(&id).await;
+    assert_eq!(settled["evidence"]["status"], "reviewed", "{settled}");
+    let events = harness.events(&id).await;
+    let spawned = of_type(&events, "pi.spawned");
+    let link = link.to_string_lossy().into_owned();
+    for path in [
+        spawned[0]["payload"]["scope_guard"].as_str().unwrap(),
+        spawned[0]["payload"]["scope"]["root"].as_str().unwrap(),
+    ] {
+        assert!(!path.starts_with(&link), "{path} keeps the linked spelling");
+    }
+    let _ = fs::remove_dir_all(&real);
+    let _ = fs::remove_file(&link);
 }
 
 /// ADR 0071/0072: only a trusted `.luuna/config.toml` turns the sandbox off,
