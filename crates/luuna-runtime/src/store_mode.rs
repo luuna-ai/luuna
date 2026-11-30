@@ -593,6 +593,19 @@ pub async fn migrate(
             conflict("The runtime store's older layout could not be upgraded; nothing was migrated")
         })?;
     }
+    // The upgrade leaves a legacy folder in place when the current one also
+    // exists; records only in it would be left behind, so that is refused
+    // until it is resolved.
+    for legacy in [".seeds", ".mulch", ".canopy"] {
+        if inspect(
+            &workspace.join(legacy),
+            &format!("store's older {legacy} folder"),
+        )? {
+            return Err(conflict(format!(
+                "The runtime store has both an older {legacy} folder and its current one; resolve it before migrating. Nothing was migrated"
+            )));
+        }
+    }
     let present = check_stores()?;
     let luuna = checkout.join(".luuna");
     let staging = checkout

@@ -1323,6 +1323,31 @@ async fn a_legacy_runtime_layout_migrates_and_a_linked_one_is_refused() {
         "legacy-ticket-marker"
     ));
 
+    // Both an older .seeds and a current missions store: ambiguous, refused.
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let both = checkout(parent.path(), "app", Tracking::Ignored, &STORES).await;
+    register_only(data.path(), &both);
+    let workspace = data.path().join("components/projects/app");
+    fs::create_dir_all(workspace.join(".seeds")).unwrap();
+    fs::write(
+        workspace.join(".seeds/issues.jsonl"),
+        "{\"id\":\"only-in-legacy\"}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(workspace.join(".luuna/missions")).unwrap();
+    let app = serve(data.path());
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/store-mode/migrate",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(store_file(data.path()), None);
+    assert!(workspace.join(".seeds/issues.jsonl").is_file());
+
     // A second project whose runtime .luuna is a link to records elsewhere.
     let parent = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
