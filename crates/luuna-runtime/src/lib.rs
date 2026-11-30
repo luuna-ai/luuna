@@ -219,6 +219,9 @@ pub struct AppState {
     default_store: DefaultStore,
     /// Whether a checkout's `.luuna/` changes are committed (ADR 0068).
     store_auto_commit: bool,
+    /// Whether agent sessions run in the OS sandbox (ADR 0072). The service
+    /// binary always turns it on; only an in-process router starts without it.
+    agent_sandbox: bool,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
     shutdown_requested: Arc<Notify>,
     admission: Arc<RwLock<()>>,
@@ -261,6 +264,7 @@ fn restrict_to_owner(directory: &std::path::Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+mod agent_sandbox;
 mod baselines;
 mod candidates;
 pub mod data_dir;
@@ -363,6 +367,7 @@ impl AppState {
             listen_port: None,
             default_store: DefaultStore::Runtime,
             store_auto_commit: false,
+            agent_sandbox: false,
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutdown_requested: Arc::new(Notify::new()),
             admission: Arc::new(RwLock::new(())),
@@ -392,6 +397,18 @@ impl AppState {
     pub fn with_store_auto_commit(mut self, enabled: bool) -> Self {
         self.store_auto_commit = enabled;
         self
+    }
+
+    /// Runs every agent session in the OS sandbox (ADR 0072). The service
+    /// binary always sets it; a trusted `.luuna/config.toml` is the only way
+    /// out for a project.
+    pub fn with_agent_sandbox(mut self, enabled: bool) -> Self {
+        self.agent_sandbox = enabled;
+        self
+    }
+
+    pub(crate) fn agent_sandbox_enabled(&self) -> bool {
+        self.agent_sandbox
     }
 
     /// The address the service binary bound, so the doctor route can say
@@ -1508,6 +1525,7 @@ async fn run_worker(
         return;
     }
     let config = PiConfig {
+        sandbox: None,
         program: state.config.pi_program.clone(),
         launcher_args: state.config.pi_launcher_args.clone(),
         cwd: state

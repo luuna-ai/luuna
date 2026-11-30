@@ -3141,6 +3141,10 @@ pub(crate) async fn writer_worker(
         "worktree.created",
         json!({"lease_id": lease_id, "repository_id": repository_id, "path": lease.path, "base_commit": base}),
     );
+    // The agent is given only real spellings, so a link in the data folder
+    // cannot leave it a path the sandbox does not bind (ADR 0072).
+    let pi_dir = crate::agent_sandbox::real_dir(&attempt_dir.join("pi"));
+    let agent_worktree = crate::agent_sandbox::real_path(&worktree);
     // Installation also yields to cancellation: a stalled guard write must not
     // hold a cancelled attempt until the deadline.
     let installed = tokio::select! {
@@ -3148,7 +3152,7 @@ pub(crate) async fn writer_worker(
         _ = cancel.changed() => {
             return settle(&state, state.stop_attempt_state(), state.stop_run_state(), Some((&lease_id, LeaseState::Released, None)), &state.stop_reason("cancelled during startup; worktree preserved"), spent(started));
         }
-        installed = install_guard_by(attempt_dir.join("pi"), deadline) => installed,
+        installed = install_guard_by(pi_dir.clone(), deadline) => installed,
     };
     let guard = match installed {
         Ok(Some(path)) => path,
@@ -3182,20 +3186,41 @@ pub(crate) async fn writer_worker(
         tools.extend(["edit", "write"].map(String::from));
     }
     let scope = json!({
-        "root": worktree.to_string_lossy(),
+        "root": agent_worktree.to_string_lossy(),
         "paths": job.task.paths,
         "operations": job.task.operations,
     });
+    let producers: Vec<PathBuf> = job
+        .graph
+        .iter()
+        .flat_map(|graph| {
+            graph
+                .producers
+                .iter()
+                .map(|(_, _, _, path)| PathBuf::from(path))
+        })
+        .collect();
+    let (sandbox, sandbox_status) = crate::agent_sandbox::for_session(
+        &state,
+        &job.plan.project_id,
+        &agent_worktree,
+        &pi_dir,
+        &producers,
+    );
+    let mut recorded = sandbox_status.clone();
+    recorded["agent"] = json!("writer");
+    let _ = state.event(&job.run_id, "agent.sandbox", recorded);
     let config = PiConfig {
+        sandbox,
         program: state.config.pi_program.clone(),
         launcher_args: state.config.pi_launcher_args.clone(),
-        cwd: worktree.clone(),
-        config_dir: attempt_dir.join("pi"),
+        cwd: agent_worktree.clone(),
+        config_dir: pi_dir.clone(),
         provider: job.provider.clone(),
         model: job.model.clone(),
         profile: SessionProfile::Writer(WriterProfile {
             tools: tools.clone(),
-            system_prompt: writer_system_prompt(&job, &worktree),
+            system_prompt: writer_system_prompt(&job, &agent_worktree),
             extensions: vec![guard.clone()],
             environment: std::iter::once(("LUUNA_SCOPE_JSON".to_owned(), scope.to_string()))
                 .chain(job.graph.iter().flat_map(GraphContext::environment))
@@ -3229,7 +3254,7 @@ pub(crate) async fn writer_worker(
     let _ = state.event(
         &job.run_id,
         "pi.spawned",
-        json!({"pid": process.pid(), "pi_version": PI_VERSION, "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured}),
+        json!({"pid": process.pid(), "pi_version": PI_VERSION, "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
     );
     let budgets = job.plan.budgets.clone();
     let previous_usage = match state

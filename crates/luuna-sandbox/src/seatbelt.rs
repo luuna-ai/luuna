@@ -20,7 +20,20 @@ pub const SYSTEM_READ_SUBPATHS: &[&str] = &[
     "/dev",
 ];
 
+/// The `lu sbx` profile: an interactive shell also gets the shared
+/// temporary folders, as other macOS tools expect.
 pub fn profile(plan: &SandboxPlan, toolchains: &[PathBuf]) -> String {
+    render(plan, toolchains, true)
+}
+
+/// An agent's profile (ADR 0072): no shared temporary folder, whose other
+/// files belong to other programs and sessions; the agent's `TMPDIR` is a
+/// folder inside its own home.
+pub fn agent_profile(plan: &SandboxPlan, toolchains: &[PathBuf]) -> String {
+    render(plan, toolchains, false)
+}
+
+fn render(plan: &SandboxPlan, toolchains: &[PathBuf], shared_temp: bool) -> String {
     let mut lines = vec![
         ";; Luuna project sandbox (ADR 0036)".to_owned(),
         "(version 1)".into(),
@@ -51,7 +64,13 @@ pub fn profile(plan: &SandboxPlan, toolchains: &[PathBuf]) -> String {
         .repositories
         .iter()
         .map(|r| r.host_path.as_str())
-        .chain([plan.home.as_str(), "/private/tmp", "/private/var/folders"])
+        .chain([plan.home.as_str()])
+        .chain(
+            shared_temp
+                .then_some(["/private/tmp", "/private/var/folders"])
+                .into_iter()
+                .flatten(),
+        )
     {
         lines.push(writable.replace("{}", &quoted(path)));
     }
@@ -100,5 +119,12 @@ mod tests {
         assert!(text.contains(r#"(allow file-read* (subpath "/Users/dev/.cargo/bin"))"#));
         assert!(!text.contains("(allow network*)"));
         assert!(!text.contains(r#"(subpath "/Users/dev")"#));
+        assert!(text.contains("/private/var/folders"));
+        let agent = agent_profile(&plan, &[]);
+        assert!(
+            !agent.contains("/private/tmp") && !agent.contains("/private/var/folders"),
+            "{agent}"
+        );
+        assert!(agent.contains(r#"(allow file-read* file-write* (subpath "/Users/dev/Library/Luuna/sandboxes/p/home"))"#));
     }
 }

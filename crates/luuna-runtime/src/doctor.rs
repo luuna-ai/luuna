@@ -81,6 +81,8 @@ pub struct DoctorProbes {
     /// the environment, yet no model run can use them.
     pub empty_provider_keys: Vec<String>,
     pub port: Probe<PortStatus>,
+    /// Whether agents run in the OS sandbox here (ADR 0072).
+    pub agent_sandbox: Probe<Result<String, String>>,
     /// The compiled-in Atlas, Beacon and Missions libraries.
     pub components: Probe<Result<String, String>>,
 }
@@ -232,6 +234,7 @@ pub fn doctor_report(probes: &DoctorProbes) -> DoctorReport {
         ),
         item("provider_credentials", false, providers),
         port,
+        item("agent_sandbox", false, (probes.agent_sandbox)()),
         item("components", false, (probes.components)()),
     ];
     let ok = items.iter().all(|item| item.status != "missing");
@@ -339,6 +342,7 @@ pub fn probe_pi(program: &Path, launcher_args: &[String]) -> Result<String, Stri
         .map_err(|error| error.to_string())?;
     let scratch = std::env::temp_dir().join(format!("luuna-doctor-{}", uuid::Uuid::new_v4()));
     let config = luuna_engine_pi::PiConfig {
+        sandbox: None,
         program: program.to_path_buf(),
         launcher_args: launcher_args.to_vec(),
         cwd: scratch.join("cwd"),
@@ -506,6 +510,7 @@ pub fn host_probes(host: Host) -> DoctorProbes {
             Port::Listening(port) => PortStatus::Listening(port),
             Port::Unrecorded => PortStatus::Unrecorded,
         }),
+        agent_sandbox: Box::new(crate::agent_sandbox::doctor_detail),
         components: Box::new(move || {
             components
                 .as_ref()
@@ -568,6 +573,7 @@ mod tests {
             provider_keys: vec!["OPENROUTER_API_KEY".into()],
             empty_provider_keys: vec![],
             port: Box::new(|| PortStatus::LuunaRunning(4242)),
+            agent_sandbox: Box::new(|| Ok("agents run in the OS sandbox (bubblewrap)".into())),
             components: Box::new(|| Err("native components unavailable".into())),
         }
     }
