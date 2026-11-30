@@ -86,10 +86,15 @@ pub struct Effective {
 
 /// Parses a settings file; errors name the problem without echoing content.
 pub fn parse(text: &str) -> Result<RepoConfig, String> {
+    // The parser's own message can quote a value (an unknown variant, a
+    // misplaced key), so only the line number is reported.
     let config: RepoConfig = toml::from_str(text).map_err(|error| {
+        let line = error
+            .span()
+            .map(|span| format!(" at line {}", text[..span.start.min(text.len())].matches('\n').count() + 1))
+            .unwrap_or_default();
         format!(
-            "{CONFIG_PATH} is not valid: {}",
-            error.message().lines().next().unwrap_or("parse error")
+            "{CONFIG_PATH} is not valid{line}; it holds only `version = 1` and a [sandbox] table with agents = \"on\" or \"off\" and network = \"open\" or \"none\""
         )
     })?;
     if config.version != 1 {
@@ -403,6 +408,10 @@ mod tests {
         // A refusal never echoes the file's content.
         let problem = parse("version = 1\nsecret = \"sk-live-123\"\n").unwrap_err();
         assert!(!problem.contains("sk-live-123"), "{problem}");
+        // Nor does a secret pasted into a known field.
+        let problem = parse("version = 1\n[sandbox]\nagents = \"sk-live-456\"\n").unwrap_err();
+        assert!(!problem.contains("sk-live-456"), "{problem}");
+        assert!(problem.contains("line 3"), "{problem}");
     }
 
     #[test]
