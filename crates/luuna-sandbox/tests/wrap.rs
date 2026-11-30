@@ -49,8 +49,11 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         &session,
     )
     .unwrap();
+    // The engine starts agents in the worktree; bwrap also changes into the
+    // plan's working folder, `sandbox-exec` keeps the caller's.
     let output = Command::new(&wrapped.program)
         .args(&wrapped.args)
+        .current_dir(&worktree)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .envs(wrapped.environment.iter().cloned())
@@ -69,7 +72,10 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         "session\n"
     );
     assert!(stdout.starts_with("certificate"), "{stdout}");
-    assert_eq!(stdout.lines().last().unwrap(), worktree.to_string_lossy());
+    assert_eq!(
+        std::fs::canonicalize(stdout.lines().last().unwrap()).unwrap(),
+        std::fs::canonicalize(&worktree).unwrap()
+    );
 }
 
 #[test]
