@@ -3186,7 +3186,26 @@ pub(crate) async fn writer_worker(
         "paths": job.task.paths,
         "operations": job.task.operations,
     });
+    let producers: Vec<PathBuf> = job
+        .graph
+        .iter()
+        .flat_map(|graph| {
+            graph
+                .producers
+                .iter()
+                .map(|(_, _, _, path)| PathBuf::from(path))
+        })
+        .collect();
+    let (sandbox, sandbox_status) = crate::agent_sandbox::for_session(
+        &state,
+        &job.plan.project_id,
+        &worktree,
+        &attempt_dir.join("pi"),
+        &producers,
+    );
+    let _ = state.event(&job.run_id, "agent.sandbox", sandbox_status.clone());
     let config = PiConfig {
+        sandbox,
         program: state.config.pi_program.clone(),
         launcher_args: state.config.pi_launcher_args.clone(),
         cwd: worktree.clone(),
@@ -3229,7 +3248,7 @@ pub(crate) async fn writer_worker(
     let _ = state.event(
         &job.run_id,
         "pi.spawned",
-        json!({"pid": process.pid(), "pi_version": PI_VERSION, "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured}),
+        json!({"pid": process.pid(), "pi_version": PI_VERSION, "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
     );
     let budgets = job.plan.budgets.clone();
     let previous_usage = match state

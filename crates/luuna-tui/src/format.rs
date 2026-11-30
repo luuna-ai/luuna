@@ -315,8 +315,11 @@ pub fn run_line(run: &J, colour: bool) -> R<String> {
 
 pub fn event_line(event: &J) -> R<String> {
     let payload = f(event, "payload")?;
-    let reason = match o(payload, "reason") {
-        J::Str(reason) => format!("  reason: {reason}"),
+    // A warning (an agent running without the OS sandbox, ADR 0072) is
+    // never left only in the payload.
+    let reason = match (o(payload, "warning"), o(payload, "reason")) {
+        (J::Str(warning), _) => format!("  warning: {warning}"),
+        (_, J::Str(reason)) => format!("  reason: {reason}"),
         _ => String::new(),
     };
     let state = match o(payload, "state") {
@@ -1700,6 +1703,18 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_warning_is_shown_on_its_line() {
+        let event = js::parse(r#"{"sequence":7,"timestamp":"2026-11-30T10:00:00.000Z","type":"agent.sandbox","payload":{"status":"unavailable","reason":"bwrap missing","warning":"This agent runs WITHOUT the OS sandbox: bwrap missing."}}"#).unwrap();
+        let line = event_line(&event).unwrap();
+        assert!(
+            line.ends_with(
+                "agent.sandbox  warning: This agent runs WITHOUT the OS sandbox: bwrap missing."
+            ),
+            "{line}"
+        );
+    }
 
     #[test]
     fn records_render_like_the_original() {

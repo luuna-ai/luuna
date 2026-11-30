@@ -23,7 +23,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| StartupError(error.to_string()))?
         .with_publication(settings.publication)
         .with_default_store(settings.default_store)
-        .with_store_auto_commit(settings.store_auto_commit);
+        .with_store_auto_commit(settings.store_auto_commit)
+        .with_agent_sandbox(true);
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
     let listener = tokio::net::TcpListener::bind(address)
         .await

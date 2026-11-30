@@ -200,6 +200,58 @@ pub struct PiConfig {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub profile: SessionProfile,
+    /// The OS sandbox the session runs in (ADR 0072); `None` runs it with the
+    /// runtime's own permissions.
+    pub sandbox: Option<AgentSandbox>,
+}
+
+/// A sandbox plan for one agent session: the worktree and the session's
+/// private folder read-write, everything else as the plan says.
+#[derive(Clone, Debug)]
+pub struct AgentSandbox {
+    pub plan: luuna_sandbox::SandboxPlan,
+    /// Directories the session may read besides the system and `PATH`.
+    pub extra_read: Vec<PathBuf>,
+}
+
+/// Read-only directories Pi's launcher needs inside a sandbox: an npm
+/// package's whole `node_modules` tree (its dependencies live beside it) or
+/// the folder holding a plain program, and Node's own folder.
+pub fn launcher_read_grants(program: &Path, launcher_args: &[String]) -> Vec<PathBuf> {
+    let bare = matches!(
+        program.components().collect::<Vec<_>>()[..],
+        [Component::Normal(_)]
+    );
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if bare {
+        candidates.extend(luuna_sandbox::find_on_path(&program.to_string_lossy()));
+    } else if program.is_absolute() {
+        candidates.push(program.to_path_buf());
+    }
+    candidates.extend(luuna_sandbox::find_on_path("node"));
+    candidates.extend(
+        launcher_args
+            .iter()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_file()),
+    );
+    let mut grants: Vec<PathBuf> = Vec::new();
+    for candidate in candidates {
+        let Ok(real) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        let grant = real
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
+            .map(Path::to_path_buf)
+            .or_else(|| real.parent().map(Path::to_path_buf));
+        if let Some(grant) = grant.filter(|dir| dir.parent().is_some()) {
+            if !grants.contains(&grant) {
+                grants.push(grant);
+            }
+        }
+    }
+    grants
 }
 
 /// What a session may do. Every profile disables discovered resources,
@@ -949,10 +1001,39 @@ impl PiProcess {
         probe_version(config, &program, &launcher_args).await?;
         write_private_file(&system_prompt_path(config), system_prompt(&config.profile))?;
         let tools = session_tools(config);
-        let mut command = Command::new(&program);
-        command
-            .args(&launcher_args)
-            .args(launch_arguments(config, &tools));
+        let mut arguments = launcher_args.clone();
+        arguments.extend(launch_arguments(config, &tools));
+        let wrapped = match &config.sandbox {
+            Some(sandbox) => {
+                let mut grants = sandbox.extra_read.clone();
+                grants.extend(launcher_read_grants(&program, &launcher_args));
+                let command: Vec<String> = std::iter::once(program.to_string_lossy().into_owned())
+                    .chain(arguments.iter().cloned())
+                    .collect();
+                Some(
+                    luuna_sandbox::launch::wrap(
+                        &sandbox.plan,
+                        &command,
+                        &grants,
+                        &config.config_dir,
+                    )
+                    .map_err(|error| EngineError::Launcher(format!("sandbox: {error}")))?,
+                )
+            }
+            None => None,
+        };
+        let mut command = match &wrapped {
+            Some(wrapped) => {
+                let mut command = Command::new(&wrapped.program);
+                command.args(&wrapped.args);
+                command
+            }
+            None => {
+                let mut command = Command::new(&program);
+                command.args(&arguments);
+                command
+            }
+        };
         command.env_clear();
         for name in [
             "PATH",
@@ -994,6 +1075,9 @@ impl PiProcess {
             SessionProfile::ToolFree => &[],
         };
         for (name, value) in environment {
+            command.env(name, value);
+        }
+        for (name, value) in wrapped.iter().flat_map(|w| w.environment.iter()) {
             command.env(name, value);
         }
         command
@@ -1458,6 +1542,7 @@ mod tests {
     #[test]
     fn writer_profile_declares_tools_guard_and_prompt_while_demo_stays_tool_free() {
         let base = PiConfig {
+            sandbox: None,
             program: "pi".into(),
             launcher_args: vec![],
             cwd: "/tmp/work".into(),
@@ -1471,6 +1556,7 @@ mod tests {
         assert!(demo.contains(&"--no-extensions".to_owned()));
         assert!(!demo.contains(&"--tools".to_owned()));
         let writer = PiConfig {
+            sandbox: None,
             profile: SessionProfile::Writer(WriterProfile {
                 tools: vec!["read".into(), "edit".into(), "write".into()],
                 system_prompt: "task".into(),
@@ -1495,6 +1581,7 @@ mod tests {
             std::path::absolute("/tmp/config/luuna-system-prompt.md").unwrap()
         );
         let relative = PiConfig {
+            sandbox: None,
             config_dir: "relative-config".into(),
             ..writer.clone()
         };
@@ -1526,6 +1613,7 @@ mod tests {
     #[test]
     fn reviewer_profile_has_only_read_tools_and_no_restored_resources() {
         let config = PiConfig {
+            sandbox: None,
             program: "pi".into(),
             launcher_args: vec![],
             cwd: "/tmp/candidate".into(),
@@ -1872,6 +1960,7 @@ mod tests {
 
         // An empty selection disables tools instead of falling back to Pi's defaults.
         let config = PiConfig {
+            sandbox: None,
             program: "pi".into(),
             launcher_args: vec![],
             cwd: "/tmp/work".into(),

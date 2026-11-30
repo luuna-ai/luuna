@@ -19,6 +19,7 @@ fn config(name: &str, flags: &[&str]) -> PiConfig {
     let mut launcher_args = vec![script.to_string_lossy().into_owned()];
     launcher_args.extend(flags.iter().map(|flag| flag.to_string()));
     PiConfig {
+        sandbox: None,
         program: if cfg!(windows) { "python" } else { "python3" }.into(),
         launcher_args,
         cwd: root.join("work"),

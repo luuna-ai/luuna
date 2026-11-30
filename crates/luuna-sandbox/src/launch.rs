@@ -182,3 +182,121 @@ pub fn revoke(plan: &SandboxPlan, extra: &[PathBuf]) -> Result<(), SandboxError>
         }
     }
 }
+
+/// A command rewritten to run inside a plan's sandbox, for a caller that
+/// starts and supervises the process itself (the runtime's agents, ADR 0072).
+/// The caller still chooses the environment; `environment` lists the values
+/// the sandbox needs on top of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrapped {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub environment: Vec<(String, String)>,
+}
+
+/// Wrap `command` (program first) in the plan's sandbox. `scratch` is a
+/// private directory for the Seatbelt profile. Windows agents are not wrapped
+/// yet: the AppContainer launcher owns its process, so this reports it as
+/// unavailable and the caller warns.
+pub fn wrap(
+    plan: &SandboxPlan,
+    command: &[String],
+    extra: &[PathBuf],
+    scratch: &Path,
+) -> Result<Wrapped, SandboxError> {
+    plan.validate()?;
+    if command.is_empty() {
+        return Err(SandboxError::InvalidPlan("no command to sandbox".into()));
+    }
+    std::fs::create_dir_all(&plan.home)?;
+    match plan.backend {
+        Backend::Bwrap => {
+            let program = crate::find_on_path("bwrap").ok_or_else(|| {
+                SandboxError::Unavailable("bubblewrap (bwrap) is not installed".into())
+            })?;
+            let argv = bwrap::argv(
+                plan,
+                &program.to_string_lossy(),
+                &unix_toolchains(plan, extra),
+                command,
+            );
+            Ok(Wrapped {
+                program,
+                args: argv[1..].to_vec(),
+                // The host's temporary folder is not mounted; /tmp is private.
+                environment: vec![("TMPDIR".into(), "/tmp".into())],
+            })
+        }
+        Backend::Seatbelt => {
+            let mut canonical = plan.clone();
+            let real = |p: &str| {
+                std::fs::canonicalize(p)
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| p.to_owned())
+            };
+            canonical.home = real(&plan.home);
+            for repository in &mut canonical.repositories {
+                repository.host_path = real(&repository.host_path);
+            }
+            std::fs::create_dir_all(scratch)?;
+            let profile = scratch.join("sandbox.sb");
+            let _ = std::fs::remove_file(&profile);
+            write_private(
+                &profile,
+                &seatbelt::profile(&canonical, &unix_toolchains(&canonical, extra)),
+            )?;
+            let mut args = vec!["-f".to_owned(), profile.to_string_lossy().into_owned()];
+            args.extend(command.iter().cloned());
+            Ok(Wrapped {
+                program: PathBuf::from(seatbelt::SANDBOX_EXEC),
+                args,
+                environment: Vec::new(),
+            })
+        }
+        _ => Err(SandboxError::Unavailable(
+            "agents are not sandboxed on this host yet".into(),
+        )),
+    }
+}
+
+/// Whether this host's backend can start a process at all: user namespaces
+/// can be disabled (some containers, AppArmor policies) and `sandbox-exec`
+/// can be missing. The error says why, for the caller's warning.
+pub fn probe(backend: Backend) -> Result<(), String> {
+    let output = match backend {
+        Backend::Bwrap => {
+            let Some(bwrap) = crate::find_on_path("bwrap") else {
+                return Err("bubblewrap (bwrap) is not installed; install it with your package manager (for example `sudo apt install bubblewrap`)".into());
+            };
+            std::process::Command::new(bwrap)
+                .args(["--unshare-all", "--die-with-parent"])
+                .args(["--ro-bind", "/", "/", "--", "true"])
+                .env_clear()
+                .output()
+        }
+        Backend::Seatbelt => std::process::Command::new(seatbelt::SANDBOX_EXEC)
+            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+            .env_clear()
+            .output(),
+        Backend::AppContainer => {
+            return Err("agents are not sandboxed on Windows yet; `lu sbx` still is".into())
+        }
+        Backend::Unavailable => return Err("this host has no supported sandbox backend".into()),
+    };
+    match output {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let line = detail.lines().next().unwrap_or("").trim();
+            Err(format!(
+                "the sandbox cannot start here{}",
+                if line.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", line.chars().take(200).collect::<String>())
+                }
+            ))
+        }
+        Err(error) => Err(format!("the sandbox cannot start here: {error}")),
+    }
+}

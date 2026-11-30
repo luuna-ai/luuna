@@ -37,6 +37,16 @@ SHA-256 in the private data folder and any edit needs trust again. The desktop's
 "Repository settings" panel and `lu repo-config` / `lu trust-repo-config` show
 and trust it.
 
+Every writer and reviewer session runs in the operating-system sandbox by
+default ([ADR 0072](decisions/0072-sandbox-every-agent-by-default.md)):
+bubblewrap on Linux, Seatbelt on macOS. A session can write only its worktree
+and its private session folder and read only the system, its toolchain, Pi's
+installation and the other worktrees it was given. Only a trusted
+`.luuna/config.toml` with `agents = "off"` turns it off. Where the sandbox
+cannot run (no bubblewrap, disabled user namespaces, Windows for now) the
+session still runs and the run's `agent.sandbox` event and the doctor say so.
+Repository checks still run with the developer's permissions.
+
 Windows native development startup invokes a fixed local bootstrap command,
 starts or authenticates/reuses the independent runtime and connects without
 manual token entry. DPAPI records live in `%USERPROFILE%\.luuna\credentials`;

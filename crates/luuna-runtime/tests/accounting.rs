@@ -735,3 +735,82 @@ async fn a_running_check_stamps_its_stage_heartbeat() {
     assert_eq!(settled["evidence"]["status"], "reviewed", "{settled}");
     assert!(settled["evidence"]["stage_checkpoint_at"].is_null());
 }
+
+/// ADR 0072: with sandboxing on (as the service binary always runs), the
+/// writer and the reviewer run inside the OS sandbox, or every client is told
+/// why not; nothing changes silently.
+#[tokio::test]
+async fn agents_run_in_the_os_sandbox_or_the_run_says_why_not() {
+    let mut harness = Harness::new();
+    harness.state = harness.state.clone().with_agent_sandbox(true);
+    harness.app = router(harness.state.clone());
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), vec![passing_check()]).await;
+    let id = harness.implemented("review_retry", json!({})).await;
+    assert_eq!(harness.validate(&id, false).await.0, StatusCode::ACCEPTED);
+    let settled = harness.candidate_settled(&id).await;
+    assert_eq!(settled["evidence"]["status"], "reviewed", "{settled}");
+    let events = harness.events(&id).await;
+    let sandbox = of_type(&events, "agent.sandbox");
+    assert_eq!(sandbox.len(), 1, "{events:?}");
+    let status = &sandbox[0]["payload"];
+    let probe = luuna_sandbox::launch::probe(luuna_sandbox::host_backend());
+    match probe {
+        Ok(()) => assert_eq!(status["status"], "on", "{status}"),
+        Err(reason) => {
+            assert_eq!(status["status"], "unavailable", "{status}");
+            assert_eq!(status["reason"], reason.as_str());
+            assert!(status["warning"]
+                .as_str()
+                .unwrap()
+                .contains("WITHOUT the OS sandbox"));
+        }
+    }
+    let spawned = of_type(&events, "pi.spawned");
+    assert_eq!(spawned[0]["payload"]["sandbox"], *status);
+    let review = of_type(&events, "review.started");
+    assert_eq!(review[0]["payload"]["sandbox"]["status"], status["status"]);
+}
+
+/// ADR 0071/0072: only a trusted `.luuna/config.toml` turns the sandbox off,
+/// and the run records that it did.
+#[tokio::test]
+async fn only_a_trusted_repository_file_turns_the_agent_sandbox_off() {
+    let mut harness = Harness::new();
+    harness.state = harness.state.clone().with_agent_sandbox(true);
+    harness.app = router(harness.state.clone());
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), vec![passing_check()]).await;
+    fs::create_dir_all(repo.path().join(".luuna")).unwrap();
+    fs::write(
+        repo.path().join(".luuna/config.toml"),
+        "version = 1\n[sandbox]\nagents = \"off\"\n",
+    )
+    .unwrap();
+    let (status, view) = harness
+        .request("GET", "/api/v1/projects/fixture/repo-config", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["effective"]["agents_sandbox"], "on",
+        "untrusted: {view}"
+    );
+    let hash = view["repositories"][0]["hash"].clone();
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/repo-config/trust",
+            Some(json!({"repository": "app", "hash": hash})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["effective"]["agents_sandbox"], "off", "{view}");
+    let id = harness.implemented("review_retry", json!({})).await;
+    let events = harness.events(&id).await;
+    let sandbox = of_type(&events, "agent.sandbox");
+    assert_eq!(sandbox[0]["payload"]["status"], "off", "{events:?}");
+    assert!(sandbox[0]["payload"]["warning"]
+        .as_str()
+        .unwrap()
+        .contains("trusted"));
+}

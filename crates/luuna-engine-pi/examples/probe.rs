@@ -5,6 +5,7 @@ use serde_json::json;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("luuna-real-pi-probe-{}", std::process::id()));
     let config = PiConfig {
+        sandbox: None,
         program: std::env::var("LUUNA_PI_COMMAND")
             .unwrap_or_else(|_| "pi".into())
             .into(),
@@ -35,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Pi runs offline, so grep and find work only where their helper
     // programs (rg, fd) are already installed; sessions omit them otherwise.
     let reviewer = PiConfig {
+        sandbox: None,
         profile: SessionProfile::Reviewer(ReviewerProfile {
             system_prompt: String::new(),
             extensions: vec![],

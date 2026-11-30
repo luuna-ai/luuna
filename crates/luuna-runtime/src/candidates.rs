@@ -1192,7 +1192,11 @@ async fn pipeline(
     // candidate left no verdict; it never carries that reviewer's output.
     let repositories: Vec<Value> = worktrees.iter().map(|(repo, path)| json!({"repository_id":repo,"base_commit":plan.base_commits.get(repo),"commit":evidence.candidate.repository_commits.get(repo),"worktree":path.to_string_lossy()})).collect();
     let prompt = json!({"assignment":"Luuna independent reviewer", "candidate_hash":hash,"reviewer_session":session,"validation_generation":evidence.validation_generation,"requirements":{"title":ticket.title,"intent":ticket.intent,"tasks":plan.tasks},"approved_component_resources":component_resources,"checks":checks,"diff":diff.text,"diff_truncated":diff.truncated,"diff_notice":diff_notice,"diff_files":listed,"diff_files_not_listed":unlisted,"attention_paths":diff.attention,"repositories":repositories,"dependency_bindings":evidence.candidate.dependency_bindings}).to_string();
+    let others: Vec<PathBuf> = worktrees.values().map(|path| path.to_path_buf()).collect();
+    let (sandbox, sandbox_status) =
+        crate::agent_sandbox::for_session(state, &plan.project_id, worktree, &directory, &others);
     let config = PiConfig {
+        sandbox,
         program: state.config.pi_program.clone(),
         launcher_args: state.config.pi_launcher_args.clone(),
         cwd: worktree.to_path_buf(),
@@ -1215,7 +1219,7 @@ async fn pipeline(
         .event(
             id,
             "review.started",
-            json!({"reviewer_session":session,"candidate_hash":hash,"generation":evidence.validation_generation,"provider":provider,"model":model,"pid":process.pid(),"tools":process.tools().declared,"omitted_tools":process.tools().omitted_json()}),
+            json!({"reviewer_session":session,"candidate_hash":hash,"generation":evidence.validation_generation,"provider":provider,"model":model,"pid":process.pid(),"tools":process.tools().declared,"omitted_tools":process.tools().omitted_json(),"sandbox":sandbox_status}),
         )
         .is_err()
     {

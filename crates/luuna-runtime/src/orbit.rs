@@ -767,11 +767,18 @@ pub async fn sandbox(
     Query(query): Query<SandboxQuery>,
 ) -> Result<Json<SandboxPlan>, ApiError> {
     let orbit = Orbit::load(&state, &id)?;
-    let network = match query.network.as_deref() {
+    let requested = match query.network.as_deref() {
         None => Network::Open,
         Some(value) => {
             Network::parse(value).ok_or_else(|| unprocessable("network must be open or none"))?
         }
+    };
+    // A repository's `network = "none"` (ADR 0071) cuts the network whatever
+    // the request asks; nothing here can open it again.
+    let settings = crate::repo_config::read_all(&state, &id).unwrap_or_default();
+    let network = match crate::repo_config::effective(&settings).network {
+        crate::repo_config::Network::None => Network::None,
+        crate::repo_config::Network::Open => requested,
     };
     let repositories: Vec<(String, PathBuf)> = orbit
         .registrations
