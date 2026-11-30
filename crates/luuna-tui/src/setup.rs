@@ -254,10 +254,16 @@ pub async fn mint_service_token(
         }
         return Ok(false);
     }
+    // Only the token (and a data folder when none is saved) is new: it is
+    // merged into the file as it is now, so a `lu auth` change saved since
+    // this launch read the settings is kept (ADR 0070).
+    let before = vars.clone();
     vars.insert("LUUNA_API_TOKEN".into(), mint_token()?);
-    vars.entry("LUUNA_DATA_DIR".into())
-        .or_insert_with(|| private.join("data").to_string_lossy().into_owned());
-    save(&path, vars)?;
+    if !saved.contains_key("LUUNA_DATA_DIR") {
+        vars.entry("LUUNA_DATA_DIR".into())
+            .or_insert_with(|| private.join("data").to_string_lossy().into_owned());
+    }
+    merge_changes(&path, &before, vars)?;
     Ok(true)
 }
 

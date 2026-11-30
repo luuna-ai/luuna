@@ -596,3 +596,43 @@ fn concurrent_auth_sets_never_lose_each_others_credentials() {
         assert!(raw.contains(name), "{name} was lost: {raw}");
     }
 }
+
+/// ADR 0070: minting the first token keeps a credential `lu auth set` saved
+/// after this launch read its settings.
+#[tokio::test]
+async fn minting_the_first_token_keeps_credentials_saved_meanwhile() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    // The launch read empty settings; then `lu auth set` saved these.
+    let mut vars = BTreeMap::new();
+    std::fs::write(
+        private.join("environment.json"),
+        r#"{"OPENAI_API_KEY":"file-key","LUUNA_KEYCHAIN_NAMES":"OPENROUTER_API_KEY","LUUNA_DATA_DIR":"/elsewhere"}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private_mode = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&private, private_mode).unwrap();
+        let file_mode = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(private.join("environment.json"), file_mode).unwrap();
+    }
+    let url = closed_url();
+    assert!(luuna_tui::setup::mint_service_token(
+        &mut vars,
+        |_| None,
+        &url,
+        || Ok(private.clone())
+    )
+    .await
+    .unwrap());
+    let saved = luuna_tui::setup::load(&private.join("environment.json")).unwrap();
+    assert_eq!(saved, vars);
+    assert_eq!(saved["OPENAI_API_KEY"], "file-key");
+    assert_eq!(saved["LUUNA_KEYCHAIN_NAMES"], "OPENROUTER_API_KEY");
+    assert_eq!(saved["LUUNA_DATA_DIR"], "/elsewhere");
+    assert_eq!(saved["LUUNA_API_TOKEN"].len(), 64);
+}
