@@ -70,6 +70,8 @@ fn allowed(name: &str) -> bool {
             | "LUUNA_PI_ARGS_JSON"
             | "LUUNA_COMPONENTS_ROOT"
             | "LUUNA_BUN"
+            | "LUUNA_GITHUB_TOKEN"
+            | crate::credentials::KEYCHAIN_NAMES
     ) || PROVIDER_KEYS.contains(&name)
 }
 
@@ -252,10 +254,16 @@ pub async fn mint_service_token(
         }
         return Ok(false);
     }
+    // Only the token (and a data folder when none is saved) is new: it is
+    // merged into the file as it is now, so a `lu auth` change saved since
+    // this launch read the settings is kept (ADR 0070).
+    let before = vars.clone();
     vars.insert("LUUNA_API_TOKEN".into(), mint_token()?);
-    vars.entry("LUUNA_DATA_DIR".into())
-        .or_insert_with(|| private.join("data").to_string_lossy().into_owned());
-    save(&path, vars)?;
+    if !saved.contains_key("LUUNA_DATA_DIR") {
+        vars.entry("LUUNA_DATA_DIR".into())
+            .or_insert_with(|| private.join("data").to_string_lossy().into_owned());
+    }
+    merge_changes(&path, &before, vars)?;
     Ok(true)
 }
 
@@ -268,34 +276,56 @@ pub fn unset(name: &str) -> bool {
 /// An exclusive lock file in the private folder, held while a token is minted.
 struct MintLock(PathBuf);
 impl MintLock {
+    /// One attempt: `Some` when taken, `None` while another process holds it.
+    fn try_take(path: &Path) -> io::Result<Option<MintLock>> {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(Some(MintLock(path.to_owned()))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // A lock left by a launch that died is taken over.
+                let stale = fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(30));
+                if stale {
+                    let _ = fs::remove_file(path);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn busy() -> io::Error {
+        io::Error::other("Another Luuna process is changing the private settings; try again")
+    }
+
     async fn acquire(private: &Path) -> io::Result<MintLock> {
         let path = private.join(".mint.lock");
         for _ in 0..100 {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(MintLock(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // A lock left by a launch that died is taken over.
-                    let stale = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(30));
-                    if stale {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(error) => return Err(error),
+            if let Some(lock) = Self::try_take(&path)? {
+                return Ok(lock);
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        Err(io::Error::other(
-            "Another Luuna launch is still creating the service token; try again",
-        ))
+        Err(Self::busy())
+    }
+
+    /// The same lock for `lu auth`, which runs before any async runtime:
+    /// every read-modify-write of the private settings holds it.
+    fn acquire_blocking(private: &Path) -> io::Result<MintLock> {
+        let path = private.join(".mint.lock");
+        for _ in 0..100 {
+            if let Some(lock) = Self::try_take(&path)? {
+                return Ok(lock);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(Self::busy())
     }
 }
 impl Drop for MintLock {
@@ -359,11 +389,89 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     ))
 }
 
+/// `lu auth status | set <NAME> | remove <NAME>` (ADR 0070). Status shows
+/// where each credential comes from and never a value; `set` reads the value
+/// hidden (or from stdin when it is not a terminal) and keeps it in the
+/// keychain when there is one, otherwise in the private settings file.
+pub fn auth(args: &[String]) -> io::Result<String> {
+    use crate::credentials::{self, Source};
+    let private = directory()?;
+    let path = private.join("environment.json");
+    let vars = load(&path)?;
+    let keychain = credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
+    let usage =
+        || io::Error::other("Usage: lu auth status | lu auth set <NAME> | lu auth remove <NAME>");
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--help" | "-h" | "help"] => Ok("lu auth status          where each credential comes from (never its value)\nlu auth set <NAME>      save a credential: in the keychain when there is one, else the private settings file\nlu auth remove <NAME>   forget a saved credential\nOrder used: environment, keychain, private settings file. Names: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, MISTRAL_API_KEY, GROQ_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, LUUNA_GITHUB_TOKEN. LUUNA_KEYCHAIN=off keeps everything in the settings file.\n".into()),
+        [] | ["status"] => {
+            let mut out = format!(
+                "Credentials (values are never shown). Keychain: {}.\n",
+                keychain.as_ref().map(|k| k.name()).unwrap_or("none")
+            );
+            for (name, source) in credentials::status(&env, &vars, keychain.as_deref()) {
+                out.push_str(&format!("  {name:<20} {}\n", source.label()));
+            }
+            let pi = std::env::var_os("LUUNA_PI_AUTH_FILE").is_some();
+            out.push_str(&format!(
+                "  {:<20} {}\n",
+                "LUUNA_PI_AUTH_FILE",
+                if pi { "environment" } else { "not set" }
+            ));
+            Ok(out)
+        }
+        ["set", name] => {
+            let mut process = crate::cli::Process::real();
+            let value = crate::cli::read_secret(&format!("{name} (hidden)"), &mut process)
+                .map_err(|_| io::Error::other("Cancelled; nothing was saved"))?;
+            secure_dir(&private)?;
+            // Read the settings again under the lock, so a concurrent `set`
+            // or `remove` is never overwritten.
+            let _lock = MintLock::acquire_blocking(&private)?;
+            let mut vars = load(&path)?;
+            let at = credentials::store(name, &value, &mut vars, keychain.as_deref())?;
+            save(&path, &vars)?;
+            let place = match at {
+                Source::Keychain => keychain.as_ref().map(|k| k.name()).unwrap_or("keychain"),
+                _ => "Luuna's private settings file",
+            };
+            Ok(format!(
+                "\n{name} saved in {place}. A runtime that is already running keeps its old value until it restarts (lu shutdown, then open Luuna).\n"
+            ))
+        }
+        ["remove", name] => {
+            let _lock = if private.is_dir() {
+                Some(MintLock::acquire_blocking(&private)?)
+            } else {
+                None
+            };
+            let mut vars = load(&path)?;
+            credentials::forget(name, &mut vars, keychain.as_deref())?;
+            if path.exists() {
+                save(&path, &vars)?;
+            }
+            let still = credentials::source(name, &env, &vars, keychain.as_deref());
+            Ok(if still == Source::Environment {
+                format!("{name} removed from Luuna's storage; it is still set in this shell's environment.\n")
+            } else {
+                format!("{name} removed.\n")
+            })
+        }
+        _ => Err(usage()),
+    }
+}
+
 /// Prepares interactive init; callers relaunch with the returned environment rather
 /// than mutating process environment after Tokio has started worker threads.
 pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
     let private = directory()?;
     secure_dir(&private)?;
+    let mut before = vars.clone();
     let tools = private.join("tools");
     secure_dir(&tools)?;
     let current = |name: &str, vars: &BTreeMap<String, String>| {
@@ -419,13 +527,23 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
     }
     // Keep the generated token and the Pi binding even if the provider key is
     // skipped below, so a rerun neither regenerates nor reinstalls them.
-    save(&private.join("environment.json"), vars)?;
+    save_changes(&private, &before, vars).await?;
+    before = vars.clone();
+    // The credential chain (ADR 0070): environment, keychain, settings file;
+    // the prompt comes last, only when none of them has a provider key.
+    let keychain = crate::credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
     if !PROVIDER_KEYS.iter().any(|k| {
-        current(k, vars).is_some()
+        crate::credentials::source(k, &env, vars, keychain.as_deref())
+            != crate::credentials::Source::Missing
             || std::env::var(format!("LUUNA_PI_{k}")).is_ok_and(|v| !v.is_empty())
     }) && std::env::var_os("LUUNA_PI_AUTH_FILE").is_none()
     {
-        eprintln!("Enter an OpenRouter provider key. It is hidden and saved only in Luuna's private configuration.");
+        let place = keychain
+            .as_ref()
+            .map(|k| k.name())
+            .unwrap_or("Luuna's private configuration");
+        eprintln!("Enter an OpenRouter provider key. It is hidden and saved only in {place}.");
         let mut process = crate::cli::Process::real();
         let key = crate::cli::read_secret("Provider key (hidden)", &mut process)
             .map_err(|_| io::Error::other("Provider setup cancelled"))?;
@@ -434,9 +552,49 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
                 "A provider key is required; rerun lu init when one is available",
             ));
         }
-        vars.insert("OPENROUTER_API_KEY".into(), key);
+        crate::credentials::store("OPENROUTER_API_KEY", &key, vars, keychain.as_deref())?;
     }
-    save(&private.join("environment.json"), vars)?;
+    save_changes(&private, &before, vars).await
+}
+
+/// Saves only what `vars` changed since `before`, merged under the settings
+/// lock into the file as it is now. Init can wait minutes (installing Pi, the
+/// key prompt); a `lu auth set` or `remove` in that time is kept (ADR 0070).
+/// `vars` becomes the merged settings.
+async fn save_changes(
+    private: &Path,
+    before: &BTreeMap<String, String>,
+    vars: &mut BTreeMap<String, String>,
+) -> io::Result<()> {
+    let _lock = MintLock::acquire(private).await?;
+    merge_changes(&private.join("environment.json"), before, vars)
+}
+
+fn merge_changes(
+    path: &Path,
+    before: &BTreeMap<String, String>,
+    vars: &mut BTreeMap<String, String>,
+) -> io::Result<()> {
+    use crate::credentials::{keychain_names, set_keychain_names, KEYCHAIN_NAMES};
+    let mut fresh = load(path)?;
+    for (name, value) in vars.iter() {
+        if name != KEYCHAIN_NAMES && before.get(name) != Some(value) {
+            fresh.insert(name.clone(), value.clone());
+        }
+    }
+    for name in before.keys() {
+        if name != KEYCHAIN_NAMES && !vars.contains_key(name) {
+            fresh.remove(name);
+        }
+    }
+    // The keychain marker is a list: apply the names added or removed.
+    let (was, now) = (keychain_names(before), keychain_names(vars));
+    let mut names = keychain_names(&fresh);
+    names.retain(|name| now.contains(name) || !was.contains(name));
+    names.extend(now.into_iter().filter(|name| !was.contains(name)));
+    set_keychain_names(&mut fresh, names);
+    save(path, &fresh)?;
+    *vars = fresh;
     Ok(())
 }
 
@@ -495,9 +653,15 @@ async fn start_runtime_with_path(
         }
         let mut command = Command::new(executable);
         for (name, value) in vars {
-            if unset(name) {
+            if unset(name) && name != crate::credentials::KEYCHAIN_NAMES {
                 command.env(name, value);
             }
+        }
+        // Credentials kept in the keychain reach only the runtime (ADR 0070).
+        let keychain = crate::credentials::system();
+        let env = |name: &str| std::env::var(name).ok();
+        for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
+            command.env(name, value);
         }
         if let Some(path) = &path {
             command.env("PATH", path);
@@ -658,6 +822,36 @@ pub async fn git(root: &Path, args: &[&str]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn init_keeps_credentials_saved_while_it_waited() {
+        let dir = std::env::temp_dir().join(format!("luuna-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("environment.json");
+        let before = BTreeMap::from([("LUUNA_DATA_DIR".to_owned(), "/data".to_owned())]);
+        save(&path, &before).unwrap();
+        // While init waited, `lu auth set` saved one key in the file and
+        // another in the keychain.
+        let mut meanwhile = before.clone();
+        meanwhile.insert("OPENAI_API_KEY".into(), "file-key".into());
+        meanwhile.insert("LUUNA_KEYCHAIN_NAMES".into(), "LUUNA_GITHUB_TOKEN".into());
+        save(&path, &meanwhile).unwrap();
+        // Init minted a token and put the provider key in the keychain.
+        let mut vars = before.clone();
+        vars.insert("LUUNA_API_TOKEN".into(), "minted".into());
+        vars.insert("LUUNA_KEYCHAIN_NAMES".into(), "OPENROUTER_API_KEY".into());
+        merge_changes(&path, &before, &mut vars).unwrap();
+        let saved = load(&path).unwrap();
+        assert_eq!(saved, vars);
+        assert_eq!(saved["OPENAI_API_KEY"], "file-key");
+        assert_eq!(saved["LUUNA_API_TOKEN"], "minted");
+        assert_eq!(
+            saved["LUUNA_KEYCHAIN_NAMES"],
+            "LUUNA_GITHUB_TOKEN,OPENROUTER_API_KEY"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_desktop_runtime_path_appends_the_usual_tool_folders_once() {

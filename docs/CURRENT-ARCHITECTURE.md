@@ -28,6 +28,13 @@ repository. Opening the workbench or running a command then starts the saved
 runtime when it is not running. A runtime someone started by hand keeps its
 own token, and the hidden prompt stays for that case.
 
+Provider keys and the GitHub token come from one chain
+([ADR 0070](decisions/0070-credential-chain.md)): the environment, then the
+OS keychain (macOS Keychain or the Secret Service), then the private settings
+file. Keychain values are handed only to the runtime Luuna starts. `lu auth
+status` shows each credential's source and never its value; `lu auth set` and
+`lu auth remove` manage them.
+
 A repository can commit Luuna settings in `.luuna/config.toml`
 ([ADR 0071](decisions/0071-committed-repository-settings-and-trust.md)).
 Settings that make agents safer, such as `network = "none"`, apply at once.
