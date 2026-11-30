@@ -553,3 +553,46 @@ fn auth_keeps_a_key_in_the_secret_service_and_out_of_the_settings_file() {
     assert!(ok);
     assert!(!store.join("OPENROUTER_API_KEY").exists());
 }
+
+#[test]
+fn concurrent_auth_sets_never_lose_each_others_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let off = [("LUUNA_KEYCHAIN", "off")];
+    let names = [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "MISTRAL_API_KEY",
+        "GROQ_API_KEY",
+        "XAI_API_KEY",
+    ];
+    // Create the private folder first, as any earlier launch would.
+    assert!(
+        lu(
+            dir.path(),
+            &["auth", "set", "OPENROUTER_API_KEY"],
+            "sk-or\n",
+            &off
+        )
+        .0
+    );
+    std::thread::scope(|scope| {
+        for name in names {
+            let home = dir.path();
+            scope.spawn(move || {
+                let (ok, text) = lu(
+                    home,
+                    &["auth", "set", name],
+                    &format!("value-{name}\n"),
+                    &off,
+                );
+                assert!(ok, "{name}: {text}");
+            });
+        }
+    });
+    let raw =
+        std::fs::read_to_string(dir.path().join("config/luuna/private/environment.json")).unwrap();
+    for name in names.iter().chain(["OPENROUTER_API_KEY"].iter()) {
+        assert!(raw.contains(name), "{name} was lost: {raw}");
+    }
+}

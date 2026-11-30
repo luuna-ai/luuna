@@ -270,34 +270,56 @@ pub fn unset(name: &str) -> bool {
 /// An exclusive lock file in the private folder, held while a token is minted.
 struct MintLock(PathBuf);
 impl MintLock {
+    /// One attempt: `Some` when taken, `None` while another process holds it.
+    fn try_take(path: &Path) -> io::Result<Option<MintLock>> {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(Some(MintLock(path.to_owned()))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // A lock left by a launch that died is taken over.
+                let stale = fs::metadata(path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(30));
+                if stale {
+                    let _ = fs::remove_file(path);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn busy() -> io::Error {
+        io::Error::other("Another Luuna process is changing the private settings; try again")
+    }
+
     async fn acquire(private: &Path) -> io::Result<MintLock> {
         let path = private.join(".mint.lock");
         for _ in 0..100 {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(MintLock(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    // A lock left by a launch that died is taken over.
-                    let stale = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(30));
-                    if stale {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(error) => return Err(error),
+            if let Some(lock) = Self::try_take(&path)? {
+                return Ok(lock);
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        Err(io::Error::other(
-            "Another Luuna launch is still creating the service token; try again",
-        ))
+        Err(Self::busy())
+    }
+
+    /// The same lock for `lu auth`, which runs before any async runtime:
+    /// every read-modify-write of the private settings holds it.
+    fn acquire_blocking(private: &Path) -> io::Result<MintLock> {
+        let path = private.join(".mint.lock");
+        for _ in 0..100 {
+            if let Some(lock) = Self::try_take(&path)? {
+                return Ok(lock);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(Self::busy())
     }
 }
 impl Drop for MintLock {
@@ -369,7 +391,7 @@ pub fn auth(args: &[String]) -> io::Result<String> {
     use crate::credentials::{self, Source};
     let private = directory()?;
     let path = private.join("environment.json");
-    let mut vars = load(&path)?;
+    let vars = load(&path)?;
     let keychain = credentials::system();
     let env = |name: &str| std::env::var(name).ok();
     let usage =
@@ -402,6 +424,10 @@ pub fn auth(args: &[String]) -> io::Result<String> {
             let value = crate::cli::read_secret(&format!("{name} (hidden)"), &mut process)
                 .map_err(|_| io::Error::other("Cancelled; nothing was saved"))?;
             secure_dir(&private)?;
+            // Read the settings again under the lock, so a concurrent `set`
+            // or `remove` is never overwritten.
+            let _lock = MintLock::acquire_blocking(&private)?;
+            let mut vars = load(&path)?;
             let at = credentials::store(name, &value, &mut vars, keychain.as_deref())?;
             save(&path, &vars)?;
             let place = match at {
@@ -413,6 +439,12 @@ pub fn auth(args: &[String]) -> io::Result<String> {
             ))
         }
         ["remove", name] => {
+            let _lock = if private.is_dir() {
+                Some(MintLock::acquire_blocking(&private)?)
+            } else {
+                None
+            };
+            let mut vars = load(&path)?;
             credentials::forget(name, &mut vars, keychain.as_deref())?;
             if path.exists() {
                 save(&path, &vars)?;
