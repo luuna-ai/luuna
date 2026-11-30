@@ -144,11 +144,18 @@ impl Keychain for MacKeychain {
         Ok(())
     }
     fn remove(&self, account: &str) -> io::Result<()> {
+        // An exit status alone cannot tell "not there" from "not removed":
+        // success means the credential is gone afterwards.
         run(
             "security",
             &["delete-generic-password", "-s", SERVICE, "-a", account],
             None,
         )?;
+        if self.get(account).is_some() {
+            return Err(io::Error::other(
+                "The macOS Keychain did not remove the credential; it is still saved there",
+            ));
+        }
         Ok(())
     }
 }
@@ -186,11 +193,18 @@ impl Keychain for SecretService {
         Ok(())
     }
     fn remove(&self, account: &str) -> io::Result<()> {
+        // An exit status alone cannot tell "not there" from "not removed":
+        // success means the credential is gone afterwards.
         run(
             "secret-tool",
             &["clear", "service", SERVICE, "account", account],
             None,
         )?;
+        if self.get(account).is_some() {
+            return Err(io::Error::other(
+                "The Secret Service did not remove the credential; it is still saved there",
+            ));
+        }
         Ok(())
     }
 }

@@ -502,7 +502,7 @@ fn auth_keeps_a_key_in_the_secret_service_and_out_of_the_settings_file() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&store).unwrap();
     let script = format!(
-        "#!/bin/sh\nstore={}\ncase \"$1\" in\n store) shift; while [ \"$1\" != account ]; do shift; done; cat > \"$store/$2\";;\n lookup) cat \"$store/$5\" 2>/dev/null || exit 1;;\n clear) rm -f \"$store/$5\";;\nesac\n",
+        "#!/bin/sh\nstore={}\ncase \"$1\" in\n store) shift; while [ \"$1\" != account ]; do shift; done; cat > \"$store/$2\";;\n lookup) cat \"$store/$5\" 2>/dev/null || exit 1;;\n clear) [ -e \"$store/stuck\" ] && exit 1; rm -f \"$store/$5\";;\nesac\n",
         store.display()
     );
     std::fs::write(bin.join("secret-tool"), script).unwrap();
@@ -530,6 +530,20 @@ fn auth_keeps_a_key_in_the_secret_service_and_out_of_the_settings_file() {
     assert!(!raw.contains("sk-or-secret-2"), "{raw}");
     let (_, text) = lu(dir.path(), &["auth", "status"], "", &env);
     assert!(text.contains("OPENROUTER_API_KEY   keychain"), "{text}");
+    // A Secret Service that fails to clear: the removal fails and keeps the
+    // marker, so a later removal can still delete the secret.
+    std::fs::write(store.join("stuck"), "").unwrap();
+    let (ok, text) = lu(
+        dir.path(),
+        &["auth", "remove", "OPENROUTER_API_KEY"],
+        "",
+        &env,
+    );
+    assert!(!ok, "{text}");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("OPENROUTER_API_KEY"));
+    std::fs::remove_file(store.join("stuck")).unwrap();
     let (ok, _) = lu(
         dir.path(),
         &["auth", "remove", "OPENROUTER_API_KEY"],
