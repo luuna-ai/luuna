@@ -734,6 +734,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/projects/{id}/store-mode",
             get(store_mode::show).put(store_mode::set),
         )
+        .route(
+            "/api/v1/projects/{id}/store-mode/migrate",
+            post(store_mode::migrate),
+        )
         .route("/api/v1/projects/{id}/repo-config", get(repo_config::show))
         .route(
             "/api/v1/projects/{id}/repo-config/trust",

@@ -47,6 +47,11 @@ cannot run (no bubblewrap, disabled user namespaces, Windows for now) the
 session still runs and the run's `agent.sandbox` event and the doctor say so.
 Repository checks still run with the developer's permissions.
 
+A project that still keeps tickets and memory in the runtime store moves them
+into its checkout with `lu migrate` ([ADR 0073](decisions/0073-migrate-runtime-stores-into-the-repository.md)):
+the stores are copied whole into `.luuna/`, never merged with records already
+there, the mode is switched last, and the runtime copy stays as a backup.
+
 Windows native development startup invokes a fixed local bootstrap command,
 starts or authenticates/reuses the independent runtime and connects without
 manual token entry. DPAPI records live in `%USERPROFILE%\.luuna\credentials`;

@@ -423,3 +423,206 @@ mod tests {
         assert!(!blank_file(&file, &mut 99));
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrateStore {
+    /// The registered repository whose checkout receives the stores; the
+    /// project's first repository when left out.
+    #[serde(default)]
+    pub repository: Option<String>,
+}
+
+/// Copies a store tree, refusing links and special files so nothing outside
+/// the store is ever read or recreated in the checkout.
+fn copy_tree(from: &FsPath, to: &FsPath, depth: usize, entries: &mut usize) -> std::io::Result<()> {
+    let refuse = |what: &str| {
+        Err(std::io::Error::other(format!(
+            "the runtime store holds {what}; Luuna copies only plain files and folders"
+        )))
+    };
+    if depth > crate::stores::TREE_MAX_DEPTH {
+        return refuse("folders nested too deep");
+    }
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        *entries += 1;
+        if *entries > crate::stores::TREE_MAX_ENTRIES {
+            return refuse("too many entries");
+        }
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target, depth + 1, entries)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        } else {
+            return refuse("a link or special file");
+        }
+    }
+    Ok(())
+}
+
+/// `POST /api/v1/projects/{id}/store-mode/migrate` (`lu migrate`, ADR 0073):
+/// moves a project that keeps its records in the runtime store into a
+/// registered repository's checkout, then records repository mode. Records
+/// are copied whole, never merged: every target store must be empty of
+/// records. The runtime copy is left in place, untouched, as a backup. The
+/// copy is staged inside the checkout's `.git` folder and each store is
+/// renamed into `.luuna/` only after every store copied, so a failure leaves
+/// the checkout and the mode as they were.
+pub async fn migrate(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<MigrateStore>,
+) -> Result<Json<Value>, ApiError> {
+    require_project(&state, &id)?;
+    let _guard = state.component_locks.lock().await;
+    let (repository, checkout) = {
+        let store = state.store.lock().map_err(internal)?;
+        let repositories = store.repositories(&id).map_err(internal)?;
+        let chosen = match &request.repository {
+            Some(name) => repositories.into_iter().find(|r| &r.repository_id == name),
+            None => repositories.into_iter().next(),
+        }
+        .ok_or_else(|| invalid("That repository is not registered for this project"))?;
+        let mut uncertain = store
+            .uncertain_component_operations(&id)
+            .map_err(internal)?;
+        uncertain.dedup();
+        if !uncertain.is_empty() {
+            return Err(conflict(format!(
+                "An earlier component write for this project ({}) may have reached the runtime store without being recorded; retry it with the same idempotency key, then migrate",
+                uncertain.join(", ")
+            )));
+        }
+        (chosen.repository_id, PathBuf::from(chosen.local_path))
+    };
+    let target = StoreMode::Repository {
+        repository: repository.clone(),
+    };
+    match luuna_storage::read_project_store_mode(&state.config.data_dir, &id) {
+        Ok(StoreMode::Runtime) => {}
+        Ok(current) if current == target => return Ok(Json(describe(&state, &id)?)),
+        Ok(current) => {
+            return Err(conflict(format!(
+                "This project already keeps its stores in {} mode; only a runtime-store project is migrated",
+                current.name()
+            )))
+        }
+        Err(_) => {
+            return Err(conflict(
+                "This project's store mode file cannot be read, so Luuna cannot tell where its records are; nothing was migrated",
+            ))
+        }
+    }
+    check_checkout(&checkout, &state.config.data_dir).map_err(|refusal| match refusal {
+        StoreRefusal::UnusableCheckout => conflict(
+            "That repository's checkout cannot hold its stores: it must be a main checkout with a .git directory, without links, outside the data directory",
+        ),
+        other => conflict(other.to_string()),
+    })?;
+    if let Some((_, folder)) = crate::stores::legacy_store(&checkout) {
+        return Err(conflict(format!(
+            "The checkout still has a {folder} store; move or remove it first"
+        )));
+    }
+    if let Some(component) = STORES
+        .iter()
+        .find(|component| holds_records(&checkout.join(".luuna").join(component)))
+    {
+        return Err(conflict(format!(
+            "The checkout's {component} store already holds records, and Luuna never merges records; empty it or keep the runtime store"
+        )));
+    }
+    let source = crate::stores::resolve_project_store(
+        &state.config.data_dir,
+        &id,
+        &StoreMode::Runtime,
+        None,
+    )
+    .map_err(|_| not_found())?
+    .path()
+    .join(".luuna");
+    let present: Vec<&str> = STORES
+        .iter()
+        .copied()
+        .filter(|component| {
+            std::fs::symlink_metadata(source.join(component)).is_ok_and(|m| m.is_dir())
+        })
+        .collect();
+    let staging = checkout
+        .join(".git")
+        .join(format!("luuna-migrate-{}", uuid::Uuid::new_v4()));
+    let moved = (|| -> std::io::Result<Vec<&str>> {
+        std::fs::create_dir(&staging)?;
+        let mut entries = 0;
+        for component in &present {
+            copy_tree(
+                &source.join(component),
+                &staging.join(component),
+                0,
+                &mut entries,
+            )?;
+        }
+        let luuna = checkout.join(".luuna");
+        std::fs::create_dir_all(&luuna)?;
+        let replaced = staging.join("replaced");
+        std::fs::create_dir(&replaced)?;
+        let mut done = Vec::new();
+        for component in &present {
+            let destination = luuna.join(component);
+            let result = (|| {
+                if std::fs::symlink_metadata(&destination).is_ok() {
+                    // A freshly initialised store with no records.
+                    std::fs::rename(&destination, replaced.join(component))?;
+                }
+                std::fs::rename(staging.join(component), &destination)
+            })();
+            if let Err(error) = result {
+                // Put back what was already moved, newest first.
+                for component in done.iter().rev().chain(std::iter::once(component)) {
+                    let destination = luuna.join(component);
+                    if std::fs::symlink_metadata(replaced.join(component)).is_ok() {
+                        let _ = std::fs::remove_dir_all(&destination);
+                        let _ = std::fs::rename(replaced.join(component), &destination);
+                    } else if done.contains(component) {
+                        let _ = std::fs::remove_dir_all(&destination);
+                    }
+                }
+                return Err(error);
+            }
+            done.push(*component);
+        }
+        Ok(done)
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    let moved = moved.map_err(|error| {
+        conflict(format!(
+            "The stores could not be copied into the checkout ({error}); nothing changed"
+        ))
+    })?;
+    luuna_storage::write_project_store_mode(&state.config.data_dir, &id, &target)
+        .map_err(internal)?;
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .record_project_event(
+            &id,
+            "project.store_mode.migrated",
+            json!({"from": mode_value(&StoreMode::Runtime), "to": mode_value(&target), "stores": moved, "runtime_copy": source.to_string_lossy()}),
+        )
+        .map_err(internal)?;
+    crate::stores::commit_checkout_store(
+        &state,
+        &crate::stores::StoreRoot::Checkout(checkout.clone()),
+        "stores migrated from the runtime store",
+        None,
+    )
+    .await;
+    let mut view = describe(&state, &id)?;
+    view["migrated"] = json!({"stores": moved, "runtime_copy": source.to_string_lossy()});
+    Ok(Json(view))
+}

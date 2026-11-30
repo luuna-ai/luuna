@@ -562,6 +562,32 @@
       }
     },
     {
+      "id": "projects.storemode.migrate",
+      "name": "migrate",
+      "action": "Store migration",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "repository": {
+          "description": "the registered repository whose checkout receives the stores (default: the project's first repository)",
+          "prompt": "Repository (empty for the first)"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {
+          "repository": "api"
+        }
+      }
+    },
+    {
       "id": "projects.storemode.set",
       "name": "set-store-mode",
       "action": "Store mode change",
