@@ -35,10 +35,11 @@ fn unix_toolchains(plan: &SandboxPlan, extra: &[PathBuf]) -> Vec<PathBuf> {
         _ => (seatbelt::SYSTEM_READ_SUBPATHS, &[]),
     };
     let mut dirs = toolchain_dirs(plan, covered, skipped);
+    // An extra grant may be a single file, such as a CA bundle.
     dirs.extend(
         extra
             .iter()
-            .filter(|d| d.is_absolute() && d.is_dir())
+            .filter(|d| d.is_absolute() && d.exists())
             .cloned(),
     );
     dirs
@@ -243,14 +244,18 @@ pub fn wrap(
             let _ = std::fs::remove_file(&profile);
             write_private(
                 &profile,
-                &seatbelt::profile(&canonical, &unix_toolchains(&canonical, extra)),
+                &seatbelt::agent_profile(&canonical, &unix_toolchains(&canonical, extra)),
             )?;
+            // The shared temporary folders are not granted; temporary files
+            // go to a folder inside the agent's own home.
+            let temp = Path::new(&canonical.home).join("tmp");
+            std::fs::create_dir_all(&temp)?;
             let mut args = vec!["-f".to_owned(), profile.to_string_lossy().into_owned()];
             args.extend(command.iter().cloned());
             Ok(Wrapped {
                 program: PathBuf::from(seatbelt::SANDBOX_EXEC),
                 args,
-                environment: Vec::new(),
+                environment: vec![("TMPDIR".into(), temp.to_string_lossy().into_owned())],
             })
         }
         _ => Err(SandboxError::Unavailable(

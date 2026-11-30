@@ -214,44 +214,121 @@ pub struct AgentSandbox {
     pub extra_read: Vec<PathBuf>,
 }
 
-/// Read-only directories Pi's launcher needs inside a sandbox: an npm
-/// package's whole `node_modules` tree (its dependencies live beside it) or
-/// the folder holding a plain program, and Node's own folder.
-pub fn launcher_read_grants(program: &Path, launcher_args: &[String]) -> Vec<PathBuf> {
+/// What Pi's launcher needs inside a sandbox, with every path resolved, so a
+/// symlinked program or script outside the grants still runs: the command
+/// runs the canonical paths, and only their real locations are granted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LauncherGrants {
+    /// The program to run, canonical when it could be resolved.
+    pub program: PathBuf,
+    /// The launcher arguments, with existing absolute paths made canonical.
+    pub args: Vec<String>,
+    /// Read-only: an npm package's whole `node_modules` tree (its
+    /// dependencies live beside it) or the folder holding a plain program or
+    /// script, an installation folder given as an argument, Node's folder.
+    pub read: Vec<PathBuf>,
+    /// Read-write: the folder of a shared OAuth credential file
+    /// (`--luuna-auth-file`), whose refresh takes a lock and replaces the file.
+    pub write: Vec<PathBuf>,
+}
+
+fn canonical(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|real| PathBuf::from(luuna_sandbox::display(&real)))
+}
+
+fn package_or_parent(real: &Path) -> Option<PathBuf> {
+    real.ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            if real.is_dir() {
+                Some(real.to_path_buf())
+            } else {
+                real.parent().map(Path::to_path_buf)
+            }
+        })
+        .filter(|dir| dir.parent().is_some())
+}
+
+fn add_once(list: &mut Vec<PathBuf>, dir: Option<PathBuf>) {
+    if let Some(dir) = dir {
+        if !list.contains(&dir) {
+            list.push(dir);
+        }
+    }
+}
+
+pub fn launcher_grants(program: &Path, launcher_args: &[String]) -> LauncherGrants {
     let bare = matches!(
         program.components().collect::<Vec<_>>()[..],
         [Component::Normal(_)]
     );
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if bare {
-        candidates.extend(luuna_sandbox::find_on_path(&program.to_string_lossy()));
+    let found = if bare {
+        luuna_sandbox::find_on_path(&program.to_string_lossy())
     } else if program.is_absolute() {
-        candidates.push(program.to_path_buf());
-    }
-    candidates.extend(luuna_sandbox::find_on_path("node"));
-    candidates.extend(
-        launcher_args
-            .iter()
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute() && path.is_file()),
+        Some(program.to_path_buf())
+    } else {
+        None
+    };
+    let resolved = found.as_deref().and_then(canonical);
+    let mut grants = LauncherGrants {
+        program: resolved.clone().unwrap_or_else(|| program.to_path_buf()),
+        ..Default::default()
+    };
+    add_once(
+        &mut grants.read,
+        resolved.as_deref().and_then(package_or_parent),
     );
-    let mut grants: Vec<PathBuf> = Vec::new();
-    for candidate in candidates {
-        let Ok(real) = std::fs::canonicalize(&candidate) else {
-            continue;
+    let node = luuna_sandbox::find_on_path("node").and_then(|node| canonical(&node));
+    add_once(
+        &mut grants.read,
+        node.as_deref().and_then(package_or_parent),
+    );
+    let mut auth_file_next = false;
+    for arg in launcher_args {
+        let path = Path::new(arg);
+        let real = if path.is_absolute() {
+            canonical(path)
+        } else {
+            None
         };
-        let grant = real
-            .ancestors()
-            .find(|dir| dir.file_name().is_some_and(|name| name == "node_modules"))
-            .map(Path::to_path_buf)
-            .or_else(|| real.parent().map(Path::to_path_buf));
-        if let Some(grant) = grant.filter(|dir| dir.parent().is_some()) {
-            if !grants.contains(&grant) {
-                grants.push(grant);
-            }
+        match (&real, auth_file_next) {
+            (Some(real), true) => add_once(&mut grants.write, real.parent().map(Path::to_path_buf)),
+            (Some(real), false) => add_once(&mut grants.read, package_or_parent(real)),
+            _ => {}
         }
+        auth_file_next = arg == "--luuna-auth-file";
+        grants.args.push(
+            real.map(|r| r.to_string_lossy().into_owned())
+                .unwrap_or_else(|| arg.clone()),
+        );
     }
     grants
+}
+
+/// Read-only grants for the CA bundles the session is told about, with the
+/// variables pointed at their canonical paths: a corporate proxy's private
+/// CA keeps working inside the sandbox without exposing its folder.
+fn certificate_grants() -> (Vec<PathBuf>, Vec<(String, String)>) {
+    let mut read = Vec::new();
+    let mut environment = Vec::new();
+    for name in ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        let Some(value) = std::env::var_os(name) else {
+            continue;
+        };
+        let path = PathBuf::from(&value);
+        if let Some(real) = if path.is_absolute() {
+            canonical(&path)
+        } else {
+            None
+        } {
+            environment.push((name.to_owned(), real.to_string_lossy().into_owned()));
+            read.push(real);
+        }
+    }
+    (read, environment)
 }
 
 /// What a session may do. Every profile disables discovered resources,
@@ -1005,20 +1082,29 @@ impl PiProcess {
         arguments.extend(launch_arguments(config, &tools));
         let wrapped = match &config.sandbox {
             Some(sandbox) => {
+                let launcher = launcher_grants(&program, &launcher_args);
+                let (certificates, certificate_environment) = certificate_grants();
                 let mut grants = sandbox.extra_read.clone();
-                grants.extend(launcher_read_grants(&program, &launcher_args));
-                let command: Vec<String> = std::iter::once(program.to_string_lossy().into_owned())
-                    .chain(arguments.iter().cloned())
-                    .collect();
-                Some(
-                    luuna_sandbox::launch::wrap(
-                        &sandbox.plan,
-                        &command,
-                        &grants,
-                        &config.config_dir,
-                    )
-                    .map_err(|error| EngineError::Launcher(format!("sandbox: {error}")))?,
-                )
+                grants.extend(launcher.read);
+                grants.extend(certificates);
+                let mut plan = sandbox.plan.clone();
+                for (index, dir) in launcher.write.iter().enumerate() {
+                    plan.repositories.push(luuna_sandbox::SandboxRepository {
+                        repository_id: format!("pi-auth-{index}"),
+                        host_path: dir.to_string_lossy().into_owned(),
+                        sandbox_path: dir.to_string_lossy().into_owned(),
+                    });
+                }
+                let command: Vec<String> =
+                    std::iter::once(launcher.program.to_string_lossy().into_owned())
+                        .chain(launcher.args)
+                        .chain(launch_arguments(config, &tools))
+                        .collect();
+                let mut wrapped =
+                    luuna_sandbox::launch::wrap(&plan, &command, &grants, &config.config_dir)
+                        .map_err(|error| EngineError::Launcher(format!("sandbox: {error}")))?;
+                wrapped.environment.extend(certificate_environment);
+                Some(wrapped)
             }
             None => None,
         };
@@ -1514,6 +1600,43 @@ async fn probe_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sandbox_grants_follow_links_to_the_real_launcher_and_share_only_the_auth_folder() {
+        let root = std::env::temp_dir().join(format!("luuna-grants-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let package = root.join("prefix/lib/node_modules/pi");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("cli.js"), "").unwrap();
+        std::fs::create_dir_all(root.join("links")).unwrap();
+        std::os::unix::fs::symlink(package.join("cli.js"), root.join("links/pi")).unwrap();
+        std::fs::create_dir_all(root.join("auth")).unwrap();
+        std::fs::write(root.join("auth/auth.json"), "{}").unwrap();
+        let args = vec![
+            "--luuna-auth-file".to_owned(),
+            root.join("auth/auth.json").to_string_lossy().into_owned(),
+            "--luuna-pi-root".to_owned(),
+            package.to_string_lossy().into_owned(),
+        ];
+        let grants = launcher_grants(&root.join("links/pi"), &args);
+        assert_eq!(grants.program, package.join("cli.js"));
+        assert!(
+            grants.read.contains(&root.join("prefix/lib/node_modules")),
+            "{grants:?}"
+        );
+        assert!(!grants.read.contains(&root.join("links")));
+        assert_eq!(grants.write, vec![root.join("auth")]);
+        assert!(!grants.read.contains(&root.join("auth")));
+        assert_eq!(
+            grants.args[1],
+            root.join("auth/auth.json").to_string_lossy()
+        );
+        assert_eq!(grants.args[0], "--luuna-auth-file");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn explicit_oauth_store_selects_only_the_openai_grant_and_redacts_both_tokens() {

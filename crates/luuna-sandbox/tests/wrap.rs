@@ -21,6 +21,7 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(outside.join("secret"), "top secret").unwrap();
+    std::fs::write(outside.join("ca.pem"), "certificate\n").unwrap();
     let (worktree, session, outside) = (real(worktree), real(session), real(outside));
     let mut sandbox = plan(
         "p",
@@ -34,16 +35,17 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
     );
     sandbox.workdir = worktree.to_string_lossy().into_owned();
     let script = format!(
-        "cat {secret} 2>/dev/null && echo LEAKED; touch {outside}/planted 2>/dev/null; echo inside > {worktree}/made; echo session > {session}/made; pwd",
+        "cat {outside}/ca.pem; cat {secret} 2>/dev/null && echo LEAKED; touch {outside}/planted 2>/dev/null; echo inside > {worktree}/made; echo session > {session}/made; pwd",
         secret = outside.join("secret").display(),
         outside = outside.display(),
         worktree = worktree.display(),
         session = session.display(),
     );
+    // A single granted file (a CA bundle) is readable; its folder is not.
     let wrapped = launch::wrap(
         &sandbox,
         &["/bin/sh".into(), "-c".into(), script],
-        &[],
+        &[outside.join("ca.pem")],
         &session,
     )
     .unwrap();
@@ -66,7 +68,8 @@ fn a_wrapped_command_cannot_read_or_write_outside_its_grants() {
         std::fs::read_to_string(session.join("made")).unwrap(),
         "session\n"
     );
-    assert_eq!(stdout.trim(), worktree.to_string_lossy());
+    assert!(stdout.starts_with("certificate"), "{stdout}");
+    assert_eq!(stdout.lines().last().unwrap(), worktree.to_string_lossy());
 }
 
 #[test]
