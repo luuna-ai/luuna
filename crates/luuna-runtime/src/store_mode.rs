@@ -536,7 +536,7 @@ pub async fn migrate(
             "The checkout's {component} store already holds records, and Luuna never merges records; empty it or keep the runtime store"
         )));
     }
-    let source = crate::stores::resolve_project_store(
+    let workspace = crate::stores::resolve_project_store(
         &state.config.data_dir,
         &id,
         &StoreMode::Runtime,
@@ -544,18 +544,67 @@ pub async fn migrate(
     )
     .map_err(|_| not_found())?
     .path()
-    .join(".luuna");
-    let present: Vec<&str> = STORES
-        .iter()
-        .copied()
-        .filter(|component| {
-            std::fs::symlink_metadata(source.join(component)).is_ok_and(|m| m.is_dir())
-        })
-        .collect();
+    .to_owned();
+    // Every folder from the data folder down to each store must be a real
+    // folder: a link anywhere would copy records from outside the store.
+    let real_dir = |path: &FsPath| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    };
+    let mut ancestor = state.config.data_dir.clone();
+    for part in workspace
+        .strip_prefix(&state.config.data_dir)
+        .map_err(|_| not_found())?
+        .components()
+    {
+        ancestor.push(part);
+        if std::fs::symlink_metadata(&ancestor).is_ok() && !real_dir(&ancestor) {
+            return Err(conflict(
+                "The runtime store's folder is a link or not a folder; nothing was migrated",
+            ));
+        }
+    }
+    // A store still in the pre-ADR-0028 layout is upgraded first, exactly as
+    // any component call would, so its records are not left behind.
+    if real_dir(&workspace) {
+        luuna_components::adopt_legacy_layout(&workspace).map_err(|_| {
+            conflict("The runtime store's older layout could not be upgraded; nothing was migrated")
+        })?;
+    }
+    let source = workspace.join(".luuna");
+    if std::fs::symlink_metadata(&source).is_ok() && !real_dir(&source) {
+        return Err(conflict(
+            "The runtime store's .luuna is a link or not a folder; nothing was migrated",
+        ));
+    }
+    let mut present: Vec<&str> = Vec::new();
+    for component in STORES {
+        match std::fs::symlink_metadata(source.join(component)) {
+            Ok(_) if real_dir(&source.join(component)) => present.push(component),
+            Ok(_) => {
+                return Err(conflict(format!(
+                    "The runtime {component} store is a link or not a folder; nothing was migrated"
+                )))
+            }
+            Err(_) => {}
+        }
+    }
+    let luuna = checkout.join(".luuna");
     let staging = checkout
         .join(".git")
         .join(format!("luuna-migrate-{}", uuid::Uuid::new_v4()));
-    let moved = (|| -> std::io::Result<Vec<&str>> {
+    let replaced = staging.join("replaced");
+    // Undo every store already renamed into the checkout, newest first.
+    let roll_back = |done: &[&str]| {
+        for component in done.iter().rev() {
+            let destination = luuna.join(component);
+            let _ = std::fs::remove_dir_all(&destination);
+            if std::fs::symlink_metadata(replaced.join(component)).is_ok() {
+                let _ = std::fs::rename(replaced.join(component), &destination);
+            }
+        }
+    };
+    let mut done: Vec<&str> = Vec::new();
+    let copied = (|| -> std::io::Result<()> {
         std::fs::create_dir(&staging)?;
         let mut entries = 0;
         for component in &present {
@@ -566,45 +615,39 @@ pub async fn migrate(
                 &mut entries,
             )?;
         }
-        let luuna = checkout.join(".luuna");
         std::fs::create_dir_all(&luuna)?;
-        let replaced = staging.join("replaced");
         std::fs::create_dir(&replaced)?;
-        let mut done = Vec::new();
         for component in &present {
             let destination = luuna.join(component);
-            let result = (|| {
-                if std::fs::symlink_metadata(&destination).is_ok() {
-                    // A freshly initialised store with no records.
-                    std::fs::rename(&destination, replaced.join(component))?;
-                }
-                std::fs::rename(staging.join(component), &destination)
-            })();
-            if let Err(error) = result {
-                // Put back what was already moved, newest first.
-                for component in done.iter().rev().chain(std::iter::once(component)) {
-                    let destination = luuna.join(component);
-                    if std::fs::symlink_metadata(replaced.join(component)).is_ok() {
-                        let _ = std::fs::remove_dir_all(&destination);
-                        let _ = std::fs::rename(replaced.join(component), &destination);
-                    } else if done.contains(component) {
-                        let _ = std::fs::remove_dir_all(&destination);
-                    }
-                }
-                return Err(error);
+            if std::fs::symlink_metadata(&destination).is_ok() {
+                // A freshly initialised store with no records.
+                std::fs::rename(&destination, replaced.join(component))?;
             }
-            done.push(*component);
+            // Counted before the rename, so a failed rename still restores
+            // the store it moved aside.
+            done.push(component);
+            std::fs::rename(staging.join(component), &destination)?;
         }
-        Ok(done)
+        Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&staging);
-    let moved = moved.map_err(|error| {
-        conflict(format!(
+    if let Err(error) = copied {
+        roll_back(&done);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(conflict(format!(
             "The stores could not be copied into the checkout ({error}); nothing changed"
-        ))
-    })?;
-    luuna_storage::write_project_store_mode(&state.config.data_dir, &id, &target)
-        .map_err(internal)?;
+        )));
+    }
+    // The mode is written last; until it is, the stores moved aside are kept
+    // so a failure can still put the checkout back as it was.
+    if let Err(error) =
+        luuna_storage::write_project_store_mode(&state.config.data_dir, &id, &target)
+    {
+        roll_back(&done);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(internal(error));
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    let moved = done;
     state
         .store
         .lock()

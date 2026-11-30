@@ -1291,3 +1291,126 @@ async fn a_migration_that_would_merge_records_changes_nothing() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// ADR 0073: a runtime store still in the pre-ADR-0028 layout is upgraded and
+/// its records move too; a linked runtime store is refused before anything
+/// is read.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_legacy_runtime_layout_migrates_and_a_linked_one_is_refused() {
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let first = checkout(parent.path(), "app", Tracking::Ignored, &STORES).await;
+    register_only(data.path(), &first);
+    let workspace = data.path().join("components/projects/app");
+    fs::create_dir_all(workspace.join(".seeds")).unwrap();
+    fs::write(
+        workspace.join(".seeds/issues.jsonl"),
+        "{\"id\":\"legacy-ticket-marker\"}\n",
+    )
+    .unwrap();
+    let app = serve(data.path());
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/store-mode/migrate",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(contains(
+        &first.join(".luuna/missions"),
+        "legacy-ticket-marker"
+    ));
+
+    // A second project whose runtime .luuna is a link to records elsewhere.
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("missions")).unwrap();
+    fs::write(
+        outside.path().join("missions/issues.jsonl"),
+        "{\"id\":\"private-outside-record\"}\n",
+    )
+    .unwrap();
+    let second = checkout(parent.path(), "app", Tracking::Ignored, &STORES).await;
+    register_only(data.path(), &second);
+    let workspace = data.path().join("components/projects/app");
+    fs::create_dir_all(&workspace).unwrap();
+    std::os::unix::fs::symlink(outside.path(), workspace.join(".luuna")).unwrap();
+    let app = serve(data.path());
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/store-mode/migrate",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(!contains(&second.join(".luuna"), "private-outside-record"));
+    assert_eq!(store_file(data.path()), None);
+}
+
+/// ADR 0073: when the mode cannot be written last, the checkout is put back
+/// exactly as it was, so the migration can simply be retried.
+#[tokio::test]
+async fn a_failed_mode_write_puts_the_checkout_back() {
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let checkout = checkout(parent.path(), "app", Tracking::Ignored, &STORES).await;
+    register_only(data.path(), &checkout);
+    let app = serve(data.path());
+    let (status, _) = request(&app, "POST", "/api/v1/projects/app/components", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/memory",
+        Some(json!({"idempotency_key": "m1", "scope": "project", "content": "Rollback memory marker", "provenance": "test"})),
+    )
+    .await;
+    assert!(status.is_success());
+    let before = outside_stores(&checkout);
+    let atlas_before = fs::read_dir(checkout.join(".luuna/atlas")).unwrap().count();
+    // The mode file's temporary path is unusable, so writing the mode fails.
+    fs::create_dir_all(data.path().join("projects/app/store.json.tmp/blocker")).unwrap();
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/store-mode/migrate",
+        Some(json!({})),
+    )
+    .await;
+    assert!(
+        status.is_server_error() || status == StatusCode::CONFLICT,
+        "{status}: {body}"
+    );
+    assert!(!contains(
+        &checkout.join(".luuna/atlas"),
+        "Rollback memory marker"
+    ));
+    assert_eq!(
+        fs::read_dir(checkout.join(".luuna/atlas")).unwrap().count(),
+        atlas_before
+    );
+    assert_eq!(outside_stores(&checkout), before);
+    assert!(!fs::read_dir(checkout.join(".git")).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("luuna-migrate-")));
+    // Once the mode can be written, the same migration succeeds.
+    fs::remove_dir_all(data.path().join("projects/app/store.json.tmp")).unwrap();
+    let (status, body) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/store-mode/migrate",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(contains(
+        &checkout.join(".luuna/atlas"),
+        "Rollback memory marker"
+    ));
+}
