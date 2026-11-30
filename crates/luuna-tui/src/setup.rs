@@ -70,6 +70,8 @@ fn allowed(name: &str) -> bool {
             | "LUUNA_PI_ARGS_JSON"
             | "LUUNA_COMPONENTS_ROOT"
             | "LUUNA_BUN"
+            | "LUUNA_GITHUB_TOKEN"
+            | crate::credentials::KEYCHAIN_NAMES
     ) || PROVIDER_KEYS.contains(&name)
 }
 
@@ -359,6 +361,73 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     ))
 }
 
+/// `lu auth status | set <NAME> | remove <NAME>` (ADR 0070). Status shows
+/// where each credential comes from and never a value; `set` reads the value
+/// hidden (or from stdin when it is not a terminal) and keeps it in the
+/// keychain when there is one, otherwise in the private settings file.
+pub fn auth(args: &[String]) -> io::Result<String> {
+    use crate::credentials::{self, Source};
+    let private = directory()?;
+    let path = private.join("environment.json");
+    let mut vars = load(&path)?;
+    let keychain = credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
+    let usage =
+        || io::Error::other("Usage: lu auth status | lu auth set <NAME> | lu auth remove <NAME>");
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--help" | "-h" | "help"] => Ok("lu auth status          where each credential comes from (never its value)\nlu auth set <NAME>      save a credential: in the keychain when there is one, else the private settings file\nlu auth remove <NAME>   forget a saved credential\nOrder used: environment, keychain, private settings file. Names: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, MISTRAL_API_KEY, GROQ_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, LUUNA_GITHUB_TOKEN. LUUNA_KEYCHAIN=off keeps everything in the settings file.\n".into()),
+        [] | ["status"] => {
+            let mut out = format!(
+                "Credentials (values are never shown). Keychain: {}.\n",
+                keychain.as_ref().map(|k| k.name()).unwrap_or("none")
+            );
+            for (name, source) in credentials::status(&env, &vars, keychain.as_deref()) {
+                out.push_str(&format!("  {name:<20} {}\n", source.label()));
+            }
+            let pi = std::env::var_os("LUUNA_PI_AUTH_FILE").is_some();
+            out.push_str(&format!(
+                "  {:<20} {}\n",
+                "LUUNA_PI_AUTH_FILE",
+                if pi { "environment" } else { "not set" }
+            ));
+            Ok(out)
+        }
+        ["set", name] => {
+            let mut process = crate::cli::Process::real();
+            let value = crate::cli::read_secret(&format!("{name} (hidden)"), &mut process)
+                .map_err(|_| io::Error::other("Cancelled; nothing was saved"))?;
+            secure_dir(&private)?;
+            let at = credentials::store(name, &value, &mut vars, keychain.as_deref())?;
+            save(&path, &vars)?;
+            let place = match at {
+                Source::Keychain => keychain.as_ref().map(|k| k.name()).unwrap_or("keychain"),
+                _ => "Luuna's private settings file",
+            };
+            Ok(format!(
+                "\n{name} saved in {place}. A runtime that is already running keeps its old value until it restarts (lu shutdown, then open Luuna).\n"
+            ))
+        }
+        ["remove", name] => {
+            credentials::forget(name, &mut vars, keychain.as_deref())?;
+            if path.exists() {
+                save(&path, &vars)?;
+            }
+            let still = credentials::source(name, &env, &vars, keychain.as_deref());
+            Ok(if still == Source::Environment {
+                format!("{name} removed from Luuna's storage; it is still set in this shell's environment.\n")
+            } else {
+                format!("{name} removed.\n")
+            })
+        }
+        _ => Err(usage()),
+    }
+}
+
 /// Prepares interactive init; callers relaunch with the returned environment rather
 /// than mutating process environment after Tokio has started worker threads.
 pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
@@ -420,12 +489,21 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
     // Keep the generated token and the Pi binding even if the provider key is
     // skipped below, so a rerun neither regenerates nor reinstalls them.
     save(&private.join("environment.json"), vars)?;
+    // The credential chain (ADR 0070): environment, keychain, settings file;
+    // the prompt comes last, only when none of them has a provider key.
+    let keychain = crate::credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
     if !PROVIDER_KEYS.iter().any(|k| {
-        current(k, vars).is_some()
+        crate::credentials::source(k, &env, vars, keychain.as_deref())
+            != crate::credentials::Source::Missing
             || std::env::var(format!("LUUNA_PI_{k}")).is_ok_and(|v| !v.is_empty())
     }) && std::env::var_os("LUUNA_PI_AUTH_FILE").is_none()
     {
-        eprintln!("Enter an OpenRouter provider key. It is hidden and saved only in Luuna's private configuration.");
+        let place = keychain
+            .as_ref()
+            .map(|k| k.name())
+            .unwrap_or("Luuna's private configuration");
+        eprintln!("Enter an OpenRouter provider key. It is hidden and saved only in {place}.");
         let mut process = crate::cli::Process::real();
         let key = crate::cli::read_secret("Provider key (hidden)", &mut process)
             .map_err(|_| io::Error::other("Provider setup cancelled"))?;
@@ -434,7 +512,7 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
                 "A provider key is required; rerun lu init when one is available",
             ));
         }
-        vars.insert("OPENROUTER_API_KEY".into(), key);
+        crate::credentials::store("OPENROUTER_API_KEY", &key, vars, keychain.as_deref())?;
     }
     save(&private.join("environment.json"), vars)?;
     Ok(())
@@ -495,9 +573,15 @@ async fn start_runtime_with_path(
         }
         let mut command = Command::new(executable);
         for (name, value) in vars {
-            if unset(name) {
+            if unset(name) && name != crate::credentials::KEYCHAIN_NAMES {
                 command.env(name, value);
             }
+        }
+        // Credentials kept in the keychain reach only the runtime (ADR 0070).
+        let keychain = crate::credentials::system();
+        let env = |name: &str| std::env::var(name).ok();
+        for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
+            command.env(name, value);
         }
         if let Some(path) = &path {
             command.env("PATH", path);

@@ -409,3 +409,133 @@ async fn a_runtime_that_rejects_the_saved_token_is_not_stopped() {
         .await
         .unwrap();
 }
+
+fn lu(home: &std::path::Path, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> (bool, String) {
+    use std::io::Write as _;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
+    command
+        .args(args)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env_remove("LUUNA_TUI_CONFIG")
+        .env_remove("LUUNA_PRIVATE_SETTINGS_LOADED")
+        .env_remove("OPENROUTER_API_KEY")
+        .env_remove("LUUNA_KEYCHAIN")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+#[test]
+fn auth_saves_to_the_settings_file_without_a_keychain_and_never_shows_the_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let off = [("LUUNA_KEYCHAIN", "off")];
+    let (ok, text) = lu(
+        dir.path(),
+        &["auth", "set", "OPENROUTER_API_KEY"],
+        "sk-or-secret-1\n",
+        &off,
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("private settings file"), "{text}");
+    let saved =
+        luuna_tui::setup::load(&dir.path().join("config/luuna/private/environment.json")).unwrap();
+    assert_eq!(saved["OPENROUTER_API_KEY"], "sk-or-secret-1");
+    let (ok, text) = lu(dir.path(), &["auth", "status"], "", &off);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("OPENROUTER_API_KEY   private settings file"),
+        "{text}"
+    );
+    assert!(text.contains("ANTHROPIC_API_KEY    not set"), "{text}");
+    assert!(!text.contains("sk-or-secret-1"), "{text}");
+    let exported = [("LUUNA_KEYCHAIN", "off"), ("OPENROUTER_API_KEY", "sk-env")];
+    let (_, text) = lu(dir.path(), &["auth", "status"], "", &exported);
+    assert!(text.contains("OPENROUTER_API_KEY   environment"), "{text}");
+    let (ok, text) = lu(
+        dir.path(),
+        &["auth", "remove", "OPENROUTER_API_KEY"],
+        "",
+        &off,
+    );
+    assert!(ok, "{text}");
+    let saved =
+        luuna_tui::setup::load(&dir.path().join("config/luuna/private/environment.json")).unwrap();
+    assert!(!saved.contains_key("OPENROUTER_API_KEY"));
+    let (ok, text) = lu(
+        dir.path(),
+        &["auth", "set", "CLAUDE_CODE_OAUTH_TOKEN"],
+        "x\n",
+        &off,
+    );
+    assert!(
+        !ok && text.contains("not a credential Luuna keeps"),
+        "{text}"
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn auth_keeps_a_key_in_the_secret_service_and_out_of_the_settings_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    // A stand-in `secret-tool` that keeps secrets in a folder, one file per account.
+    let bin = dir.path().join("bin");
+    let store = dir.path().join("secrets");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    let script = format!(
+        "#!/bin/sh\nstore={}\ncase \"$1\" in\n store) shift; while [ \"$1\" != account ]; do shift; done; cat > \"$store/$2\";;\n lookup) cat \"$store/$5\" 2>/dev/null || exit 1;;\n clear) rm -f \"$store/$5\";;\nesac\n",
+        store.display()
+    );
+    std::fs::write(bin.join("secret-tool"), script).unwrap();
+    std::fs::set_permissions(
+        bin.join("secret-tool"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let env = [("PATH", path.as_str())];
+    let (ok, text) = lu(
+        dir.path(),
+        &["auth", "set", "OPENROUTER_API_KEY"],
+        "sk-or-secret-2\n",
+        &env,
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("Secret Service"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(store.join("OPENROUTER_API_KEY")).unwrap(),
+        "sk-or-secret-2"
+    );
+    let file = dir.path().join("config/luuna/private/environment.json");
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("sk-or-secret-2"), "{raw}");
+    let (_, text) = lu(dir.path(), &["auth", "status"], "", &env);
+    assert!(text.contains("OPENROUTER_API_KEY   keychain"), "{text}");
+    let (ok, _) = lu(
+        dir.path(),
+        &["auth", "remove", "OPENROUTER_API_KEY"],
+        "",
+        &env,
+    );
+    assert!(ok);
+    assert!(!store.join("OPENROUTER_API_KEY").exists());
+}

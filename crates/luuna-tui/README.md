@@ -19,6 +19,8 @@ luuna-tui help                                   # the overview: commands groupe
 luuna-tui plan --help                            # one command's page: arguments, every flag, the runtime route, an example (also `help plan`)
 luuna-tui help --all                             # the complete reference
 luuna-tui init                                   # guided project setup (terminal only)
+luuna-tui auth status                            # where each provider key comes from (environment, keychain, settings file); never values (ADR 0070)
+luuna-tui auth set OPENROUTER_API_KEY            # save a key hidden: OS keychain when available, else the private settings file
 luuna-tui projects --json                        # one cataloged action for scripts; --json prints the runtime's record unchanged
 luuna-tui approve 3f2a91c0 --acknowledge-hash <first 8+ hash digits>   # short ids and hash prefixes work (ADR 0042)
 luuna-tui run latest                             # the newest run; ticket, plan, run and memory ids accept their short id
