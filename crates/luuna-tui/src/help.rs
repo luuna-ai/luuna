@@ -31,6 +31,8 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
             "remove-project",
             "store-mode",
             "set-store-mode",
+            "repo-config",
+            "trust-repo-config",
             "project-events",
             "propose-scaffold",
             "scaffold",

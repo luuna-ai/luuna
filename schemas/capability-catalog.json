@@ -400,6 +400,46 @@
       ]
     },
     {
+      "id": "projects.repoconfig.show",
+      "title": "Show a repository's committed .luuna/config.toml, its trust and the settings that apply",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/repo-config",
+      "client_method": "repoConfig",
+      "desktop": "projects.repoconfig.show",
+      "tui": "repo-config",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "docs/decisions/0071-committed-repository-settings-and-trust.md"
+      ]
+    },
+    {
+      "id": "projects.repoconfig.trust",
+      "title": "Trust the exact .luuna/config.toml a repository holds now, so settings that loosen a protection apply",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/repo-config/trust",
+      "client_method": "trustRepoConfig",
+      "desktop": "projects.repoconfig.trust",
+      "tui": "trust-repo-config",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0071-committed-repository-settings-and-trust.md"
+      ]
+    },
+    {
       "id": "projects.storemode.set",
       "title": "Choose the runtime store or a registered repository's own stores for a project",
       "method": "PUT",

@@ -274,6 +274,7 @@ mod orbit;
 mod policy;
 mod projects;
 mod publication;
+mod repo_config;
 pub mod roots;
 mod roots_init;
 mod roots_routes;
@@ -715,6 +716,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{id}/store-mode",
             get(store_mode::show).put(store_mode::set),
+        )
+        .route("/api/v1/projects/{id}/repo-config", get(repo_config::show))
+        .route(
+            "/api/v1/projects/{id}/repo-config/trust",
+            post(repo_config::trust),
         )
         .route(
             "/api/v1/projects/{id}/memory/retention",

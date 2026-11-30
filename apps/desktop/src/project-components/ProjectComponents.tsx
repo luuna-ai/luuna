@@ -3,6 +3,7 @@ import { IntentPanel } from "./Intent";
 import { AtlasMemory } from "./AtlasMemory";
 import { BeaconPrompts } from "./Prompts";
 import { StoreMode } from "./StoreMode";
+import { RepoConfig } from "./RepoConfig";
 import { useComponents } from "./useComponents";
 import type { ComponentsProps } from "./useComponents";
 
@@ -25,6 +26,7 @@ export function ProjectComponents(props: ComponentsProps) {
         <Button variant="primary" disabled={!client || busy || loading || status === null} data-capability="components.enable" onClick={enable}>Enable project components</Button>
       </Surface>}
     <StoreMode client={client} projectId={projectId} onChanged={() => state.setRefreshTick((value) => value + 1)} />
+    <RepoConfig client={client} projectId={projectId} />
     <IntentPanel client={client} projectId={projectId} />
     {status?.enabled && <>
       {status.workspace_path && <Disclosure section={false} className="component-location" summary="Component data location">
