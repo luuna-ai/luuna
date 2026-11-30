@@ -1445,6 +1445,27 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
                 if reason.truthy() { format!(" · {}", s(reason)) } else { String::new() }
             )
         }
+        "projects.repoconfig.show" | "projects.repoconfig.trust" => {
+            let effective = f(v, "effective")?;
+            let rows = map(f(v, "repositories")?, |r| {
+                let (hash, problem) = (f(r, "hash")?, f(r, "problem")?);
+                let waiting = map(f(r, "waiting_for_trust")?, |w| Ok(s(w)))?;
+                Ok(format!(
+                    "  {}  {}{}{}{}",
+                    s(f(r, "repository")?),
+                    if !f(r, "present")?.truthy() { "no .luuna/config.toml".to_string() } else if f(r, "trusted")?.truthy() { "trusted".to_string() } else { "not trusted".to_string() },
+                    if hash.truthy() { format!(" · sha256 {}", s(hash)) } else { String::new() },
+                    if problem.truthy() { format!("\n    ignored: {}", s(problem)) } else { String::new() },
+                    if waiting.is_empty() { String::new() } else { format!("\n    waits for trust: {}", waiting.join(", ")) }
+                ))
+            })?;
+            format!(
+                "agents sandbox {} · network {}\n{}",
+                s(f(effective, "agents_sandbox")?),
+                s(f(effective, "network")?),
+                rows.join("\n")
+            )
+        }
         "projects.storemode.show" | "projects.storemode.set" => {
             let (mode, repository, problem) = (f(v, "mode")?, f(v, "repository")?, f(v, "problem")?);
             let choices = map(f(v, "choices")?, |c| {

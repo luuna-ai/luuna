@@ -1035,3 +1035,108 @@ async fn a_staged_gitattributes_the_developer_has_is_kept() {
         "*.png binary\n"
     );
 }
+
+// ADR 0071: a repository's committed `.luuna/config.toml`, and trust in it.
+
+#[tokio::test]
+async fn repo_settings_that_loosen_a_protection_wait_for_trust_of_that_exact_file() {
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let checkout = checkout(parent.path(), "app", Tracking::Untracked, &[]).await;
+    select(data.path(), &checkout);
+    let app = serve(data.path());
+    // No file: the sandbox is on and the network open.
+    let (status, view) = request(&app, "GET", "/api/v1/projects/app/repo-config", None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        view["effective"],
+        json!({"agents_sandbox":"on","network":"open"})
+    );
+    assert_eq!(view["repositories"][0]["present"], false);
+    // A committed file that turns the sandbox off does nothing until trusted.
+    fs::create_dir_all(checkout.join(".luuna")).unwrap();
+    fs::write(
+        checkout.join(".luuna/config.toml"),
+        "version = 1\n[sandbox]\nagents = \"off\"\n",
+    )
+    .unwrap();
+    let (_, view) = request(&app, "GET", "/api/v1/projects/app/repo-config", None).await;
+    assert_eq!(view["effective"]["agents_sandbox"], "on");
+    assert_eq!(view["repositories"][0]["trusted"], false);
+    assert_eq!(
+        view["repositories"][0]["waiting_for_trust"],
+        json!(["sandbox.agents = \"off\""])
+    );
+    let hash = view["repositories"][0]["hash"].as_str().unwrap().to_owned();
+    // Trust needs the hash that was reviewed.
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/repo-config/trust",
+        Some(json!({"repository":"api","hash":"0".repeat(64)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, view) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/repo-config/trust",
+        Some(json!({"repository":"api","hash":hash})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["effective"]["agents_sandbox"], "off");
+    // Trust is per user, in the data folder, never in the checkout.
+    assert!(data.path().join("projects/app/trust.json").is_file());
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "?? .luuna/\n");
+    // Any edit needs trust again.
+    fs::write(
+        checkout.join(".luuna/config.toml"),
+        "version = 1\n[sandbox]\nagents = \"off\"\nnetwork = \"open\"\n",
+    )
+    .unwrap();
+    let (_, view) = request(&app, "GET", "/api/v1/projects/app/repo-config", None).await;
+    assert_eq!(view["effective"]["agents_sandbox"], "on");
+    assert_eq!(view["repositories"][0]["trusted"], false);
+}
+
+#[tokio::test]
+async fn invalid_or_linked_repo_settings_are_ignored_and_never_trusted() {
+    let parent = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let checkout = checkout(parent.path(), "app", Tracking::Untracked, &[]).await;
+    select(data.path(), &checkout);
+    let app = serve(data.path());
+    fs::create_dir_all(checkout.join(".luuna")).unwrap();
+    fs::write(
+        checkout.join(".luuna/config.toml"),
+        "version = 1\nopenai_key = \"sk-live-do-not-echo\"\n",
+    )
+    .unwrap();
+    let (_, view) = request(&app, "GET", "/api/v1/projects/app/repo-config", None).await;
+    let problem = view["repositories"][0]["problem"].as_str().unwrap();
+    assert!(!problem.contains("sk-live-do-not-echo"), "{problem}");
+    assert_eq!(view["effective"]["agents_sandbox"], "on");
+    let hash = view["repositories"][0]["hash"].as_str().unwrap().to_owned();
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/api/v1/projects/app/repo-config/trust",
+        Some(json!({"repository":"api","hash":hash})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    #[cfg(unix)]
+    {
+        let elsewhere = parent.path().join("elsewhere.toml");
+        fs::write(&elsewhere, "version = 1\n[sandbox]\nagents = \"off\"\n").unwrap();
+        fs::remove_file(checkout.join(".luuna/config.toml")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, checkout.join(".luuna/config.toml")).unwrap();
+        let (_, view) = request(&app, "GET", "/api/v1/projects/app/repo-config", None).await;
+        assert!(view["repositories"][0]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("not a link"));
+        assert_eq!(view["repositories"][0]["settings"], Value::Null);
+    }
+}

@@ -512,6 +512,56 @@
       }
     },
     {
+      "id": "projects.repoconfig.show",
+      "name": "repo-config",
+      "action": "Repository settings",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "projects.repoconfig.trust",
+      "name": "trust-repo-config",
+      "action": "Repository settings trust",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "repository": {
+          "description": "the registered repository whose .luuna/config.toml you reviewed",
+          "prompt": "Repository"
+        },
+        "hash": {
+          "description": "the file's SHA-256 as repo-config shows it; trust is refused if the file changed since",
+          "prompt": "File hash (from repo-config)"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {
+          "repository": "api",
+          "hash": "<sha-256 from repo-config>"
+        }
+      }
+    },
+    {
       "id": "projects.storemode.set",
       "name": "set-store-mode",
       "action": "Store mode change",

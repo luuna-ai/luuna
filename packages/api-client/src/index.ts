@@ -387,6 +387,33 @@ export interface StoreModeStatus {
   choices: StoreModeChoice[];
 }
 
+/** A repository's committed `.luuna/config.toml` (ADR 0071). */
+export interface RepoSettings {
+  version: number;
+  sandbox: { agents: "on" | "off"; network: "open" | "none" };
+}
+
+export interface RepoConfigRepository {
+  repository: string;
+  present: boolean;
+  /** SHA-256 of the file as read now; trust names it. */
+  hash: string | null;
+  /** Why the file is ignored, when it is. */
+  problem: string | null;
+  settings: RepoSettings | null;
+  trusted: boolean;
+  /** Settings that loosen a protection and apply only once this exact file is trusted. */
+  waiting_for_trust: string[];
+}
+
+/** Each repository's settings and what applies to the project's agents now. */
+export interface RepoConfigStatus {
+  project_id: string;
+  path: string;
+  repositories: RepoConfigRepository[];
+  effective: { agents_sandbox: "on" | "off"; network: "open" | "none" };
+}
+
 export type MemoryScope = "project" | "process" | "user";
 
 export interface MemoryRecord {
@@ -1740,6 +1767,18 @@ export class LuunaClient {
   setStoreMode(projectId: string, choice: StoreModeChoice, signal?: AbortSignal): Promise<StoreModeStatus> {
     const body = choice.mode === "repository" ? { mode: "repository", repository: choice.repository } : { mode: "runtime" };
     return this.request(`/projects/${encodeURIComponent(projectId)}/store-mode`, { method: "PUT", body: JSON.stringify(body), signal });
+  }
+
+  repoConfig(projectId: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config`, { signal });
+  }
+
+  /** Trusts the file whose SHA-256 the developer reviewed; refused when it changed since. */
+  trustRepoConfig(projectId: string, repository: string, hash: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("Invalid settings hash.");
+    return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config/trust`, {
+      method: "POST", body: JSON.stringify({ repository, hash }), signal,
+    });
   }
 
   listMemory(projectId: string, options: { query?: string; includeUser?: boolean } = {}, signal?: AbortSignal): Promise<MemoryRecord[]> {
