@@ -1769,6 +1769,12 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/store-mode`, { method: "PUT", body: JSON.stringify(body), signal });
   }
 
+  /** `lu migrate` (ADR 0073): copies a runtime-store project's records into a repository's `.luuna/` and switches to it; the runtime copy stays as a backup. */
+  migrateStore(projectId: string, repository?: string, signal?: AbortSignal): Promise<StoreModeStatus & { migrated?: { stores: string[]; runtime_copy: string } }> {
+    const body = repository ? { repository } : {};
+    return this.request(`/projects/${encodeURIComponent(projectId)}/store-mode/migrate`, { method: "POST", body: JSON.stringify(body), signal });
+  }
+
   repoConfig(projectId: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config`, { signal });
   }

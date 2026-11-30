@@ -1469,14 +1469,22 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
                 rows.join("\n")
             )
         }
-        "projects.storemode.show" | "projects.storemode.set" => {
+        "projects.storemode.show" | "projects.storemode.set" | "projects.storemode.migrate" => {
             let (mode, repository, problem) = (f(v, "mode")?, f(v, "repository")?, f(v, "problem")?);
+            let migrated = match o(v, "migrated") {
+                J::Undefined | J::Null => String::new(),
+                migrated => format!(
+                    "migrated {} into the checkout's .luuna/; the runtime copy stays at {} as a backup\n",
+                    { let stores = map(f(migrated, "stores")?, |x| Ok(s(x)))?; if stores.is_empty() { "no stores (the runtime store was empty)".to_string() } else { stores.join(", ") } },
+                    s(f(migrated, "runtime_copy")?)
+                ),
+            };
             let choices = map(f(v, "choices")?, |c| {
                 let repository = f(c, "repository")?;
                 Ok(if repository.truthy() { format!("repository {}", s(repository)) } else { s(f(c, "mode")?) })
             })?;
             format!(
-                "store mode {}{}{}\n  can be changed to: {}",
+                "{migrated}store mode {}{}{}\n  can be changed to: {}",
                 if mode.truthy() { s(mode) } else { "unreadable".into() },
                 if repository.truthy() { format!(" · repository {}", s(repository)) } else { String::new() },
                 if problem.truthy() { format!("\n  not usable now: {}", s(problem)) } else { String::new() },
@@ -1703,6 +1711,13 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_migration_names_what_moved_and_where_the_backup_is() {
+        let view = js::parse(r#"{"mode":"repository","repository":"api","usable":true,"problem":null,"choices":[],"migrated":{"stores":["missions","atlas"],"runtime_copy":"/data/components/projects/app/.luuna"}}"#).unwrap();
+        let text = format("projects.storemode.migrate", &view, false).unwrap();
+        assert!(text.starts_with("migrated missions, atlas into the checkout's .luuna/; the runtime copy stays at /data/components/projects/app/.luuna as a backup\nstore mode repository · repository api"), "{text}");
+    }
 
     #[test]
     fn an_event_warning_is_shown_on_its_line() {

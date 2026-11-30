@@ -48,10 +48,15 @@ export function StoreMode({ client, projectId, onChanged }: { client: LuunaClien
     {status && <RadioGroup legend="Store mode" name={`store-mode-${projectId}`} value={selected}
       options={status.choices.map((candidate) => ({ value: choiceValue(candidate), label: choiceLabel(candidate), disabled: busy }))}
       onChange={(value) => setSelected(value)} />}
-    <Hint>In repository mode Luuna creates a missing store in the checkout and commits its own .luuna changes, never anything else you have staged (ADR 0067, 0068). A change is refused once this project keeps tickets or memory, or when the chosen side already holds records.</Hint>
+    <Hint>In repository mode Luuna creates a missing store in the checkout and commits its own .luuna changes, never anything else you have staged (ADR 0067, 0068). "Use this store" is refused once this project keeps tickets or memory; "Move records into this repository" copies them into the checkout's .luuna/ instead and keeps the runtime copy as a backup. Records are never merged, so the chosen side must hold none.</Hint>
     <FormFooter>
       <Button variant="text" disabled={!client || busy} data-capability="projects.storemode.show" onClick={() => void run("Store mode inspection", (signal) => client!.storeMode(projectId, signal))}>Reload</Button>
       <Button variant="primary" disabled={!client || busy || !choice || unchanged} data-capability="projects.storemode.set" onClick={save}>Use this store</Button>
+      {status?.mode === "runtime" && choice?.mode === "repository" && <Button variant="secondary" disabled={!client || busy}
+        data-capability="projects.storemode.migrate"
+        onClick={() => void run("Store migration", (signal) => client!.migrateStore(projectId, choice.repository ?? undefined, signal)).then((next) => { if (next) onChanged(); })}>
+        Move records into this repository
+      </Button>}
     </FormFooter>
   </Disclosure>;
 }

@@ -440,6 +440,27 @@
       ]
     },
     {
+      "id": "projects.storemode.migrate",
+      "title": "Move a runtime-store project's records into a registered repository's .luuna stores",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/store-mode/migrate",
+      "client_method": "migrateStore",
+      "desktop": "projects.storemode.migrate",
+      "tui": "migrate",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0073-migrate-runtime-stores-into-the-repository.md"
+      ]
+    },
+    {
       "id": "projects.storemode.set",
       "title": "Choose the runtime store or a registered repository's own stores for a project",
       "method": "PUT",

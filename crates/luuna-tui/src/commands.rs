@@ -1166,6 +1166,23 @@ pub async fn run(
                 )
                 .await
         }
+        "projects.storemode.migrate" => {
+            let mut body = J::obj();
+            if let Some(repository) = input
+                .flag("repository")
+                .map(|v| v.text().trim().to_owned())
+                .filter(|v| !v.is_empty())
+            {
+                body.set("repository", J::Str(repository));
+            }
+            client
+                .post(
+                    &format!("/projects/{}/store-mode/migrate", e(0)),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "projects.storemode.set" => {
             let mode = input
                 .flag("mode")
@@ -2472,7 +2489,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 78);
+        assert_eq!(table.commands.len(), 79);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

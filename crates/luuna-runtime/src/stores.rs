@@ -142,8 +142,8 @@ pub(crate) fn legacy_store(checkout: &Path) -> Option<(&'static str, &'static st
 }
 
 /// Most entries and folder depth looked through in a checkout component store.
-const TREE_MAX_ENTRIES: usize = 100_000;
-const TREE_MAX_DEPTH: usize = 32;
+pub(crate) const TREE_MAX_ENTRIES: usize = 100_000;
+pub(crate) const TREE_MAX_DEPTH: usize = 32;
 
 /// Whether a checkout's `.luuna/<component>` store is usable: a real folder
 /// whose `config.yaml` is a regular file and which holds no link, junction or
