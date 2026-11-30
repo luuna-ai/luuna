@@ -28,6 +28,15 @@ repository. Opening the workbench or running a command then starts the saved
 runtime when it is not running. A runtime someone started by hand keeps its
 own token, and the hidden prompt stays for that case.
 
+A repository can commit Luuna settings in `.luuna/config.toml`
+([ADR 0071](decisions/0071-committed-repository-settings-and-trust.md)).
+Settings that make agents safer, such as `network = "none"`, apply at once.
+A setting that turns a protection off, such as `sandbox.agents = "off"`,
+applies only after the developer trusts that exact file; trust is kept by
+SHA-256 in the private data folder and any edit needs trust again. The desktop's
+"Repository settings" panel and `lu repo-config` / `lu trust-repo-config` show
+and trust it.
+
 Windows native development startup invokes a fixed local bootstrap command,
 starts or authenticates/reuses the independent runtime and connects without
 manual token entry. DPAPI records live in `%USERPROFILE%\.luuna\credentials`;

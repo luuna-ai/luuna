@@ -1138,6 +1138,34 @@ pub async fn run(
                 .get(&format!("/projects/{}/store-mode", e(0)), s)
                 .await
         }
+        "projects.repoconfig.show" => {
+            client
+                .get(&format!("/projects/{}/repo-config", e(0)), s)
+                .await
+        }
+        "projects.repoconfig.trust" => {
+            let repository = input
+                .flag("repository")
+                .map(|v| v.text().trim().to_owned())
+                .unwrap_or_default();
+            let hash = input
+                .flag("hash")
+                .map(|v| v.text().trim().to_lowercase())
+                .unwrap_or_default();
+            if repository.is_empty() || hash.is_empty() {
+                return Err(usage_error(
+                    "trust-repo-config needs --repository <id> and --hash <sha-256 from repo-config>.",
+                ));
+            }
+            let body = obj![("repository", J::Str(repository)), ("hash", J::Str(hash))];
+            client
+                .post(
+                    &format!("/projects/{}/repo-config/trust", e(0)),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "projects.storemode.set" => {
             let mode = input
                 .flag("mode")
@@ -2444,7 +2472,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 76);
+        assert_eq!(table.commands.len(), 78);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(
