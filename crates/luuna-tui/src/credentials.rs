@@ -241,7 +241,8 @@ pub fn source(
 }
 
 /// The keychain credentials the settings list, for a runtime about to start:
-/// only those the environment and the settings file do not already set.
+/// only those the environment does not set. They override the settings file,
+/// the same precedence `source()` reports.
 pub fn from_keychain(
     env: &dyn Fn(&str) -> Option<String>,
     vars: &BTreeMap<String, String>,
@@ -252,7 +253,7 @@ pub fn from_keychain(
     };
     keychain_names(vars)
         .into_iter()
-        .filter(|name| env(name).is_none_or(|v| v.trim().is_empty()) && !vars.contains_key(name))
+        .filter(|name| env(name).is_none_or(|v| v.trim().is_empty()))
         .filter_map(|name| keychain.get(&name).map(|value| (name, value)))
         .collect()
 }
@@ -282,6 +283,13 @@ pub fn store(
             return Ok(Source::Keychain);
         }
     }
+    if keychain_names(vars).iter().any(|n| n == name) {
+        // A value already in the keychain would keep winning over the file.
+        return Err(io::Error::other(format!(
+            "{name} is saved in the keychain, which cannot be written now; \
+             make the keychain available and try again, or run `lu auth remove {name}` there first"
+        )));
+    }
     vars.insert(name.to_owned(), value.to_owned());
     Ok(Source::Settings)
 }
@@ -299,9 +307,14 @@ pub fn forget(
     }
     let mut names = keychain_names(vars);
     if names.iter().any(|n| n == name) {
-        if let Some(keychain) = keychain {
-            keychain.remove(name)?;
-        }
+        let Some(keychain) = keychain else {
+            // Keep the marker, or the secret would stay in the keychain unnamed.
+            return Err(io::Error::other(format!(
+                "{name} is saved in the keychain, which is off or unavailable; \
+                 run `lu auth remove {name}` again with the keychain available"
+            )));
+        };
+        keychain.remove(name)?;
         names.retain(|n| n != name);
         set_keychain_names(vars, names);
     }
@@ -445,6 +458,40 @@ mod tests {
         forget("GROQ_API_KEY", &mut vars, Some(&keychain)).unwrap();
         assert!(vars.is_empty());
         assert!(keychain.get("OPENROUTER_API_KEY").is_none());
+    }
+
+    #[test]
+    fn a_key_in_the_keychain_is_never_shadowed_or_orphaned() {
+        let keychain = Fake::default();
+        let mut vars = BTreeMap::new();
+        store(
+            "OPENROUTER_API_KEY",
+            "in-keychain",
+            &mut vars,
+            Some(&keychain),
+        )
+        .unwrap();
+        // The keychain cannot be written now: no silent file copy that the keychain would shadow.
+        let locked = Fake(RefCell::new(keychain.0.borrow().clone()), true);
+        assert!(store("OPENROUTER_API_KEY", "newer", &mut vars, Some(&locked)).is_err());
+        assert!(store("OPENROUTER_API_KEY", "newer", &mut vars, None).is_err());
+        assert!(!vars.contains_key("OPENROUTER_API_KEY"));
+        // An older file value never wins over the keychain at startup either.
+        vars.insert("OPENROUTER_API_KEY".into(), "stale".into());
+        assert_eq!(
+            source("OPENROUTER_API_KEY", &none, &vars, Some(&keychain)),
+            Source::Keychain
+        );
+        assert_eq!(
+            from_keychain(&none, &vars, Some(&keychain))["OPENROUTER_API_KEY"],
+            "in-keychain"
+        );
+        // Removal without the keychain keeps the marker so a later removal can delete it.
+        assert!(forget("OPENROUTER_API_KEY", &mut vars, None).is_err());
+        assert_eq!(vars[KEYCHAIN_NAMES], "OPENROUTER_API_KEY");
+        forget("OPENROUTER_API_KEY", &mut vars, Some(&keychain)).unwrap();
+        assert!(keychain.get("OPENROUTER_API_KEY").is_none());
+        assert!(vars.is_empty());
     }
 
     #[test]
