@@ -222,7 +222,7 @@ pub fn keychain_names(vars: &BTreeMap<String, String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn set_keychain_names(vars: &mut BTreeMap<String, String>, names: Vec<String>) {
+pub(crate) fn set_keychain_names(vars: &mut BTreeMap<String, String>, names: Vec<String>) {
     let mut names = names;
     names.sort();
     names.dedup();

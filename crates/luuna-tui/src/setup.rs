@@ -465,6 +465,7 @@ pub fn auth(args: &[String]) -> io::Result<String> {
 pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
     let private = directory()?;
     secure_dir(&private)?;
+    let mut before = vars.clone();
     let tools = private.join("tools");
     secure_dir(&tools)?;
     let current = |name: &str, vars: &BTreeMap<String, String>| {
@@ -520,7 +521,8 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
     }
     // Keep the generated token and the Pi binding even if the provider key is
     // skipped below, so a rerun neither regenerates nor reinstalls them.
-    save(&private.join("environment.json"), vars)?;
+    save_changes(&private, &before, vars).await?;
+    before = vars.clone();
     // The credential chain (ADR 0070): environment, keychain, settings file;
     // the prompt comes last, only when none of them has a provider key.
     let keychain = crate::credentials::system();
@@ -546,7 +548,47 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
         }
         crate::credentials::store("OPENROUTER_API_KEY", &key, vars, keychain.as_deref())?;
     }
-    save(&private.join("environment.json"), vars)?;
+    save_changes(&private, &before, vars).await
+}
+
+/// Saves only what `vars` changed since `before`, merged under the settings
+/// lock into the file as it is now. Init can wait minutes (installing Pi, the
+/// key prompt); a `lu auth set` or `remove` in that time is kept (ADR 0070).
+/// `vars` becomes the merged settings.
+async fn save_changes(
+    private: &Path,
+    before: &BTreeMap<String, String>,
+    vars: &mut BTreeMap<String, String>,
+) -> io::Result<()> {
+    let _lock = MintLock::acquire(private).await?;
+    merge_changes(&private.join("environment.json"), before, vars)
+}
+
+fn merge_changes(
+    path: &Path,
+    before: &BTreeMap<String, String>,
+    vars: &mut BTreeMap<String, String>,
+) -> io::Result<()> {
+    use crate::credentials::{keychain_names, set_keychain_names, KEYCHAIN_NAMES};
+    let mut fresh = load(path)?;
+    for (name, value) in vars.iter() {
+        if name != KEYCHAIN_NAMES && before.get(name) != Some(value) {
+            fresh.insert(name.clone(), value.clone());
+        }
+    }
+    for name in before.keys() {
+        if name != KEYCHAIN_NAMES && !vars.contains_key(name) {
+            fresh.remove(name);
+        }
+    }
+    // The keychain marker is a list: apply the names added or removed.
+    let (was, now) = (keychain_names(before), keychain_names(vars));
+    let mut names = keychain_names(&fresh);
+    names.retain(|name| now.contains(name) || !was.contains(name));
+    names.extend(now.into_iter().filter(|name| !was.contains(name)));
+    set_keychain_names(&mut fresh, names);
+    save(path, &fresh)?;
+    *vars = fresh;
     Ok(())
 }
 
@@ -774,6 +816,36 @@ pub async fn git(root: &Path, args: &[&str]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn init_keeps_credentials_saved_while_it_waited() {
+        let dir = std::env::temp_dir().join(format!("luuna-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("environment.json");
+        let before = BTreeMap::from([("LUUNA_DATA_DIR".to_owned(), "/data".to_owned())]);
+        save(&path, &before).unwrap();
+        // While init waited, `lu auth set` saved one key in the file and
+        // another in the keychain.
+        let mut meanwhile = before.clone();
+        meanwhile.insert("OPENAI_API_KEY".into(), "file-key".into());
+        meanwhile.insert("LUUNA_KEYCHAIN_NAMES".into(), "LUUNA_GITHUB_TOKEN".into());
+        save(&path, &meanwhile).unwrap();
+        // Init minted a token and put the provider key in the keychain.
+        let mut vars = before.clone();
+        vars.insert("LUUNA_API_TOKEN".into(), "minted".into());
+        vars.insert("LUUNA_KEYCHAIN_NAMES".into(), "OPENROUTER_API_KEY".into());
+        merge_changes(&path, &before, &mut vars).unwrap();
+        let saved = load(&path).unwrap();
+        assert_eq!(saved, vars);
+        assert_eq!(saved["OPENAI_API_KEY"], "file-key");
+        assert_eq!(saved["LUUNA_API_TOKEN"], "minted");
+        assert_eq!(
+            saved["LUUNA_KEYCHAIN_NAMES"],
+            "LUUNA_GITHUB_TOKEN,OPENROUTER_API_KEY"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_desktop_runtime_path_appends_the_usual_tool_folders_once() {
