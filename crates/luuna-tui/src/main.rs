@@ -67,7 +67,7 @@ async fn main() -> std::process::ExitCode {
         );
         if luuna_tui::components::hook_program(&old) {
             eprintln!(
-                "An agent hook calling it is out of date: run `lu tickets setup claude` and `lu memory setup claude` again to replace it."
+                "An agent hook calling it is out of date: run `lu {group} setup claude` again to replace it."
             );
             return std::process::ExitCode::from(1);
         }

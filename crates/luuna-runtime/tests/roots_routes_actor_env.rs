@@ -108,7 +108,7 @@ fn git(home: &Path, repository: &Path, args: &[&str]) {
 }
 
 fn seed_ideas(data: &Path) {
-    use roots_core::{
+    use luuna_intent::{
         graph::graph_records,
         model::{Graph, IdeaStatus, NodeKind, NodeRecord, NodeStatus},
         paths::{prose_file_name, roots_paths},
@@ -156,7 +156,7 @@ async fn proposal(state: &AppState, rel: &str) -> String {
         .propose(
             &AgentActor::for_run(state, "app", "r1").unwrap(),
             ProposalRequest {
-                kind: roots_core::model::ProposalKind::Edge,
+                kind: luuna_intent::model::ProposalKind::Edge,
                 nodes: vec!["r-a1b2".into(), "r-c3d4".into()],
                 rel: Some(rel.into()),
                 reason: Some("One place makes backups simple".into()),
@@ -173,11 +173,11 @@ async fn proposal(state: &AppState, rel: &str) -> String {
 }
 #[tokio::test]
 async fn route_actors_never_come_from_environment_git_or_checkout() {
-    use luuna_runtime::roots::{AgentActor, RootsStore, SproutRequest};
-    use roots_core::{
+    use luuna_intent::{
         config::{default_config, write_config},
         paths::roots_paths,
     };
+    use luuna_runtime::roots::{AgentActor, RootsStore, SproutRequest};
     struct Restore {
         cwd: PathBuf,
         vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
@@ -356,7 +356,7 @@ async fn route_actors_never_come_from_environment_git_or_checkout() {
     );
     let paths = roots_paths(data.join("components/projects/app"));
     let mut actors = vec![];
-    let graph = roots_core::graph::read_graph(&paths).unwrap();
+    let graph = luuna_intent::graph::read_graph(&paths).unwrap();
     for node in graph.nodes {
         actors.push(node.author);
         actors.extend(node.decided_by);
@@ -365,14 +365,14 @@ async fn route_actors_never_come_from_environment_git_or_checkout() {
         actors.push(edge.by);
         actors.extend(edge.proposed_by);
     }
-    for p in roots_core::proposals::read_proposals(&paths).unwrap() {
+    for p in luuna_intent::proposals::read_proposals(&paths).unwrap() {
         actors.push(p.by);
         actors.extend(p.decided_by);
     }
-    for q in roots_core::questions::read_questions(&paths).unwrap() {
+    for q in luuna_intent::questions::read_questions(&paths).unwrap() {
         actors.push(q.by);
     }
-    for e in roots_core::events::read_events(&paths).unwrap() {
+    for e in luuna_intent::events::read_events(&paths).unwrap() {
         actors.push(e.by);
     }
     for actor in actors {

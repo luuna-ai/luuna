@@ -1120,6 +1120,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "luuna-intent"
+version = "0.1.0"
+dependencies = [
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "time",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "luuna-intent-cli"
+version = "0.1.0"
+dependencies = [
+ "luuna-intent",
+ "serde",
+ "time",
+]
+
+[[package]]
 name = "luuna-missions"
 version = "0.1.0"
 dependencies = [
@@ -1158,10 +1180,10 @@ dependencies = [
  "luuna-engine-pi",
  "luuna-executor",
  "luuna-git",
+ "luuna-intent",
  "luuna-sandbox",
  "luuna-storage",
  "reqwest",
- "roots-core",
  "rustls",
  "serde",
  "serde_json",
@@ -1207,6 +1229,7 @@ dependencies = [
  "crossterm",
  "getrandom 0.3.4",
  "luuna-components",
+ "luuna-intent-cli",
  "portable-pty",
  "ratatui",
  "serde",
@@ -1549,19 +1572,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "roots-core"
-version = "0.0.0"
-dependencies = [
- "rand",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "time",
- "unicode-normalization",
 ]
 
 [[package]]

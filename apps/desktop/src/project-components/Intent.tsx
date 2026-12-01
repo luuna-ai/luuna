@@ -29,7 +29,7 @@ export function IntentPanel({ client, projectId }: { client: LuunaClient | null;
     try { await work(controller.signal); }
     catch (failure) { if (!controller.signal.aborted) {
       setError(failure instanceof Error ? failure.message : "Intent request failed.");
-      setNeedsInit(failure instanceof ApiError && failure.status === 409 && failure.message === "Roots is not set up for this project");
+      setNeedsInit(failure instanceof ApiError && failure.status === 409 && failure.message === "Intent is not set up for this project");
     } }
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
@@ -40,11 +40,11 @@ export function IntentPanel({ client, projectId }: { client: LuunaClient | null;
   }
   const human = { by, ...(reason.trim() ? { reason: reason.trim() } : {}) };
   const disabled = !client || busy;
-  return <Section id="intent-heading" level={4} variant="plain" title="Intent (Roots)">
+  return <Section id="intent-heading" level={4} variant="plain" title="Intent">
     <Stack gap={3}>
       <Hint>Review accepted ideas and suggestions. Your name is the label recorded for your decisions.</Hint>
       <TextField label="Your name" value={by} onChange={(event) => setBy(event.target.value)} required maxLength={200} />
-      <Hint>Use letters, digits, dots, underscores or hyphens. Agent and Roots identities cannot make human decisions.</Hint>
+      <Hint>Use letters, digits, dots, underscores or hyphens. Agent identities and the reserved roots identity cannot make human decisions.</Hint>
       <Inline gap={2} wrap>
         <Button disabled={disabled} data-capability="intent.show intent.proposals intent.questions intent.sprouts" onClick={() => void perform(refresh)}>Refresh intent</Button>
         {needsInit && <Button disabled={disabled || !by.trim()} data-capability="intent.init" onClick={() => void perform(async (signal) => {

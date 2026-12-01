@@ -33,17 +33,7 @@ npm run build
 
 Run `npm run components:setup` with Bun 1.4.3 after cloning, or clone with `--recurse-submodules` and then install frozen component dependencies. `npm run components:verify` checks exact pins; `npm run test:components` exercises real CLI JSON operations on disposable stores. Until the migration changes of [ADR 0044](docs/decisions/0044-one-repository-and-agent-shipping.md) bring them into this repository, the component sources live in their public `luuna-ai` repositories and are consumed as these pinned submodules.
 
-Luuna Roots lives in `roots/`. Its library, roots-core, is a member of the root Cargo workspace, so the root `cargo fmt`, `cargo clippy` and `cargo test` commands build, lint and test it. `roots/Cargo.toml` remains the workspace of roots-cli, with `roots/Cargo.lock`. Run the Roots workspace checks from the repository root:
-
-```sh
-RUSTUP_TOOLCHAIN=1.90.0 cargo fmt --manifest-path roots/Cargo.toml --all -- --check
-RUSTUP_TOOLCHAIN=1.90.0 cargo clippy --manifest-path roots/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings
-RUSTUP_TOOLCHAIN=1.90.0 cargo test --manifest-path roots/Cargo.toml --workspace --all-features --locked
-RUSTUP_TOOLCHAIN=1.90.0 cargo test --manifest-path roots/Cargo.toml -p roots-cli --test compat --locked
-RUSTUP_TOOLCHAIN=1.90.0 cargo build --manifest-path roots/Cargo.toml --workspace --release --locked
-```
-
-The `compat` and `behavior_fixtures` tests of `roots-cli` run only on Windows; on other hosts they compile to zero tests. `roots/rust-toolchain.toml` pins 1.99.1, which these commands do not use: they set `RUSTUP_TOOLCHAIN=1.90.0`, Luuna's pinned toolchain, and results on 1.99.1 are not verified.
+Intent (formerly Luuna Roots) is two crates of the root Cargo workspace, `crates/luuna-intent` and `crates/luuna-intent-cli` ([ADR 0080](docs/decisions/0080-intent-is-part-of-lu.md)), so the root `cargo fmt`, `cargo clippy` and `cargo test` commands build, lint and test it. Its `compat` and `behavior_fixtures` tests compare against fixtures captured on Windows and run only there; on other hosts they compile to zero tests.
 
 The remaining checks, each run where its prerequisites exist: `node scripts/check-hygiene.mjs` (no tracked session histories, auth stores, real `.env` files or dependencies); the terminal client against a built runtime, `npm run test:tui-terminal` and `node scripts/tui-interactive-audit.mjs --runtime <path> --components-root .` (tmux on Linux); the native desktop shell, `cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml`, on macOS and Windows.
 

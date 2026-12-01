@@ -100,6 +100,45 @@ prompts (also prompt)
   prompts init             -> beacon init
   prompts config           -> beacon config
   prompts onboard          -> beacon onboard
+intent
+  intent show             -> runtime intent-show
+  intent proposals        -> runtime intent-proposals
+  intent questions        -> runtime intent-questions
+  intent sprouts          -> runtime intent-sprouts
+  intent accept           -> runtime intent-accept
+  intent reject           -> runtime intent-reject
+  intent reject-sprout    -> runtime intent-reject-sprout
+  intent init             -> intent init
+  intent setup            -> intent setup
+  intent guard            -> intent guard
+  intent plant            -> intent plant
+  intent think            -> intent think
+  intent flow             -> intent flow
+  intent adopt            -> intent adopt
+  intent mv               -> intent mv
+  intent tend             -> intent tend
+  intent link             -> intent link
+  intent scan             -> intent scan
+  intent unlink           -> intent unlink
+  intent commit           -> intent commit
+  intent status           -> intent status
+  intent compost          -> intent compost
+  intent tier             -> intent tier
+  intent context          -> intent context
+  intent prime            -> intent prime
+  intent drift            -> intent drift
+  intent ask              -> intent ask
+  intent note             -> intent note
+  intent propose          -> intent propose
+  intent sprout           -> intent sprout
+  intent heading          -> intent heading
+  intent show-idea        -> intent show-idea
+  intent blame            -> intent blame
+  intent list             -> intent list
+  intent queue            -> intent queue
+  intent log              -> intent log
+  intent view             -> intent view
+  intent verify           -> intent verify
 repos (also orbit)
   repos list             -> runtime orbit
   repos exec             -> runtime orbit-exec

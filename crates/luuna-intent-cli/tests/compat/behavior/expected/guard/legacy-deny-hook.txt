@@ -1,0 +1,1 @@
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"intent: .luuna/roots/human/ holds human-written intent; agents never edit it. Ask a question with `lu intent ask`, propose with `lu intent propose`/`lu intent sprout`, or attach material with `lu intent note`. (blocked Write on .roots/human/legacy.md)"}}

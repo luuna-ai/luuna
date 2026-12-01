@@ -306,6 +306,8 @@ async fn the_guide_runs_every_step_with_the_commands_bodies() {
             "missions init",
             "atlas init",
             "beacon init",
+            // Intent (ADR 0080) is set up and primed with the others; it has no onboard section.
+            "intent init",
             "missions onboard --stdout",
             "atlas onboard --stdout",
             "beacon onboard --stdout",
@@ -314,7 +316,8 @@ async fn the_guide_runs_every_step_with_the_commands_bodies() {
             "beacon onboard",
             "missions prime --compact",
             "atlas prime",
-            "beacon prime --compact"
+            "beacon prime --compact",
+            "intent prime"
         ]
     );
     let lines = ui.lines();

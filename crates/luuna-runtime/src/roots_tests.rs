@@ -4,13 +4,13 @@
 use super::*;
 use crate::RuntimeConfig;
 use luuna_domain::{DirtyState, RepositoryIdentity, RepositoryObservation};
-use roots_core::config::{default_config, write_config};
-use roots_core::events::read_events;
-use roots_core::graph::graph_records;
-use roots_core::model::{Graph, IdeaStatus, NodeKind, NodeStatus, ProposalStatus, SproutStatus};
-use roots_core::paths::prose_file_name;
-use roots_core::prose::canonical_node_dir;
-use roots_core::store::write_jsonl_file;
+use luuna_intent::config::{default_config, write_config};
+use luuna_intent::events::read_events;
+use luuna_intent::graph::graph_records;
+use luuna_intent::model::{Graph, IdeaStatus, NodeKind, NodeStatus, ProposalStatus, SproutStatus};
+use luuna_intent::paths::prose_file_name;
+use luuna_intent::prose::canonical_node_dir;
+use luuna_intent::store::write_jsonl_file;
 use serde_json::json;
 
 const IDEA_A: &str = "r-a1b2";

@@ -1,0 +1,21 @@
+{
+  "success": true,
+  "command": "setup",
+  "target": "claude",
+  "scope": "project",
+  "path": "<ROOT>\\setup\\.claude\\settings.json",
+  "action": "install",
+  "changed": true,
+  "dryRun": false,
+  "hooks": [
+    {
+      "event": "SessionStart",
+      "command": "lu intent prime --hook"
+    },
+    {
+      "event": "PreToolUse",
+      "command": "lu intent guard",
+      "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash"
+    }
+  ]
+}

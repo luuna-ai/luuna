@@ -1,7 +1,7 @@
 //! Explicit human initialization using the native Roots file format.
 use crate::{internal, roots::HumanActor, ApiError, AppState};
 use axum::http::StatusCode;
-use roots_core::{
+use luuna_intent::{
     config::{default_config, render_initial_config},
     events::{append_event, make_event, EventFields},
     paths::roots_paths,
@@ -15,7 +15,7 @@ use std::{
 fn conflict() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
-        "Roots initialization requires real directories and regular files".into(),
+        "Intent setup requires real directories and regular files".into(),
     )
 }
 fn link(metadata: &fs::Metadata) -> bool {
@@ -92,7 +92,7 @@ pub(crate) async fn init(state: &AppState, id: &str, human: &HumanActor) -> Resu
     if workspace.is_checkout() {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "This project's store mode is 'repository'; set up .luuna/roots in the checkout yourself, then retry. No component data was read or written".into(),
+            "This project's store mode is 'repository'; run `lu intent init` in the checkout, then retry. No component data was read or written".into(),
         ));
     }
     let workspace = workspace.path().to_owned();
@@ -121,7 +121,7 @@ pub(crate) async fn init(state: &AppState, id: &str, human: &HumanActor) -> Resu
             Ok(_) => {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Roots is already set up for this project".into(),
+                    "Intent is already set up for this project".into(),
                 ))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),

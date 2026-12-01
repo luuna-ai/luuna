@@ -1,6 +1,6 @@
 # ADR 0054: Luuna intent
 
-Date: 2026-11-15. Status: accepted under the owner's signed migration charter (step 2).
+Date: 2026-11-15. Status: accepted under the owner's signed migration charter (step 2). Decision 6 is amended by [ADR 0080](0080-intent-is-part-of-lu.md): `lu intent` is a command-map group, `init` creates the store in the current folder, and `intent-init` keeps the runtime's initialization.
 
 ## Context
 

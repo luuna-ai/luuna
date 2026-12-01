@@ -6,3 +6,6 @@
 .luuna/beacon/prompts.jsonl merge=union
 .luuna/beacon/schemas.jsonl merge=union
 .luuna/beacon/artifacts.jsonl merge=union
+
+# Intent compat fixtures are byte-exact reference data (ADR 0080).
+crates/luuna-intent-cli/tests/compat/** -text

@@ -8,7 +8,7 @@ Jaymin West's MIT-licensed os-eco tools:
 | Luuna Missions | https://github.com/jayminwest/seeds | 0.6.0 | [MIT](crates/luuna-missions/UPSTREAM.md#license-notice) |
 | Luuna Atlas | https://github.com/jayminwest/mulch | 0.11.0 | [MIT](crates/luuna-atlas/LICENSE) |
 | Luuna Beacon | https://github.com/jayminwest/canopy | 0.2.6 | [MIT](crates/luuna-beacon/LICENSE-CANOPY) |
-| Luuna Roots | https://github.com/jayminwest/roots | commit 9a7906b (no release version) | [MIT](roots/LICENSE) |
+| Luuna Intent (Roots) | https://github.com/jayminwest/roots | commit 9a7906b (no release version) | [MIT](crates/luuna-intent/LICENSE) |
 
 The upstream copyright notices remain with each native port in `crates/`. Renaming a distribution
 does not imply upstream endorsement or change the compatible data formats. The
@@ -16,17 +16,18 @@ initial import was a source copy; upstream commit history was not included in th
 original Luuna commit. Original source remains recoverable from that Git history.
 
 Luuna Roots, unlike the three components, was imported into `roots/` with its
-complete Git history, including the upstream history. Its MIT license and Jaymin
-West's copyright notice are in `roots/LICENSE`, and its provenance is in
-`roots/UPSTREAM.md`.
+complete Git history, including the upstream history. ADR 0080 renamed it Intent
+and moved it to `crates/luuna-intent` and `crates/luuna-intent-cli`. Its MIT
+license and Jaymin West's copyright notice are in `crates/luuna-intent/LICENSE`,
+and its provenance is in `crates/luuna-intent/UPSTREAM.md`.
 
 Pi remains an external pinned dependency, not a rewritten or bundled agent engine.
 Other dependencies retain their own licenses in their package distributions and
 lockfiles. This file records source provenance, not a complete legal dependency audit.
 
-`luuna-runtime` compiles roots-core, the library of Luuna Roots, into its binary, so
-the Roots license notice travels with the runtime. It is copied here from
-`roots/LICENSE`:
+`luuna-runtime` and `luuna-tui` (the `lu` binary) compile Intent, derived from
+Roots, into their binaries, so the Roots license notice travels with them. It is
+copied here from `crates/luuna-intent/LICENSE`:
 
 Copyright (c) 2026 Jaymin West
 
