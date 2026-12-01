@@ -360,6 +360,7 @@ pub async fn create_ticket(
         ticket_type: request.ticket_type,
         priority: request.priority,
         labels: request.labels,
+        status: Default::default(),
         created_at: timestamp.clone(),
         updated_at: timestamp,
     };
