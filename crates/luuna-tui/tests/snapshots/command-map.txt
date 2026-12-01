@@ -105,6 +105,7 @@ repos (also orbit)
   repos exec             -> runtime orbit-exec
   repos run              -> runtime orbit-run
   repos sync             -> runtime orbit-sync
+  repos tidy             -> runtime orbit-tidy
   repos sandbox          -> runtime sbx
 plan
   plan create           -> runtime plan

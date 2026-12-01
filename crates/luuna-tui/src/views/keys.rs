@@ -519,7 +519,7 @@ pub(super) fn orbit_recipe(app: &AppState) -> String {
         .unwrap_or_default()
 }
 pub(super) fn orbit_key(app: &mut AppState, code: KeyCode) -> bool {
-    if !matches!(code, KeyCode::Char('x' | 'r' | 's' | 'b')) {
+    if !matches!(code, KeyCode::Char('x' | 'r' | 's' | 'c' | 'b')) {
         return false;
     }
     let p = project(app);
@@ -534,6 +534,8 @@ pub(super) fn orbit_key(app: &mut AppState, code: KeyCode) -> bool {
             prefill(app, "orbit-run", vec![("project", p), ("recipe", recipe)]);
         }
         KeyCode::Char('s') => prefill(app, "orbit-sync", vec![("project", p)]),
+        // Tidy (ADR 0079): submitted with no action it previews; an action asks y or n first.
+        KeyCode::Char('c') => prefill(app, "orbit-tidy", vec![("project", p)]),
         _ => {
             if app.active_request.is_some() {
                 app.status = "Wait for this request, or Esc to stop waiting.".into();

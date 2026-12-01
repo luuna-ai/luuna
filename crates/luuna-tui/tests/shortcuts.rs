@@ -328,6 +328,7 @@ fn every_screen_action_opens_its_command() {
         (Screen::Orbit, "x", "orbit-exec"),
         (Screen::Orbit, "r", "orbit-run"),
         (Screen::Orbit, "s", "orbit-sync"),
+        (Screen::Orbit, "c", "orbit-tidy"),
         (Screen::Missions, "n", "create-ticket"),
         (Screen::Missions, "p", "plan"),
         (Screen::Ticket, "e", "edit-ticket"),

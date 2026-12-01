@@ -1,4 +1,4 @@
-import type { DirtyState, LuunaClient, OrbitExecRequest, OrbitExecution, OrbitRepository, OrbitRunRequest, OrbitSyncRequest, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
+import type { DirtyState, LuunaClient, OrbitExecRequest, OrbitExecution, OrbitRepository, OrbitRunRequest, OrbitSyncRequest, OrbitTidyAction, OrbitTidyRequest, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
 import { ORBIT_TIMEOUT_LIMITS, orbitCommand } from "@luuna/api-client";
 
 /**
@@ -54,7 +54,19 @@ export function syncRequest(fetch: boolean, selected: readonly string[], all: re
   return body;
 }
 
-type OrbitClient = Pick<LuunaClient, "orbit" | "orbitExec" | "orbitRun" | "orbitSync" | "orbitSandbox">;
+export function tidyRequest(action: OrbitTidyAction, selected: readonly string[], all: readonly string[]): OrbitTidyRequest {
+  const body: OrbitTidyRequest = { action };
+  const repositories = repositorySelection(selected, all);
+  if (repositories) body.repositories = repositories;
+  return body;
+}
+
+/** Whether `execution` is a tidy preview, which the tidy actions wait for (ADR 0079: preview, then confirm). */
+export function isTidyPreview(execution: OrbitExecution | null): boolean {
+  return execution?.kind === "tidy" && execution.command[0] === "preview";
+}
+
+type OrbitClient = Pick<LuunaClient, "orbit" | "orbitExec" | "orbitRun" | "orbitSync" | "orbitTidy" | "orbitSandbox">;
 
 /** Every Orbit request the view makes, in one place so the tests exercise the exact path. */
 export const orbitActions = {
@@ -64,6 +76,8 @@ export const orbitActions = {
     client.orbitRun(projectId, runRequest(recipe, selected, all, parallel), signal),
   sync: (client: OrbitClient, projectId: string, fetch: boolean, selected: readonly string[], all: readonly string[], signal?: AbortSignal): Promise<OrbitExecution> =>
     client.orbitSync(projectId, syncRequest(fetch, selected, all), signal),
+  tidy: (client: OrbitClient, projectId: string, action: OrbitTidyAction, selected: readonly string[], all: readonly string[], signal?: AbortSignal): Promise<OrbitExecution> =>
+    client.orbitTidy(projectId, tidyRequest(action, selected, all), signal),
   sandbox: (client: OrbitClient, projectId: string, network: SandboxNetwork, signal?: AbortSignal): Promise<SandboxPlan> => client.orbitSandbox(projectId, network, signal),
 };
 
@@ -81,7 +95,7 @@ export function dirtyText(dirty: DirtyState | null): string {
   return `${count}${dirty.truncated ? "+" : ""} uncommitted ${count === 1 ? "change" : "changes"}`;
 }
 
-const KIND_LABEL: Record<OrbitExecution["kind"], string> = { exec: "Command", recipe: "Recipe", sync: "Sync" };
+const KIND_LABEL: Record<OrbitExecution["kind"], string> = { exec: "Command", recipe: "Recipe", sync: "Sync", tidy: "Tidy" };
 
 /** The one sentence the live region announces when an execution finishes. */
 export function executionSummary(execution: OrbitExecution): string {

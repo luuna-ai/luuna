@@ -1,6 +1,8 @@
 # ADR 0036: Orbit cross-repository commands and the project sandbox (`lu sbx`)
 
-Date: 2026-10-22. Status: accepted (owner request, October 22, 2026).
+Date: 2026-10-22. Status: accepted (owner request, October 22, 2026). Amended by
+[ADR 0079](0079-tidy-a-checkout-for-a-run.md): Orbit tidy is the one Orbit action that changes a
+checkout, and only by stashing the developer's changes by name or ignoring untracked output locally.
 
 ## Context
 

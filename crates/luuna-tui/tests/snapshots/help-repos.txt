@@ -8,6 +8,8 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                             defines it
   luuna-tui repos sync [project]            Clone missing checkouts from their registered remotes
                                             and fetch present ones
+  luuna-tui repos tidy [project]            Get checkouts ready for a run: preview, stash changes by
+                                            name, ignore untracked output locally, or restore
   luuna-tui repos sandbox [project]         Read the project sandbox plan and open a shell or agent
                                             that reaches only its repositories
 
@@ -15,4 +17,5 @@ luuna-tui repos <verb> --help shows one verb's page. Runtime verbs take --json; 
 where their page lists it.
 [project] defaults to the project of the current folder.
 repos sandbox takes the project from the current folder only when nothing follows it; with a command
-after it, name the project first: repos sandbox <project> <command…>.
+after it, name the project first: repos sandbox <project> <command…>. repos tidy shows what blocks a
+run; --stash, --ignore-untracked and --restore clear it without discarding anything (ADR 0079).

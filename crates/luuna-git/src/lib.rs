@@ -7,7 +7,8 @@
 //! issues no network operation (publication's push in `remote` and Orbit's
 //! explicit fetch and clone in `sync` are the only ones), and remote URLs are
 //! redacted before they leave this crate. `store_commit` is the one place that
-//! commits in a developer checkout, and only `.luuna/` (ADR 0068).
+//! commits in a developer checkout, and only `.luuna/` (ADR 0068); `tidy` is
+//! the one place that stashes or ignores a developer's changes, on request (ADR 0079).
 //! Output is capped per stream: a command passing the cap is killed at once.
 use chrono::{SecondsFormat, Utc};
 use luuna_domain::{
@@ -31,10 +32,12 @@ pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 mod remote;
 mod store_commit;
 mod sync;
+mod tidy;
 mod worktree;
 pub use remote::*;
 pub use store_commit::*;
 pub use sync::*;
+pub use tidy::*;
 pub use worktree::*;
 const MAX_ROOT_COMMITS: usize = 64;
 /// Roots reachable from any local branch, observed only to match a registration.

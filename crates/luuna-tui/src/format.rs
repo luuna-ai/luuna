@@ -1662,7 +1662,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "projection.board" => format_board(v, colour)?,
         "artifacts.read" => if v.truthy() { s(v) } else { "Empty log.".into() },
         "orbit.status" => format_orbit(v, colour)?,
-        "orbit.exec" | "orbit.run" | "orbit.sync" => format_orbit_execution(v, colour)?,
+        "orbit.exec" | "orbit.run" | "orbit.sync" | "orbit.tidy" => format_orbit_execution(v, colour)?,
         "orbit.sandbox" => format_sandbox_plan(v, colour)?,
         "shutdown" => format!("Runtime {}. Runs, candidates and worktrees stay durable; start it again with the same data directory and token.", s(f(v, "status")?)),
         _ => match v {

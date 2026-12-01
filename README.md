@@ -108,6 +108,7 @@ lu orbit luuna                                # branch, upstream, changes, recip
 lu orbit-exec luuna "git status --short" --parallel
 lu orbit-run luuna test                       # a confirmed manifest recipe where it is defined
 lu orbit-sync luuna                           # clone missing checkouts, fetch present ones
+lu repos tidy                                 # what blocks a run; --stash, --ignore-untracked, --restore (ADR 0079)
 lu sbx luuna                                  # a shell that sees only the project's repositories
 lu sbx luuna -- pi                            # or any agent CLI; --network none, --plan-only
 ```

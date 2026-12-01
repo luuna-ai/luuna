@@ -1748,6 +1748,29 @@
       ]
     },
     {
+      "id": "orbit.tidy",
+      "title": "Get checkouts ready for a run: preview, stash changes by name, ignore untracked output locally, or restore",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/orbit/tidy",
+      "client_method": "orbitTidy",
+      "desktop": "orbit.tidy",
+      "tui": "orbit-tidy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R05",
+        "docs/decisions/0079-tidy-a-checkout-for-a-run.md"
+      ]
+    },
+    {
       "id": "orbit.sandbox",
       "title": "Read the project sandbox plan and open a shell or agent that reaches only its repositories",
       "method": "GET",

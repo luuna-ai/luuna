@@ -97,6 +97,7 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("components", "run command"),
             ("reload", "run recipe"),
             ("select", "sync"),
+            ("confirm", "tidy"),
             ("baseline", "sandbox"),
         ],
         Screen::Project => &[

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { OrbitView } from "@luuna/api-client";
+import type { OrbitTidyAction, OrbitView } from "@luuna/api-client";
 import { ORBIT_TIMEOUT_LIMITS } from "@luuna/api-client";
 import { Box, Button, Checkbox, FieldRow, Form, FormFooter, Group, Hint, Section, SelectField, TextField, options, submitted } from "@luuna/ui";
 
@@ -7,6 +7,7 @@ export interface OrbitFormActions {
   exec: (line: string, timeout: string) => void;
   run: (recipe: string) => void;
   sync: (fetch: boolean) => void;
+  tidy: (action: OrbitTidyAction) => void;
 }
 
 /** Which repositories the next action reaches (default all) and whether they run in parallel. */
@@ -27,7 +28,7 @@ export function RepositoryChoice({ view, selected, parallel, disabled, onSelecte
 }
 
 /** Run in every repository, run a recipe, and sync: the developer's own commands, never agent actions. */
-export function OrbitForms({ view, disabled, actions }: { view: OrbitView; disabled: boolean; actions: OrbitFormActions }) {
+export function OrbitForms({ view, disabled, actions, previewed = false }: { view: OrbitView; disabled: boolean; actions: OrbitFormActions; previewed?: boolean }) {
   const [line, setLine] = useState("");
   const [timeout, setTimeoutText] = useState("");
   const [recipe, setRecipe] = useState(view.recipes[0] ?? "");
@@ -63,6 +64,15 @@ export function OrbitForms({ view, disabled, actions }: { view: OrbitView; disab
           <Button submit data-capability="orbit.sync">Sync</Button>
         </FormFooter>
       </Form>
+    </Section>
+    <Section id="orbit-tidy-heading" level={4} variant="subpanel" title="Tidy for a run" description="A baseline needs each checkout at an exact commit. Preview shows what blocks it; Luuna's own .luuna/ changes never do. Nothing is discarded: stashed changes come back with Restore, and ignored paths go in .git/info/exclude, never committed.">
+      <Box className="orbit-checks">
+        <Button disabled={disabled} onClick={() => actions.tidy("preview")} data-capability="orbit.tidy">Preview</Button>
+        <Button disabled={disabled || !previewed} onClick={() => actions.tidy("stash")}>Stash changes</Button>
+        <Button disabled={disabled || !previewed} onClick={() => actions.tidy("ignore_untracked")}>Ignore untracked</Button>
+        <Button variant="text" disabled={disabled} onClick={() => actions.tidy("restore")}>Restore stash</Button>
+      </Box>
+      {!previewed && <Hint>Preview first: the results below list each change before you stash or ignore it.</Hint>}
     </Section>
   </Box>;
 }

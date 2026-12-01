@@ -57,14 +57,15 @@ async fn catalog_reads_and_redaction() {
     bridge.send(&request("c1", "catalog", json!({}))).unwrap();
     let catalog = next(&mut bridge, "c1").await;
     let commands = catalog.fields["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 82, "80 actions and 2 projections");
-    // Orbit (ADR 0036): status and the sandbox plan are reads; exec, run and sync are mutations.
+    assert_eq!(commands.len(), 83, "81 actions and 2 projections");
+    // Orbit (ADR 0036): status and the sandbox plan are reads; exec, run, sync and tidy are mutations.
     for (name, read_only) in [
         ("orbit", true),
         ("sbx", true),
         ("orbit-exec", false),
         ("orbit-run", false),
         ("orbit-sync", false),
+        ("orbit-tidy", false),
     ] {
         let command = commands.iter().find(|c| c["name"] == name).unwrap();
         assert_eq!(command["read_only"], read_only, "{name}");

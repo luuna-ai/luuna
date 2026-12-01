@@ -587,7 +587,7 @@ export interface OrbitResult {
 export interface OrbitExecution {
   id: string;
   project_id: string;
-  kind: "exec" | "recipe" | "sync";
+  kind: "exec" | "recipe" | "sync" | "tidy";
   command: string[];
   started_at: string;
   finished_at: string;
@@ -614,6 +614,15 @@ export interface OrbitSyncRequest {
   repositories?: string[];
   /** Fetch present checkouts (default true); missing ones are cloned. */
   fetch?: boolean;
+}
+
+/** What tidy does in each repository (ADR 0079): preview changes nothing. */
+export type OrbitTidyAction = "preview" | "stash" | "ignore_untracked" | "restore";
+
+export interface OrbitTidyRequest {
+  repositories?: string[];
+  /** Default preview. */
+  action?: OrbitTidyAction;
 }
 
 export type SandboxBackend = "bwrap" | "seatbelt" | "app_container" | "unavailable";
@@ -1890,6 +1899,14 @@ export class LuunaClient {
   /** Clones missing checkouts from their registered remotes and fetches present ones. */
   orbitSync(projectId: string, request: OrbitSyncRequest = {}, signal?: AbortSignal): Promise<OrbitExecution> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/sync`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+
+  /**
+   * Gets checkouts ready for a run without discarding anything (ADR 0079): preview what blocks a
+   * baseline, save changes in a named stash, ignore untracked output locally, or restore the stash.
+   */
+  orbitTidy(projectId: string, request: OrbitTidyRequest = {}, signal?: AbortSignal): Promise<OrbitExecution> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/tidy`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
   /** The sandbox plan `luuna-sbx` applies: only this project's checkouts, a private home and the network policy. */

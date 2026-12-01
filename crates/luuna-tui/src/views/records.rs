@@ -12,7 +12,7 @@ pub fn snapshot(app: &AppState, key: &str) -> Value {
         let context = |name: &str| app.context.get(name).map(String::as_str).unwrap_or("");
         let matches = match key {
             "project" | "memory" | "prompts" | "orbit" | "orbit-exec" | "orbit-run"
-            | "orbit-sync" | "sbx" => arg(0) == context("project"),
+            | "orbit-sync" | "orbit-tidy" | "sbx" => arg(0) == context("project"),
             "show-ticket" => arg(0) == context("ticket"),
             "show-plan" => arg(0) == context("plan"),
             "run" | "candidate" | "diff" | "tasks" | "worktrees" | "attempts" | "events"
