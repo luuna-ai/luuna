@@ -689,8 +689,8 @@ fn orbit_is_in_navigation_after_project_and_loads_the_context_project() {
     let labels = views::NAV.iter().map(|(l, ..)| *l).collect::<Vec<_>>();
     let at = labels
         .iter()
-        .position(|l| *l == "Orbit")
-        .expect("Orbit in NAV");
+        .position(|l| *l == "Repositories")
+        .expect("Repositories in NAV");
     assert_eq!(labels[at - 1], "Project");
     assert_eq!(views::NAV[at].1, Screen::Orbit);
     let mut a = orbit_app();
@@ -751,7 +751,7 @@ fn orbit_renders_within_supported_sizes_without_overflow() {
             let painted = draw(&mut a, w, h, color);
             assert_eq!(painted.lines().count(), usize::from(h));
             assert!(cells_fit(&painted, h), "{w}x{h} overflow:\n{painted}");
-            assert!(painted.contains("Orbit"), "{w}x{h}");
+            assert!(painted.contains("Repositories"), "{w}x{h}");
             assert!(!painted.lines().last().unwrap_or("").trim().is_empty());
         }
     }

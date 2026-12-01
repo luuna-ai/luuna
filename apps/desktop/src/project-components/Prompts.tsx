@@ -15,7 +15,7 @@ export function PromptPreview({ prompt, selected, busy, onSelect }: { prompt: Re
 /** The project's versioned Beacon prompts: save a version, preview one, select it for the next plan. */
 export function BeaconPrompts({ state }: { state: ComponentsState }) {
   const { busy, client, prompts, preview, selectedPrompt } = state;
-  return <Section id="prompts-heading" level={4} variant="plain" title="Beacon prompts">
+  return <Section id="prompts-heading" level={4} variant="plain" title="Prompts">
     <Form onSubmit={submitted(state.savePrompt)} disabled={busy || !client}>
       <TextField label="Prompt name" value={state.promptName} onChange={(event) => state.setPromptName(event.target.value)} required maxLength={100} />
       <TextArea label="Prompt body" value={state.promptBody} onChange={(event) => state.setPromptBody(event.target.value)} required rows={5} maxLength={16000} />
