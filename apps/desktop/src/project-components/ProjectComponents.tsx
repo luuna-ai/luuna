@@ -1,5 +1,6 @@
 import { Button, Disclosure, ErrorBanner, Grid, Hint, Id, Section, StatusLine, Surface } from "@luuna/ui";
 import { IntentPanel } from "./Intent";
+import { ExplorationPanel } from "./Exploration";
 import { AtlasMemory } from "./AtlasMemory";
 import { BeaconPrompts } from "./Prompts";
 import { StoreMode } from "./StoreMode";
@@ -28,6 +29,7 @@ export function ProjectComponents(props: ComponentsProps) {
     <StoreMode client={client} projectId={projectId} onChanged={() => state.setRefreshTick((value) => value + 1)} />
     <RepoConfig client={client} projectId={projectId} />
     <IntentPanel client={client} projectId={projectId} />
+    <ExplorationPanel client={client} projectId={projectId} />
     {status?.enabled && <>
       {status.workspace_path && <Disclosure section={false} className="component-location" summary="Component data location">
         <Id>{status.workspace_path}</Id>
