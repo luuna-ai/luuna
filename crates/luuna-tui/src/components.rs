@@ -245,33 +245,28 @@ mod native_all_tests {
     }
 }
 
-/// The component program names that generated text still calls (ADR 0078): the agent hooks
-/// `lu tickets setup claude` and `lu memory setup claude` install (`luuna-missions guard|prime`,
-/// `luuna-atlas hook|prime`), the CLAUDE.md and AGENTS.md sections, prime output and refusals
-/// that name `luuna-missions …` and `luuna-atlas …`, and Beacon's, which name `lbc …`. Each is
-/// an installed link to this executable, and also the first word after it (`lu luuna-missions …`)
-/// for launchers that cannot link, such as the Windows `.cmd` files.
-pub fn component_alias(name: &str) -> Option<&'static str> {
+/// The group that replaced a removed component name (ADR 0078), for a message saying so.
+pub fn removed_name(name: &str) -> Option<&'static str> {
     #[cfg(windows)]
     let normalized = name.to_ascii_lowercase();
     #[cfg(windows)]
     let name = normalized.as_str();
     match name {
-        "luuna-atlas" => Some("atlas"),
-        "luuna-beacon" | "lbc" => Some("beacon"),
-        "luuna-missions" => Some("missions"),
+        "luuna-missions" | "missions" | "lms" | "lm" | "seeds" => Some("tickets"),
+        "luuna-atlas" | "atlas" | "lat" | "la" | "mulch" => Some("memory"),
+        "luuna-beacon" | "lbc" | "beacon" | "lb" | "canopy" => Some("prompts"),
         _ => None,
     }
 }
 
-/// The group that replaced a removed component name (ADR 0078), for a message saying so.
-pub fn removed_name(name: &str) -> Option<&'static str> {
-    match name {
-        "missions" | "lms" | "lm" | "seeds" => Some("tickets"),
-        "atlas" | "lat" | "la" | "mulch" => Some("memory"),
-        "beacon" | "lb" | "canopy" => Some("prompts"),
-        _ => None,
-    }
+/// Whether a removed name is one an installed agent hook may still call (`luuna-missions
+/// guard`, `luuna-atlas hook`): those fail with status 1, which agents treat as a non-blocking
+/// hook error, never 2, which Claude Code reads as "block this tool call" (ADR 0078).
+pub fn hook_program(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "luuna-missions" | "luuna-atlas" | "luuna-beacon" | "lbc"
+    )
 }
 
 /// Native CLI streams preserve bytes, stderr and exit status, including piped stdin.

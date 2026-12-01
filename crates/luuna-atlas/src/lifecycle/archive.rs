@@ -294,7 +294,7 @@ pub(crate) fn restore(a: &mut Action<'_>, args: &[String]) -> Result<()> {
     }
     let tick = char::from(96);
     if matches.is_empty() {
-        return Err(message(format!("Archived record {} not found in any domain. Run {tick}luuna-atlas search --archived <query>{tick} to browse archives.",records::go_quote(id))));
+        return Err(message(format!("Archived record {} not found in any domain. Run {tick}lu memory search --archived <query>{tick} to browse archives.",records::go_quote(id))));
     }
     if matches.len() > 1 {
         return Err(message(format!(
@@ -317,7 +317,7 @@ pub(crate) fn restore(a: &mut Action<'_>, args: &[String]) -> Result<()> {
     let existing = store::read_records(&live_path, &a.registry, a.ctx.globals.allow_unknown_types)?;
     for row in &existing {
         if text(row.get("id")) == rid {
-            return Err(message(format!("Live record {} already exists in domain {} (classification: {}). Delete or rename the live record before restoring, or run {tick}luuna-atlas search --archived {rid}{tick} to inspect the archived copy.",records::go_quote(&rid),records::go_quote(&domain),text(row.get("classification")))));
+            return Err(message(format!("Live record {} already exists in domain {} (classification: {}). Delete or rename the live record before restoring, or run {tick}lu memory search --archived {rid}{tick} to inspect the archived copy.",records::go_quote(&rid),records::go_quote(&domain),text(row.get("classification")))));
         }
     }
     // Go rereads with allowUnknown=false after deleting the archive row.

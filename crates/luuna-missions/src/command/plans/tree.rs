@@ -66,7 +66,7 @@ impl<'a> Tree<'a> {
                 };
                 if depth + 1 > max_depth {
                     let hint = format!(
-                        "depth limit reached — use `luuna-missions plan show {}` to drill in",
+                        "depth limit reached — use `lu tickets breakdown show {}` to drill in",
                         sub.id
                     );
                     budget = budget.saturating_add(hint.len() + 64);
@@ -150,7 +150,7 @@ impl<'a> Tree<'a> {
             }
         }
         while let Some(op) = pending.pop() {
-            match op{Op::Slice(bytes)=>add(&mut out,bytes)?,Op::Bytes(bytes)=>add(&mut out,&bytes)?,Op::Hint(id)=>add(&mut out,&compact(Envelope::object().string("plan_id",id).boolean("truncated",true).string("hint",&format!("depth limit reached — use `luuna-missions plan show {id}` to drill in"))))?,Op::Node(index)=>{add(&mut out,b"{\"plan\":")?;add(&mut out,&self.nodes[index].wire)?;add(&mut out,b",\"children\":")?;add(&mut out,&self.children_json(index))?;add(&mut out,b",\"children_plans\":[")?;pending.push(Op::Slice(b"]}"));for(i,n)in self.nodes[index].nested.iter().enumerate().rev(){pending.push(match n{Nested::Node(n)=>Op::Node(*n),Nested::Truncated(id)=>Op::Hint(id)});if i>0{pending.push(Op::Bytes(vec![b',']));}}}}
+            match op{Op::Slice(bytes)=>add(&mut out,bytes)?,Op::Bytes(bytes)=>add(&mut out,&bytes)?,Op::Hint(id)=>add(&mut out,&compact(Envelope::object().string("plan_id",id).boolean("truncated",true).string("hint",&format!("depth limit reached — use `lu tickets breakdown show {id}` to drill in"))))?,Op::Node(index)=>{add(&mut out,b"{\"plan\":")?;add(&mut out,&self.nodes[index].wire)?;add(&mut out,b",\"children\":")?;add(&mut out,&self.children_json(index))?;add(&mut out,b",\"children_plans\":[")?;pending.push(Op::Slice(b"]}"));for(i,n)in self.nodes[index].nested.iter().enumerate().rev(){pending.push(match n{Nested::Node(n)=>Op::Node(*n),Nested::Truncated(id)=>Op::Hint(id)});if i>0{pending.push(Op::Bytes(vec![b',']));}}}}
         }
         Ok(out)
     }
@@ -181,7 +181,7 @@ impl<'a> Tree<'a> {
         while let Some((nested, level)) = pending.pop() {
             add(out, b"\n")?;
             let indent = "  ".repeat(level);
-            match nested{Nested::Truncated(id)=>add(out,format!("{indent}depth limit reached — use `luuna-missions plan show {id}` to drill in\n").as_bytes())?,Nested::Node(index)=>{let p=self.nodes[*index].plan;let name=if p.name.is_empty(){String::new()}else{format!("  {}",p.name)};add(out,format!("{indent}Sub-plan: {}{name}  [{}]  rev {}  seed={}\n{indent}Children ({}):\n",p.id,p.status,p.revision,p.seed,self.child_count(*index)).as_bytes())?;let child_indent=format!("{indent}  ");if self.child_count(*index)==0{add(out,format!("{child_indent}(none)\n").as_bytes())?;}else{self.children_text(*index,&child_indent,out)?;}for n in self.nodes[*index].nested.iter().rev(){pending.push((n,level+1));}}}
+            match nested{Nested::Truncated(id)=>add(out,format!("{indent}depth limit reached — use `lu tickets breakdown show {id}` to drill in\n").as_bytes())?,Nested::Node(index)=>{let p=self.nodes[*index].plan;let name=if p.name.is_empty(){String::new()}else{format!("  {}",p.name)};add(out,format!("{indent}Sub-plan: {}{name}  [{}]  rev {}  seed={}\n{indent}Children ({}):\n",p.id,p.status,p.revision,p.seed,self.child_count(*index)).as_bytes())?;let child_indent=format!("{indent}  ");if self.child_count(*index)==0{add(out,format!("{child_indent}(none)\n").as_bytes())?;}else{self.children_text(*index,&child_indent,out)?;}for n in self.nodes[*index].nested.iter().rev(){pending.push((n,level+1));}}}
         }
         Ok(())
     }
@@ -202,7 +202,7 @@ mod tests {
             tree.children_json(0),
             br#"[{"id":"child","title":"(missing)","status":"missing","adopted":false}]"#
         );
-        assert_eq!(tree.nested_json().unwrap(),"[{\"plan_id\":\"pl-b\",\"truncated\":true,\"hint\":\"depth limit reached — use `luuna-missions plan show pl-b` to drill in\"}]".as_bytes());
+        assert_eq!(tree.nested_json().unwrap(),"[{\"plan_id\":\"pl-b\",\"truncated\":true,\"hint\":\"depth limit reached — use `lu tickets breakdown show pl-b` to drill in\"}]".as_bytes());
     }
     #[test]
     fn nested_text_keeps_go_spacing_and_blank_lines() {

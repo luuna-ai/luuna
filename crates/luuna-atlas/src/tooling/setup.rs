@@ -26,10 +26,10 @@ impl Recipe {
         self
     }
 }
-const CODEX_START: &str = "# luuna-atlas:start — managed by `luuna-atlas setup codex`";
+const CODEX_START: &str = "# luuna-atlas:start — managed by `lu memory setup codex`";
 const CODEX_END: &str = "# luuna-atlas:end";
 fn codex_block() -> String {
-    format!("{CODEX_START}\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"luuna-atlas prime\"\nstatusMessage = \"Loading luuna-atlas expertise\"\n{CODEX_END}")
+    format!("{CODEX_START}\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"lu memory prime\"\nstatusMessage = \"Loading lu memory expertise\"\n{CODEX_END}")
 }
 fn trim(c: &str) -> &str {
     c.trim_end_matches([' ', '\r', '\n', '\t'])
@@ -128,7 +128,7 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                 return Ok(if !agents.exists() {
                     Recipe::result(false, "AGENTS.md not found.")
                 } else if !aa {
-                    Recipe::result(false, "AGENTS.md exists but has no luuna-atlas section.")
+                    Recipe::result(false, "AGENTS.md exists but has no lu memory section.")
                 } else if !toml.exists() {
                     Recipe::result(false, ".codex/config.toml not found.")
                 } else if !ta {
@@ -148,7 +148,7 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
             if remove {
                 if aa {
                     r = r.write(agents, Some(onboard::remove_marker_section(&ac)), false);
-                    items.push("AGENTS.md luuna-atlas section")
+                    items.push("AGENTS.md lu memory section")
                 }
                 if ta {
                     r = r.write(toml, Some(remove_codex(&tc)), false);
@@ -163,7 +163,7 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                 if !aa {
                     let section = onboard::footer("codex", &a.config().unwrap_or_default());
                     r = r.write(agents, Some(append(&ac, &section)), false);
-                    items.push("AGENTS.md luuna-atlas section")
+                    items.push("AGENTS.md lu memory section")
                 }
                 if !ta {
                     let next = if tc.trim().is_empty() {
@@ -200,7 +200,7 @@ fn git_hook(cwd: &Path, action: &str) -> Result<Recipe> {
         } else if !has {
             Recipe::result(
                 false,
-                "Git pre-commit hook exists but has no luuna-atlas section.",
+                "Git pre-commit hook exists but has no lu memory section.",
             )
         } else {
             Recipe::result(true, "Git pre-commit hook is installed.")
@@ -216,16 +216,16 @@ fn git_hook(cwd: &Path, action: &str) -> Result<Recipe> {
         if !has {
             return Ok(Recipe::result(
                 true,
-                "No luuna-atlas section in pre-commit hook; nothing to remove.",
+                "No lu memory section in pre-commit hook; nothing to remove.",
             ));
         }
         let clean = onboard::collapse(&super::text_bytes::remove_git_section(&content));
         let clean = clean.trim();
         return Ok(if clean.is_empty() || clean == "#!/bin/sh" {
-            Recipe::result(true, "Removed luuna-atlas pre-commit hook (file deleted).")
+            Recipe::result(true, "Removed lu memory pre-commit hook (file deleted).")
                 .write(path, None, false)
         } else {
-            Recipe::result(true, "Removed luuna-atlas section from pre-commit hook.").write(
+            Recipe::result(true, "Removed lu memory section from pre-commit hook.").write(
                 path,
                 Some(format!("{clean}\n")),
                 false,
@@ -250,7 +250,7 @@ fn git_hook(cwd: &Path, action: &str) -> Result<Recipe> {
         append(&content, crate::assets::get("git_hook"))
     };
     Ok(
-        Recipe::result(true, "Installed luuna-atlas pre-commit git hook.").write(
+        Recipe::result(true, "Installed lu memory pre-commit git hook.").write(
             path,
             Some(next),
             true,
@@ -324,7 +324,7 @@ fn emit(a: &mut Action<'_>, r: &Recipe, provider: Option<&super::recipes::Provid
 pub(crate) fn run(a: &mut Action<'_>, args: &[String], flags: &[(String, String)]) -> Result<()> {
     if !a.ctx.root.join(".luuna/atlas").exists() {
         return Err(message(
-            "No .luuna/atlas/ directory found. Run `luuna-atlas init` first.",
+            "No .luuna/atlas/ directory found. Run `lu memory init` first.",
         ));
     }
     if boolean(flags, "list") {
@@ -449,7 +449,7 @@ pub(crate) fn run(a: &mut Action<'_>, args: &[String], flags: &[(String, String)
             Err(e) => a.error("setup", &e.to_string()),
         }
     } else {
-        a.error("setup",&format!("Unknown provider \"{provider}\". Run `luuna-atlas setup --list` to see discovered providers, or add a recipe at .luuna/atlas/recipes/{provider}.{{ts,sh}} or install luuna-atlas-recipe-{provider}."));
+        a.error("setup",&format!("Unknown provider \"{provider}\". Run `lu memory setup --list` to see discovered providers, or add a recipe at .luuna/atlas/recipes/{provider}.{{ts,sh}} or install luuna-atlas-recipe-{provider}."));
     }
     Ok(())
 }

@@ -298,7 +298,7 @@ impl PlanIndex {
         match self.plan_for_ticket(ticket) {
             None => String::new(),
             Some(plan) if plan.status == "draft" => {
-                " [plan in draft \u{2014} run luuna-missions plan submit]".to_owned()
+                " [plan in draft \u{2014} run lu tickets breakdown submit]".to_owned()
             }
             Some(plan) => format!(" [plan {}]", plan.status),
         }
@@ -608,7 +608,7 @@ mod tests {
         )));
         assert_eq!(
             index.plan_suffix(&naming("pl-draft")),
-            " [plan in draft \u{2014} run luuna-missions plan submit]"
+            " [plan in draft \u{2014} run lu tickets breakdown submit]"
         );
         assert_eq!(
             index.plan_suffix(&naming("pl-approved")),

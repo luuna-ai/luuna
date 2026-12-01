@@ -1,5 +1,5 @@
 //! Native reader and writer for `.luuna/missions/`, ported from the Go
-//! `luuna-missions` tool at commit 2fbbf8e5b6a238ea47543e1dad112fe1716faec4.
+//! `lu tickets` tool at commit 2fbbf8e5b6a238ea47543e1dad112fe1716faec4.
 //!
 //! The crate copies the Go tool exactly: the stored records, the lock files
 //! and the output of every command it ports are byte for byte what Go

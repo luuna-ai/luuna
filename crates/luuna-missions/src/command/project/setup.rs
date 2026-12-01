@@ -12,11 +12,11 @@ use std::{
     fs, io,
 };
 const SPECS: [(&str, &str, &str); 2] = [
-    ("SessionStart", "", "luuna-missions prime --compact"),
+    ("SessionStart", "", "lu tickets prime --compact"),
     (
         "PreToolUse",
         "Write|Edit|MultiEdit|NotebookEdit",
-        "luuna-missions guard",
+        "lu tickets guard",
     ),
 ];
 fn object(v: &V) -> Option<&BTreeMap<String, V>> {
@@ -41,7 +41,8 @@ fn ours(v: &V) -> bool {
         return false;
     };
     let command = command.trim_start_matches(space);
-    for name in ["luuna-missions", "lm", "sd", "seeds"] {
+    // `lu tickets` is the current spelling; the others are earlier installs it replaces.
+    for name in ["lu tickets", "luuna-missions", "lm", "sd", "seeds"] {
         let Some(rest) = command.strip_prefix(name) else {
             continue;
         };

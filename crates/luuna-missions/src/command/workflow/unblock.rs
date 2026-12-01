@@ -12,7 +12,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let opts = options::parse(args, &["from"], &["all", "json"])?;
     if opts.positionals.is_empty() || (!opts.has("all") && !opts.has("from")) {
         return Err(Failure::message(
-            "Usage: luuna-missions unblock <id> [--from <blocker-id> | --all]",
+            "Usage: lu tickets unblock <id> [--from <blocker-id> | --all]",
         ));
     }
     if opts.has("from") && opts.value("from").is_empty() {

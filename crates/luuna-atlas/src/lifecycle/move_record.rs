@@ -54,7 +54,7 @@ pub(crate) fn run(a: &mut Action<'_>, args: &[String], flags: &[(String, String)
     let tick = char::from(96);
     if text(r.get("status")) == "archived" {
         return Err(message(format!(
-            "Record {rid} is archived. Run {tick}luuna-atlas restore {rid}{tick} first."
+            "Record {rid} is archived. Run {tick}lu memory restore {rid}{tick} first."
         )));
     }
     let domain_cfg = records::obj(records::obj(cfg.get("domains")).get(target));
@@ -66,7 +66,7 @@ pub(crate) fn run(a: &mut Action<'_>, args: &[String], flags: &[(String, String)
     let missing =
         schema::find_missing_domain_fields(&r, &records::list(domain_cfg.get("required_fields")));
     if !missing.is_empty() {
-        return Err(message(format!("Record is missing field(s) required by target domain {}: {}. Edit the record ({tick}luuna-atlas edit {rid}{tick}) before moving.",records::go_quote(target),missing.iter().map(|v|records::go_quote(v)).collect::<Vec<_>>().join(", "))));
+        return Err(message(format!("Record is missing field(s) required by target domain {}: {}. Edit the record ({tick}lu memory edit {rid}{tick}) before moving.",records::go_quote(target),missing.iter().map(|v|records::go_quote(v)).collect::<Vec<_>>().join(", "))));
     }
     let issues = schema::validate_record(&r, &a.registry)?;
     if !issues.is_empty() {

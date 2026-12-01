@@ -47,14 +47,14 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let p = &opts.positionals;
     if p.is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions dep <add|remove|list> <issue> [depends-on]",
+            "Usage: lu tickets dep <add|remove|list> <issue> [depends-on]",
         ));
     }
     let cmd = p[0].as_str();
     let store = context.store()?;
     if cmd == "list" {
         if p.len() < 2 {
-            return Err(Failure::message("Usage: luuna-missions dep list <issue>"));
+            return Err(Failure::message("Usage: lu tickets dep list <issue>"));
         }
         let tickets = store.read_tickets()?;
         let i = ticket_index(&tickets, &p[1])
@@ -98,7 +98,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     }
     if p.len() < 3 {
         return Err(Failure::message(format!(
-            "Usage: luuna-missions dep {cmd} <issue> <depends-on>"
+            "Usage: lu tickets dep {cmd} <issue> <depends-on>"
         )));
     }
     change(&store, &p[1], &p[2], cmd == "add")?;
@@ -364,7 +364,7 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(
             invoke(empty.path(), &["dep", "nope"]).stderr,
-            b"Error: Not in a missions project. Run `luuna-missions init` first.\n"
+            b"Error: Not in a missions project. Run `lu tickets init` first.\n"
         );
         let t = project(&base());
         assert_eq!(

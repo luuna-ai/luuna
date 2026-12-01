@@ -789,7 +789,7 @@ mod tests {
         assert!(matches!(
             failure,
             Failure::Message(message)
-                if message == "Not in a missions project. Run `luuna-missions init` first."
+                if message == "Not in a missions project. Run `lu tickets init` first."
         ));
         let given = Invocation::new(temp.path(), ["list"]).with_store_dir(&discovered);
         let context = Context::new(&given, "list").unwrap();

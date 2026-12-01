@@ -26,7 +26,7 @@ pub(super) fn need<'a>(o: &'a Options, usage: &str) -> std::result::Result<&'a s
     o.positionals
         .first()
         .map(String::as_str)
-        .ok_or_else(|| Failure::message(format!("Usage: luuna-missions plan {usage}")))
+        .ok_or_else(|| Failure::message(format!("Usage: lu tickets breakdown {usage}")))
 }
 pub(super) fn load(store: &Store) -> Result<Vec<Plan>> {
     read_records(&store.path(DataFile::Plans))
@@ -34,7 +34,7 @@ pub(super) fn load(store: &Store) -> Result<Vec<Plan>> {
 pub(super) fn missing(id: &str) -> Error {
     Error::Command {
         message: format!(
-            "Plan not found: {id}. Run 'luuna-missions plan list' to see available plans."
+            "Plan not found: {id}. Run 'lu tickets breakdown list' to see available plans."
         ),
     }
 }
@@ -45,7 +45,7 @@ pub(super) fn resolve(store: &Store, arg: &str) -> Result<String> {
     for t in store.read_tickets()? {
         if t.id == arg {
             if t.plan_id.is_empty() {
-                return Err(Error::Command{message:format!("Seed {arg} has no plan. Submit one with 'luuna-missions plan submit {arg} --plan <file>'.")});
+                return Err(Error::Command{message:format!("Seed {arg} has no plan. Submit one with 'lu tickets breakdown submit {arg} --plan <file>'.")});
             }
             return Ok(t.plan_id);
         }

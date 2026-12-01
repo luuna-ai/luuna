@@ -47,6 +47,10 @@ ignored rather than passed. Run them explicitly, from the workspace root:
 
 Adjust the two paths for your host. `tests/harness.rs` is not ignored and needs only host git.
 
+Since [ADR 0078](../../docs/decisions/0078-retire-old-component-names.md), messages, hooks, prime output and
+onboarding text that name a command say `lu <group> <verb>` instead of the original program name, so
+the parity suites differ from the reference wherever such text is compared.
+
 The harness builds the Go tool offline (vendor mode, `GOPROXY=off`, `GOTOOLCHAIN=local`).
 All build output (`GOCACHE`, `GOTMPDIR`, `GOPATH`, `GOMODCACHE`, `HOME` and the binary) lives
 under `<workspace>/target/atlas-reference/<commit>/`, which is git-ignored and never

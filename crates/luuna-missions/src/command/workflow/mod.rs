@@ -92,13 +92,11 @@ pub(super) mod checks {
                     let temp = tempfile::tempdir().unwrap();
                     let outcome = run(&Invocation::new(temp.path(), [name, "--json"])).unwrap();
                     let message = match name {
-                        "close" => "Usage: luuna-missions close <id> [ids...] [--reason text]",
-                        "dep" => "Usage: luuna-missions dep <add|remove|list> <issue> [depends-on]",
-                        "label" => "Usage: luuna-missions label <add|remove|list|list-all>",
-                        "unblock" => {
-                            "Usage: luuna-missions unblock <id> [--from <blocker-id> | --all]"
-                        }
-                        _ => "Not in a missions project. Run `luuna-missions init` first.",
+                        "close" => "Usage: lu tickets close <id> [ids...] [--reason text]",
+                        "dep" => "Usage: lu tickets dep <add|remove|list> <issue> [depends-on]",
+                        "label" => "Usage: lu tickets label <add|remove|list|list-all>",
+                        "unblock" => "Usage: lu tickets unblock <id> [--from <blocker-id> | --all]",
+                        _ => "Not in a missions project. Run `lu tickets init` first.",
                     };
                     assert_eq!(
                         String::from_utf8(outcome.stdout).unwrap(),

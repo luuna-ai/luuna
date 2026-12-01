@@ -147,7 +147,7 @@ pub fn merge_records(rows: &[Object], registry: &Registry) -> Result<Object> {
         .ok_or_else(|| message(format!("Unknown record type: {typ}")))?;
     let tick = char::from(96);
     if def.compact == "manual" {
-        return Err(message(format!("Type {} has compact strategy \"manual\" — use {tick}luuna-atlas compact --apply{tick} to compact manually.",records::go_quote(&def.name))));
+        return Err(message(format!("Type {} has compact strategy \"manual\" — use {tick}lu memory compact --apply{tick} to compact manually.",records::go_quote(&def.name))));
     }
     let tags = records::unique(
         &rows
@@ -419,9 +419,9 @@ fn analyze(a: &mut Action<'_>, domain: &str) -> Result<()> {
     a.output.stdout.push('\n');
     for line in [
         "To compact manually:",
-        "  luuna-atlas compact <domain> --apply --records <ids> --type <type> [fields...]",
+        "  lu memory compact <domain> --apply --records <ids> --type <type> [fields...]",
         "\nTo compact automatically:",
-        "  luuna-atlas compact --auto [--dry-run]",
+        "  lu memory compact --auto [--dry-run]",
     ] {
         a.output
             .stdout

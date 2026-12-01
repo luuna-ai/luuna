@@ -20,27 +20,27 @@ pub const TYPE_ORDER: [&str; 6] = [
 ];
 pub const QUICK_REFERENCE: [(&str, &str); 6] = [
     (
-        "luuna-atlas prime <domain>",
+        "lu memory prime <domain>",
         "load full records for one domain",
     ),
     (
-        "luuna-atlas prime --files <path>",
+        "lu memory prime --files <path>",
         "load records relevant to specific files",
     ),
     (
-        "luuna-atlas search \"<query>\"",
+        "lu memory search \"<query>\"",
         "search records across domains",
     ),
     (
-        "luuna-atlas record <domain> --type <type> --description \"...\"",
+        "lu memory record <domain> --type <type> --description \"...\"",
         "store an insight",
     ),
     (
-        "luuna-atlas learn",
+        "lu memory learn",
         "discover what to record from changed files",
     ),
     (
-        "luuna-atlas sync",
+        "lu memory sync",
         "validate, stage, and commit .luuna/atlas/ changes",
     ),
 ];
@@ -185,7 +185,7 @@ pub fn format_manifest(
     let tick = char::from(96);
     let mut lines = Vec::new();
     if format == "xml" {
-        lines.extend(["<manifest>".into(),format!("  <description>Manifest mode lists available domains. Load records on demand with {tick}luuna-atlas prime &lt;domain&gt;{tick} or {tick}luuna-atlas prime --files &lt;path&gt;{tick}.</description>"),"  <quick_reference>".into()]);
+        lines.extend(["<manifest>".into(),format!("  <description>Manifest mode lists available domains. Load records on demand with {tick}lu memory prime &lt;domain&gt;{tick} or {tick}lu memory prime --files &lt;path&gt;{tick}.</description>"),"  <quick_reference>".into()]);
         for (command, description) in QUICK_REFERENCE {
             lines.push(format!(
                 "    <command name=\"{}\">{}</command>",
@@ -223,9 +223,9 @@ pub fn format_manifest(
     }
     let plain = format == "plain";
     if plain {
-        lines.extend(["Project Expertise Manifest (via Atlas)".into(),"======================================".into(),"".into(),format!("Manifest mode lists available domains. Load records on demand with {tick}luuna-atlas prime <domain>{tick} or {tick}luuna-atlas prime --files <path>{tick}."),"".into(),"Quick Reference:".into()]);
+        lines.extend(["Project Expertise Manifest (via Atlas)".into(),"======================================".into(),"".into(),format!("Manifest mode lists available domains. Load records on demand with {tick}lu memory prime <domain>{tick} or {tick}lu memory prime --files <path>{tick}."),"".into(),"Quick Reference:".into()]);
     } else {
-        lines.extend(["# Project Expertise Manifest (via Atlas)".into(),"".into(),format!("> Manifest mode lists available domains. Load records on demand with {tick}luuna-atlas prime <domain>{tick} or {tick}luuna-atlas prime --files <path>{tick}."),"".into(),"## Quick Reference".into(),"".into()]);
+        lines.extend(["# Project Expertise Manifest (via Atlas)".into(),"".into(),format!("> Manifest mode lists available domains. Load records on demand with {tick}lu memory prime <domain>{tick} or {tick}lu memory prime --files <path>{tick}."),"".into(),"## Quick Reference".into(),"".into()]);
     }
     for (command, description) in QUICK_REFERENCE {
         lines.push(if plain {
@@ -247,7 +247,7 @@ pub fn format_manifest(
         lines.push("".into());
     }
     if domains.is_empty() {
-        lines.push(if plain{format!("  No expertise recorded yet. Use {tick}luuna-atlas add <domain>{tick} and {tick}luuna-atlas record{tick} to get started.")}else{format!("No expertise recorded yet. Use {tick}luuna-atlas add <domain>{tick} to create a domain, then {tick}luuna-atlas record{tick} to add records.")});
+        lines.push(if plain{format!("  No expertise recorded yet. Use {tick}lu memory add-domain <domain>{tick} and {tick}lu memory record{tick} to get started.")}else{format!("No expertise recorded yet. Use {tick}lu memory add-domain <domain>{tick} to create a domain, then {tick}lu memory record{tick} to add records.")});
     }
     for d in domains {
         let types = type_counts(&d.type_counts);
@@ -394,7 +394,7 @@ pub fn format_project_contract(cfg: &Config, registry: &Registry, format: &str) 
         lines.extend([
             "## Project Contract".into(),
             "".into(),
-            format!("Write-side gates {tick}luuna-atlas record{tick} enforces in this project."),
+            format!("Write-side gates {tick}lu memory record{tick} enforces in this project."),
             "".into(),
         ]);
     }

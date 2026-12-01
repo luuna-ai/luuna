@@ -227,7 +227,7 @@ mod tests {
                     - i · T i   [Medium · task]\n\
                     - d · T d   [Medium · task] · @me {x, y}\n\
                     - a · T a   [Medium · task]\n\
-                    ! e · T e   [Low · task] [blocked] [plan in draft — run luuna-missions plan submit]\n\
+                    ! e · T e   [Low · task] [blocked] [plan in draft — run lu tickets breakdown submit]\n\
                     - j · T j   [Backlog · task] [plan executing]\n\
                     \n6 ready issue(s)\n";
         assert_eq!(go(root, &["ready"]), (text.to_owned(), String::new(), 0));
@@ -337,7 +337,7 @@ mod tests {
         }
         // The sort and the priority are checked after the store is read
         // (SD207): outside a project the project error wins.
-        let not_in_project = "Error: Not in a missions project. Run `luuna-missions init` first.\n";
+        let not_in_project = "Error: Not in a missions project. Run `lu tickets init` first.\n";
         for args in [
             &["ready", "--sort", "bad"][..],
             &["ready", "--priority", "9"],

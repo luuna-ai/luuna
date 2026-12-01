@@ -45,6 +45,10 @@ cargo test -p luuna-beacon --locked --test parity_authoring -- --ignored
 cargo test -p luuna-beacon --locked --test parity_artifacts -- --ignored
 ```
 
+Since [ADR 0078](../../docs/decisions/0078-retire-old-component-names.md), messages, hooks, prime output and
+onboarding text that name a command say `lu <group> <verb>` instead of the original program name, so
+the parity suites differ from the reference wherever such text is compared.
+
 ## Differences from the Go tool
 
 Everywhere else this crate copies the Go tool exactly. It adds two things

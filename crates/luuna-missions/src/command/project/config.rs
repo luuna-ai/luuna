@@ -160,7 +160,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let path = nested_path(args, 1)?;
     if path.is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions config <schema|show|set|unset>",
+            "Usage: lu tickets config <schema|show|set|unset>",
         ));
     }
     let cmd = path[0].as_str();
@@ -235,7 +235,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     if cmd == "set" {
         if opts.positionals.len() < 3 {
             return Err(Failure::message(
-                "Usage: luuna-missions config set <path> <value>",
+                "Usage: lu tickets config set <path> <value>",
             ));
         }
         let path = &opts.positionals[1];
@@ -268,9 +268,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     }
     if cmd == "unset" {
         if opts.positionals.len() < 2 {
-            return Err(Failure::message(
-                "Usage: luuna-missions config unset <path>",
-            ));
+            return Err(Failure::message("Usage: lu tickets config unset <path>"));
         }
         let path = &opts.positionals[1];
         let parts = parts(path)?;

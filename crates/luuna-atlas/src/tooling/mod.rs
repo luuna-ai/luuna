@@ -177,7 +177,7 @@ fn front(
         if !suggestion.is_empty() {
             message += &format!("\nDid you mean '{suggestion}'?")
         }
-        message += "\nRun 'luuna-atlas --help' for usage.";
+        message += "\nRun 'lu memory --help' for usage.";
         return CommandOutput::plain_failure(&message);
     };
     if !spec.commands.is_empty() {
@@ -410,7 +410,7 @@ fn dispatch(
             Ok(())
         }),
         "update" => record::run(ctx, name, |a| {
-            let text = "'luuna-atlas update' is deprecated. Use 'luuna-atlas upgrade' instead.";
+            let text = "'lu memory update' is deprecated. Use 'lu memory upgrade' instead.";
             a.output.exit_code = 1;
             if ctx.globals.json {
                 a.error(name, text)

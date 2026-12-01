@@ -18,7 +18,7 @@ Every `lu tickets`, `lu memory`, `lu prompts`, `lu repos`, `lu plan` and `lu run
 3. **`lu prompts render [project] <name> [version]`.** With the version left out, the client reads the project's prompt list and renders the newest version, printing its number and hash as before. The flat `render-prompt` still needs all three arguments.
 4. **`query` is the filtered listing in every group.** `lu tickets query` runs Missions `list` and `lu prompts query` runs Beacon `list`, as `lu memory query` already runs Atlas `query`. The runtime keeps `list` in each group. Missions `create` and Beacon `render` stay unmapped, because the runtime verbs do those jobs.
 
-What stays without a verb is unchanged from ADR 0076 decision 6: the components' `upgrade`, `completions` and `migrate-from-beads`, and the hook handlers Missions `guard` and Atlas `hook`. The hooks are called by the installed program names `luuna-missions` and `luuna-atlas`, which is why those names must stay installed.
+(Amended by [ADR 0078](0078-retire-old-component-names.md): Missions `create` is now `lu tickets new-issue`, Beacon `render` is `lu prompts resolve`, `migrate-from-beads`, `guard` and `hook` have verbs, and the old program names were removed.) What stays without a verb is unchanged from ADR 0076 decision 6: the components' `upgrade`, `completions` and `migrate-from-beads`, and the hook handlers Missions `guard` and Atlas `hook`. The hooks are called by the installed program names `luuna-missions` and `luuna-atlas`, which is why those names must stay installed.
 
 ## Consequences
 

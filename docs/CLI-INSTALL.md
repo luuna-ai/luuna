@@ -12,8 +12,7 @@ The script creates launchers under `%LOCALAPPDATA%\Luuna\bin` and adds that dire
 | --- | --- |
 | `luuna` or `lu` | Luuna terminal workbench |
 | `lu tickets ...`, `lu memory ...`, `lu prompts ...` | Tickets (Missions), expert memory (Atlas) and prompts (Beacon) |
-| `luuna-missions`, `luuna-atlas`, `luuna-beacon`, `lbc` | The component programs that installed agent hooks and agent notes call ([ADR 0078](decisions/0078-retire-old-component-names.md)) |
 
-The component commands work from the current project directory and do not start the Luuna runtime. `luuna` still opens the workbench for its other commands. A project that uses Luuna's integrated workflows must also have its component workspace enabled; the installed commands do not bypass runtime approval or scope policy.
+The component commands work from the current project directory and do not start the Luuna runtime. The old program names (`luuna-missions`, `luuna-atlas`, `luuna-beacon`, `lbc`) were removed in [ADR 0078](decisions/0078-retire-old-component-names.md); running the installer again deletes their launchers. `luuna` still opens the workbench for its other commands. A project that uses Luuna's integrated workflows must also have its component workspace enabled; the installed commands do not bypass runtime approval or scope policy.
 
 The installer needs no Bun and no component checkouts. It does not publish packages, change Git configuration, or install global npm packages.

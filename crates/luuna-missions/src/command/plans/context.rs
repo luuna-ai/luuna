@@ -87,7 +87,7 @@ impl ReadPlans {
         };
         let mut out = format!("\n\nPlan: {}  [{}]\n", p.id, p.status);
         if p.status == "draft" {
-            out.push_str("plan in draft — run luuna-missions plan submit\n");
+            out.push_str("plan in draft — run lu tickets breakdown submit\n");
         } else if !p.children().is_empty() {
             out.push_str(&format!("Plan steps ({}):\n", p.children().len()));
             for id in p.children() {
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(onboard.exit_code, 0);
         let text = String::from_utf8(onboard.stdout).unwrap();
         assert!(text.contains(&format!("<!-- missions-onboard:v{version} -->")));
-        assert!(text.contains(&format!(") v{version} (`lm`)")));
+        assert!(text.contains(&format!(") v{version} for")));
         assert!(!t.path().join("CLAUDE.md").exists());
     }
 }

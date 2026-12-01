@@ -24,15 +24,14 @@ check_help() {
 }
 
 printf 'Luuna CLI installation check (%s/%s)\n' "$(uname -s)" "$(uname -m)"
-for command_name in lu luuna luuna-runtime luuna-missions luuna-atlas luuna-beacon lbc; do
+for command_name in lu luuna luuna-runtime; do
 	check_command "$command_name"
 done
 check_help lu --help
 check_help luuna --help
-check_help luuna-missions --help
-check_help luuna-atlas --help
-check_help luuna-beacon --help
-check_help lbc --help
+check_help lu tickets --help
+check_help lu memory --help
+check_help lu prompts --help
 
 if command -v luuna-runtime >/dev/null 2>&1; then
 	probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/luuna-doctor.XXXXXX")

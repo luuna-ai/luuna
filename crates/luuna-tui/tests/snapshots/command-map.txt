@@ -6,6 +6,7 @@ tickets (also ticket)
   tickets source           -> runtime ticket-source
   tickets reconcile        -> runtime reconcile-ticket
   tickets query            -> missions list
+  tickets new-issue        -> missions create
   tickets show-issue       -> missions show
   tickets ready            -> missions ready
   tickets blocked          -> missions blocked
@@ -27,6 +28,8 @@ tickets (also ticket)
   tickets config           -> missions config
   tickets onboard          -> missions onboard
   tickets setup            -> missions setup
+  tickets guard            -> missions guard
+  tickets import-beads     -> missions migrate-from-beads
 memory
   memory list             -> runtime memory
   memory add              -> runtime remember
@@ -67,6 +70,7 @@ memory
   memory config           -> atlas config
   memory onboard          -> atlas onboard
   memory setup            -> atlas setup
+  memory hook             -> atlas hook
 prompts (also prompt)
   prompts list             -> runtime prompts
   prompts save             -> runtime save-prompt
@@ -75,6 +79,7 @@ prompts (also prompt)
   prompts create           -> beacon create
   prompts update           -> beacon update
   prompts show             -> beacon show
+  prompts resolve          -> beacon render
   prompts history          -> beacon history
   prompts diff             -> beacon diff
   prompts tree             -> beacon tree

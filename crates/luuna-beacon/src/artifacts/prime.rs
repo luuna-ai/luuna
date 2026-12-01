@@ -4,7 +4,7 @@
 use crate::Beacon;
 use std::fs;
 
-const DEFAULT: &str = "# Luuna Beacon Workflow Context\n\n- Storage: `.luuna/beacon/prompts.jsonl`\n- Use `lbc update`, then `lbc emit`; do not edit emitted files.\n- Run `lbc render <name>` to resolve composition.\n";
+const DEFAULT: &str = "# Luuna Beacon Workflow Context\n\n- Storage: `.luuna/beacon/prompts.jsonl`\n- Use `lu prompts update`, then `lu prompts emit`; do not edit emitted files.\n- Run `lu prompts resolve <name>` to resolve composition.\n";
 const COMPACT: &str =
     "# Luuna Beacon Quick Reference\n\nlbc list\nlbc render <name>\nlbc emit --all\nlbc update <name>\n";
 

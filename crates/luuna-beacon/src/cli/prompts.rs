@@ -213,7 +213,7 @@ pub(super) fn dispatch(c: &mut Context<'_>, command: &str, a: &[String]) -> Resu
     Ok(())
 }
 fn schema(c: &mut Context<'_>, a: &[String]) -> Result<()> {
-    let usage = "usage: luuna-beacon schema <create|show|list|rule add>";
+    let usage = "usage: lu prompts schema <create|show|list|rule add>";
     match a.first().map(String::as_str).unwrap_or("") {
         "create" => {
             let required = value(a, "--required");
@@ -255,7 +255,7 @@ fn schema(c: &mut Context<'_>, a: &[String]) -> Result<()> {
         }
         "rule" => {
             if a.len() < 3 || a[1] != "add" {
-                return Err("usage: luuna-beacon schema rule add <schema> --section <name> --pattern <regex> --message <text>".into());
+                return Err("usage: lu prompts schema rule add <schema> --section <name> --pattern <regex> --message <text>".into());
             }
             let rule = Rule {
                 section: value(a, "--section").into(),

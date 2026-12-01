@@ -5,12 +5,12 @@ Missions (tickets and plans), Atlas (expert memory) and Beacon (prompts) are nat
 | Component | `lu` group | Crate | Origin | Data |
 | --- | --- | --- | --- | --- |
 | Missions | `lu tickets` | [`crates/luuna-missions`](../crates/luuna-missions) | Seeds 0.6.0 (MIT) | `.luuna/missions/` |
-| Atlas | `lu memory` | [`crates/luuna-atlas`](../crates/luuna-atlas) | Mulch 0.11.0 (MIT), exact port of luuna-atlas | `.luuna/atlas/` |
+| Atlas | `lu memory` | [`crates/luuna-atlas`](../crates/luuna-atlas) | Mulch 0.11.0 (MIT), port of luuna-atlas (its generated text names `lu` verbs, ADR 0078) | `.luuna/atlas/` |
 | Beacon | `lu prompts` | [`crates/luuna-beacon`](../crates/luuna-beacon) | Canopy 0.2.6 (MIT) | `.luuna/beacon/` |
 
-## The component program names
+## The old names
 
-The terminal binary also answers to `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` (as installed links, or as the first word: `lu luuna-missions …`). `lu missions|atlas|beacon` and the short aliases `lms`, `lm`, `lat`, `la`, `lb` were removed in [ADR 0078](decisions/0078-retire-old-component-names.md) and now print the group that replaced them. The four remaining names are hidden from `lu --help` but must stay installed: the agent hooks that `lu tickets setup claude` and `lu memory setup claude` write call `luuna-missions guard`, `luuna-missions prime --compact`, `luuna-atlas hook` and `luuna-atlas prime`, and the onboarding sections in CLAUDE.md and AGENTS.md, the prime output and the hook refusals name them (Beacon's say `lbc`). The components' `upgrade`, `completions` and `migrate-from-beads` are reachable only under these names.
+`lu missions|atlas|beacon`, the short aliases and the program names `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` were removed in [ADR 0078](decisions/0078-retire-old-component-names.md); each prints the group that replaced it. Every component job has a verb, including the agent hooks (`lu tickets guard`, `lu tickets prime --compact`, `lu memory hook`, `lu memory prime`). Hooks and CLAUDE.md or AGENTS.md sections written before that change are replaced by running `lu tickets setup claude`, `lu memory setup claude` and `lu tickets|memory|prompts onboard` again.
 
 ## Parity references
 
@@ -18,4 +18,4 @@ The archived `luuna-ai/luuna-missions`, `luuna-atlas` and `luuna-beacon` reposit
 
 ## Developer helpers
 
-`npm run components:setup` builds the terminal binary and checks each component answers `--help`. `npm run components:run -- luuna-missions -- --help` runs a component from your current directory. `npm run test:components` runs real isolated ticket, knowledge and prompt operations. These helpers grant no Luuna approval.
+`npm run components:setup` builds the terminal binary and checks each group answers `--help`. `npm run components:run -- missions -- ready` runs `lu tickets ready` from your current directory. `npm run test:components` runs real isolated ticket, knowledge and prompt operations. These helpers grant no Luuna approval.

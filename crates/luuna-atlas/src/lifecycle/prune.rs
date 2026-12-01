@@ -259,7 +259,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
     let (superseded, cycles) = collect_superseded_ids(&loaded);
     if !cycles.is_empty() && !a.ctx.globals.json && !a.ctx.globals.quiet {
         let tick = char::from(96);
-        a.warning(&format!("supersession cycle detected for {} record(s); cycle members will not be demoted. Run {tick}luuna-atlas doctor{tick} for details.",cycles.len()));
+        a.warning(&format!("supersession cycle detected for {} record(s); cycle members will not be demoted. Run {tick}lu memory doctor{tick} for details.",cycles.len()));
     }
     let mut validity = BTreeMap::new();
     if boolean(flags, "check-anchors") {
@@ -574,6 +574,6 @@ fn report(
     ));
     if !a.ctx.globals.quiet && !hard && !dry && p > 0 {
         let tick = char::from(96);
-        a.human(a.styled("dim",&format!("Records moved to .luuna/atlas/archive/. Restore with {tick}luuna-atlas restore <id>{tick} or use {tick}--hard{tick} next time to permanently delete.")));
+        a.human(a.styled("dim",&format!("Records moved to .luuna/atlas/archive/. Restore with {tick}lu memory restore <id>{tick} or use {tick}--hard{tick} next time to permanently delete.")));
     }
 }

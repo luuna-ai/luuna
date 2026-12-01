@@ -100,7 +100,7 @@ pub(super) fn write(path: &Path, content: &str) -> Result<()> {
     crate::commands::write_file(path, &super::text_bytes::decode(content))
 }
 const HEADER: &str = "## Project Expertise (Atlas)";
-const TAIL:&str="luuna-atlas validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
+const TAIL:&str="lu memory validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
 pub(super) fn legacy(content: &str, section: &str) -> Result<String> {
     let Some(start) = content.find(HEADER) else {
         return Ok(content.into());
@@ -156,7 +156,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         read(&path)?
     };
     let current =
-        has_marker_section(&content) && content.contains("<!-- atlas-onboard:v0.11.0 -->");
+        has_marker_section(&content) && content.contains("<!-- atlas-onboard:v0.11.0-lu -->");
     let check = boolean(flags, "check");
     let mut next = content.clone();
     let action = if check {
@@ -202,7 +202,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         o.insert("action", action);
         a.json("onboard", o)
     } else {
-        let text=match (check,action){(true,"not_installed")=>format!("Atlas snippet is not installed in {name}."),(true,"up_to_date")=>format!("Atlas snippet in {name} is up to date."),(true,"outdated")=>format!("Atlas snippet in {name} is outdated. Run `luuna-atlas onboard` to update."),(true,"legacy")=>format!("Atlas snippet in {name} uses legacy format (no markers). Run `luuna-atlas onboard` to migrate."),(false,"created")=>format!("Atlas onboarding snippet written to {name}."),(false,"appended")=>format!("Atlas onboarding snippet appended to {name}."),(false,"updated")=>format!("Atlas onboarding snippet updated in {name}."),(false,"migrated")=>format!("Atlas onboarding snippet migrated to marker format in {name}."),_=>format!("Atlas snippet in {name} is already up to date. No changes made.")};
+        let text=match (check,action){(true,"not_installed")=>format!("Atlas snippet is not installed in {name}."),(true,"up_to_date")=>format!("Atlas snippet in {name} is up to date."),(true,"outdated")=>format!("Atlas snippet in {name} is outdated. Run `lu memory onboard` to update."),(true,"legacy")=>format!("Atlas snippet in {name} uses legacy format (no markers). Run `lu memory onboard` to migrate."),(false,"created")=>format!("Atlas onboarding snippet written to {name}."),(false,"appended")=>format!("Atlas onboarding snippet appended to {name}."),(false,"updated")=>format!("Atlas onboarding snippet updated in {name}."),(false,"migrated")=>format!("Atlas onboarding snippet migrated to marker format in {name}."),_=>format!("Atlas snippet in {name} is already up to date. No changes made.")};
         let color = if (check && action != "up_to_date") || (!check && action == "up_to_date") {
             "yellow"
         } else {
@@ -213,7 +213,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
             a.human(a.styled(
                 "yellow",
                 &format!(
-                    "Warning: luuna-atlas snippet also found in: {}",
+                    "Warning: lu memory snippet also found in: {}",
                     found[1..].join(", ")
                 ),
             ));

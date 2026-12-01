@@ -64,7 +64,7 @@ fn known(a: &mut Action<'_>, cfg: &Object, domain: &str) -> bool {
     );
     if !a.ctx.globals.json {
         let tick = char::from(96);
-        a.output.stderr.push_str(&format!("Hint: Run {tick}luuna-atlas add {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
+        a.output.stderr.push_str(&format!("Hint: Run {tick}lu memory add-domain {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
     }
     false
 }

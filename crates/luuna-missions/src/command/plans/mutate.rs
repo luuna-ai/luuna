@@ -36,7 +36,7 @@ pub(super) fn create(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure
         }
         for p in &plans {
             if p.seed == seed_id && p.status != "draft" {
-                c.stderr.extend_from_slice(format!("✗ plan {} already exists for {seed_id} (status: {}, revision: {})\n  Adopt missions into it with 'luuna-missions plan adopt {} <seed-ids...>'.\n",p.id,p.status,p.revision,p.id).as_bytes());
+                c.stderr.extend_from_slice(format!("✗ plan {} already exists for {seed_id} (status: {}, revision: {})\n  Adopt missions into it with 'lu tickets breakdown adopt {} <seed-ids...>'.\n",p.id,p.status,p.revision,p.id).as_bytes());
                 c.exit_code = 1;
                 return Ok(());
             }
@@ -88,7 +88,7 @@ pub(super) fn create(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure
         );
     } else {
         c.success(format!("plan {created} created (status: approved, adopt-only)").as_bytes());
-        c.stderr.extend_from_slice(format!("\nNext:\n  luuna-missions plan adopt {created} <seed-ids...>   # populate children in order\n  luuna-missions plan reorder {created} <seed-ids...> # set the exact children order\n").as_bytes());
+        c.stderr.extend_from_slice(format!("\nNext:\n  lu tickets breakdown adopt {created} <seed-ids...>   # populate children in order\n  lu tickets breakdown reorder {created} <seed-ids...> # set the exact children order\n").as_bytes());
     }
     Ok(())
 }

@@ -4,9 +4,8 @@
 //! the runtime with its approvals and provenance, or a component command (Missions, Atlas,
 //! Beacon), which runs in process on the current folder's `.luuna/` store with its own flags
 //! and data formats unchanged. Each word maps to exactly one target. Where the runtime and a
-//! component do the same job, the runtime command owns the word and the component's version is
-//! left out of the map (it stays reachable through the hidden program names, such as
-//! `luuna-missions create`, ADR 0078).
+//! component share a word, the runtime command owns it and the component's command gets its own
+//! word (`tickets new-issue` is Missions `create`, `prompts resolve` is Beacon `render`, ADR 0078).
 //! The help, the dispatch and the tests all read this table, so it is the only place a verb
 //! is added, renamed or moved.
 
@@ -117,6 +116,7 @@ pub const GROUPS: &[Group] = &[
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
             missions("query", &["list"], "", "List issues with filters: status, type, label, priority, assignee"),
+            missions("new-issue", &["create"], "", "Create an issue directly in the store (agents; lu tickets create goes through the runtime)"),
             missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
             missions("ready", &["ready"], "", "Open issues with no unresolved blockers"),
             missions("blocked", &["blocked"], "", "Issues waiting on a blocker"),
@@ -153,6 +153,8 @@ pub const GROUPS: &[Group] = &[
             missions("config", &["config"], " <subcommand>", "Read and write .luuna/missions/config.yaml"),
             missions("onboard", &["onboard"], "", "Add the tickets section to CLAUDE.md or AGENTS.md"),
             missions("setup", &["setup"], " <target>", "Install agent hooks (prime at session start, guard the store)"),
+            missions("guard", &["guard"], "", "Agent hook: refuse direct edits to .luuna/missions/ (reads the hook's JSON on stdin)"),
+            missions("import-beads", &["migrate-from-beads"], "", "Import issues from a Beads store"),
         ],
     },
     Group {
@@ -203,6 +205,7 @@ pub const GROUPS: &[Group] = &[
             atlas("config", &["config"], " <subcommand>", "Read and write .luuna/atlas/config.yaml"),
             atlas("onboard", &["onboard"], "", "Add the memory section to CLAUDE.md or AGENTS.md"),
             atlas("setup", &["setup"], " [provider]", "Install the integration for an agent provider"),
+            atlas("hook", &["hook"], "", "Agent hook handler that setup installs (reads the hook's JSON on stdin)"),
         ],
     },
     Group {
@@ -220,6 +223,7 @@ pub const GROUPS: &[Group] = &[
             beacon("create", &["create"], "", "Create a structured prompt (sections, inheritance, mixins)"),
             beacon("update", &["update"], " <name>", "Change a structured prompt; records a new version"),
             beacon("show", &["show"], " <name>[@version]", "Show a prompt"),
+            beacon("resolve", &["render"], " <name>[@version]", "Print a structured prompt with its inheritance and mixins applied"),
             beacon("history", &["history"], " <name>", "A prompt's versions, newest first"),
             beacon("diff", &["diff"], " <name> <from> <to>", "Sections changed between two versions"),
             beacon("tree", &["tree"], " <name>", "A prompt's ancestors, mixins and children"),
@@ -599,11 +603,28 @@ mod tests {
                 }
             }
         }
-        // The component commands whose job a runtime verb does are not mapped (ADR 0076).
-        for (component, command) in [("missions", "create"), ("beacon", "render")] {
+        // The component commands whose word a runtime verb owns have their own word (ADR 0078).
+        for (group, word, command) in [
+            ("tickets", "new-issue", "create"),
+            ("prompts", "resolve", "render"),
+            ("tickets", "import-beads", "migrate-from-beads"),
+        ] {
+            let verb = super::group(group).unwrap().verb(word).unwrap();
             assert!(
-                !seen.contains(&(component, command)),
-                "{component} {command} is mapped"
+                matches!(verb.target, Target::Component { head, .. } if head == [command]),
+                "{group} {word}"
+            );
+        }
+        // The agent hooks setup installs are lu verbs (ADR 0078).
+        for (group, word) in [
+            ("tickets", "guard"),
+            ("tickets", "prime"),
+            ("memory", "hook"),
+            ("memory", "prime"),
+        ] {
+            assert!(
+                super::group(group).unwrap().verb(word).is_some(),
+                "{group} {word}"
             );
         }
         // A filtered listing is its own job: the runtime keeps `list`, the store's filters
@@ -640,7 +661,7 @@ mod tests {
     fn component_pages_name_the_lu_verbs() {
         let group = group("memory").unwrap();
         let verb = group.verb("record").unwrap();
-        let help = "record v0.11.0 — x\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>  record type\n  -h, --help  display help\n\nRun 'record <command> --help' for help.\n\nBatch:\n  luuna-atlas record cli --batch r.json\n  luuna-atlas hook\n";
+        let help = "record v0.11.0 — x\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>  record type\n  -h, --help  display help\n\nRun 'record <command> --help' for help.\n\nBatch:\n  luuna-atlas record cli --batch r.json\n  luuna-atlas upgrade\n";
         let page = component_page("lu", group, verb, &[], help);
         assert!(
             page.starts_with("lu memory record <domain> [content] [options]\n"),
@@ -649,7 +670,7 @@ mod tests {
         assert!(page.contains("OPTIONS\n  --type <type>"));
         assert!(page.contains("lu memory record cli --batch r.json"));
         assert!(
-            page.contains("luuna-atlas hook"),
+            page.contains("luuna-atlas upgrade"),
             "unmapped words keep their name"
         );
         assert!(!page.contains("--help") && !page.contains("Run '"));

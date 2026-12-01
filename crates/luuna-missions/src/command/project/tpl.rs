@@ -49,7 +49,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let path = nested_path(args, 1)?;
     if path.is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions tpl <create|step|list|show|pour|status>",
+            "Usage: lu tickets issue-templates <create|step|list|show|pour|status>",
         ));
     }
     let flags = match path[0].as_str() {
@@ -93,7 +93,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
         "step" => {
             if p.len() < 2 || p[1] != "add" {
                 return Err(Failure::message(
-                    "Usage: luuna-missions tpl step add <id> --title ...",
+                    "Usage: lu tickets issue-templates step add <id> --title ...",
                 ));
             }
             if p.len() < 3 {
@@ -172,7 +172,9 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
         }
         "show" => {
             if p.len() < 2 {
-                return Err(Failure::message("Usage: luuna-missions tpl show <id>"));
+                return Err(Failure::message(
+                    "Usage: lu tickets issue-templates show <id>",
+                ));
             }
             let templates = store::read_records::<Template>(&template_path)?;
             let t = find(&templates, &p[1])?;
@@ -208,7 +210,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
         "pour" => {
             if p.len() < 2 {
                 return Err(Failure::message(
-                    "Usage: luuna-missions tpl pour <id> --prefix ...",
+                    "Usage: lu tickets issue-templates pour <id> --prefix ...",
                 ));
             }
             if !opts.has("prefix") {
@@ -269,7 +271,9 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
         }
         "status" => {
             if p.len() < 2 {
-                return Err(Failure::message("Usage: luuna-missions tpl status <id>"));
+                return Err(Failure::message(
+                    "Usage: lu tickets issue-templates status <id>",
+                ));
             }
             let id = &p[1];
             let issues = store.read_tickets()?;

@@ -163,7 +163,7 @@ pub(super) fn dispatch(c: &mut Context<'_>, command: &str, a: &[String]) -> Resu
     Ok(())
 }
 fn config(c: &mut Context<'_>, a: &[String]) -> Result<()> {
-    let usage = "usage: luuna-beacon config <schema|show|set|unset>";
+    let usage = "usage: lu prompts config <schema|show|set|unset>";
     let sub = a.first().map(String::as_str).unwrap_or("");
     if sub == "schema" {
         let mut raw = String::new();

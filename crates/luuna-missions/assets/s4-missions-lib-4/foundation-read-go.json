@@ -4,7 +4,7 @@
       "show",
       "a"
     ],
-    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\n\nPlan: pl-1  [draft]\nplan in draft — run luuna-missions plan submit\n",
+    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\n\nPlan: pl-1  [draft]\nplan in draft — run lu tickets breakdown submit\n",
     "stderr": "",
     "exit": 0
   },
@@ -25,7 +25,7 @@
       "--format",
       "plain"
     ],
-    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\n\nPlan: pl-1  [draft]\nplan in draft — run luuna-missions plan submit\n",
+    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\n\nPlan: pl-1  [draft]\nplan in draft — run lu tickets breakdown submit\n",
     "stderr": "",
     "exit": 0
   },
@@ -35,7 +35,7 @@
       "a",
       "b"
     ],
-    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\nPlan: pl-1  [draft]\nplan in draft — run luuna-missions plan submit\n\n\n────────────────────────────────────────────────────────────\n\nb  open\nTitle:    T b\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n",
+    "stdout": "a  open\nTitle:    T a\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n\nPlan: pl-1  [draft]\nplan in draft — run lu tickets breakdown submit\n\n\n────────────────────────────────────────────────────────────\n\nb  open\nTitle:    T b\nType:     task   Priority: Medium\nCreated:  c\nUpdated:  u\n",
     "stderr": "",
     "exit": 0
   },
@@ -54,7 +54,7 @@
     "args": [
       "list"
     ],
-    "stdout": "- a · T a   [Medium · task] [plan in draft — run luuna-missions plan submit]\n- b · T b   [Medium · task]\n\n2 issue(s)\n",
+    "stdout": "- a · T a   [Medium · task] [plan in draft — run lu tickets breakdown submit]\n- b · T b   [Medium · task]\n\n2 issue(s)\n",
     "stderr": "",
     "exit": 0
   },
@@ -82,7 +82,7 @@
       "search",
       "T"
     ],
-    "stdout": "- a · T a   [Medium · task] [plan in draft — run luuna-missions plan submit]\n- b · T b   [Medium · task]\n\n2 match(es)\n",
+    "stdout": "- a · T a   [Medium · task] [plan in draft — run lu tickets breakdown submit]\n- b · T b   [Medium · task]\n\n2 match(es)\n",
     "stderr": "",
     "exit": 0
   },
@@ -113,7 +113,7 @@
       "ids"
     ],
     "stdout": "",
-    "stderr": "✗ luuna-missions show pl-zz: --format ids is not supported for plan ids; pass --json or use 'luuna-missions plan show pl-zz'\n",
+    "stderr": "✗ lu tickets show-issue pl-zz: --format ids is not supported for plan ids; pass --json or use 'lu tickets breakdown show pl-zz'\n",
     "exit": 1
   }
 ]

@@ -41,9 +41,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
         &["clear-extensions", "claim", "json"],
     )?;
     if options.positionals.is_empty() {
-        return Err(Failure::message(
-            "Usage: luuna-missions update <id> [flags]",
-        ));
+        return Err(Failure::message("Usage: lu tickets update <id> [flags]"));
     }
     if options.positionals.len() > 1 {
         return Err(Failure::message("too many arguments for 'update'"));

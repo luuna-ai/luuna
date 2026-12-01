@@ -55,7 +55,7 @@ pub enum Error {
     /// Store discovery reached the file system root without finding
     /// `.luuna/missions/config.yaml`. The message is Go's
     /// (`internal/config/config.go:50`, `FindDir`).
-    #[error("Not in a missions project. Run `luuna-missions init` first.")]
+    #[error("Not in a missions project. Run `lu tickets init` first.")]
     NotInProject,
     /// A command error whose text is Go's, raised below the command layer
     /// where no command failure is available (for example yaml.v3's alias

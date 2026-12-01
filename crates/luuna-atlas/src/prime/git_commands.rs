@@ -358,7 +358,7 @@ pub(crate) fn learn(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()
     }
     for line in [
         "\nRecord learnings with:",
-        "  luuna-atlas record <domain> --type <type> --description \"...\"",
+        "  lu memory record <domain> --type <type> --description \"...\"",
     ] {
         a.output
             .stdout

@@ -57,6 +57,8 @@ EXPERT MEMORY
   luuna-tui memory config <subcommand>      Read and write .luuna/atlas/config.yaml
   luuna-tui memory onboard                  Add the memory section to CLAUDE.md or AGENTS.md
   luuna-tui memory setup [provider]         Install the integration for an agent provider
+  luuna-tui memory hook                     Agent hook handler that setup installs (reads the hook's
+                                            JSON on stdin)
 
 luuna-tui memory <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.

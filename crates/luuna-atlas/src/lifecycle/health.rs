@@ -195,7 +195,7 @@ pub(crate) fn validate_corpus(
             let legacy = row.contains_key("outcome") && !row.contains_key("outcomes");
             if legacy && !sync {
                 let tick = char::from(96);
-                report.warnings.push(error(format!("Legacy \"outcome\" field (singular); run {tick}luuna-atlas doctor --fix{tick} to migrate to \"outcomes[]\"")));
+                report.warnings.push(error(format!("Legacy \"outcome\" field (singular); run {tick}lu memory doctor --fix{tick} to migrate to \"outcomes[]\"")));
             } else {
                 let issues = schema::validate_record_value(&value, &a.registry)?;
                 if !issues.is_empty() {

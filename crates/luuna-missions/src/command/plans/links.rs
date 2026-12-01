@@ -81,7 +81,7 @@ pub(super) fn reorder(c: &mut Context<'_>, args: &[String]) -> Result<(), Failur
             .collect();
         if !extra.is_empty() {
             return Err(Failure::message(format!(
-                "{} {} not {} of plan {id}. Adopt first with 'luuna-missions plan adopt'.",
+                "{} {} not {} of plan {id}. Adopt first with 'lu tickets breakdown adopt'.",
                 extra.join(", "),
                 if extra.len() > 1 { "are" } else { "is" },
                 if extra.len() > 1 {
@@ -92,7 +92,7 @@ pub(super) fn reorder(c: &mut Context<'_>, args: &[String]) -> Result<(), Failur
             )));
         }
         if !missing.is_empty() {
-            return Err(Failure::message(format!("reorder must list every child exactly once; missing: {}. Use 'luuna-missions plan release' to drop a child.",missing.join(", "))));
+            return Err(Failure::message(format!("reorder must list every child exactly once; missing: {}. Use 'lu tickets breakdown release' to drop a child.",missing.join(", "))));
         }
         p.children = Some(ids.to_vec());
         p.revision = p.revision.wrapping_add(1);

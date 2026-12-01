@@ -434,6 +434,6 @@ pub(crate) fn run_stale(a: &mut Action<'_>, args: &[String]) -> Result<()> {
         ));
     }
     let tick = char::from(96);
-    a.output.stdout.push_str(&format!("\n{} stale record(s). Check with {tick}luuna-atlas show <id>{tick}; refresh via {tick}luuna-atlas edit{tick}, confirm via {tick}luuna-atlas outcome{tick}, or replace with {tick}luuna-atlas record --supersedes <id>{tick}.\n",rows.len()));
+    a.output.stdout.push_str(&format!("\n{} stale record(s). Check with {tick}lu memory show <id>{tick}; refresh via {tick}lu memory edit{tick}, confirm via {tick}lu memory outcome{tick}, or replace with {tick}lu memory record --supersedes <id>{tick}.\n",rows.len()));
     Ok(())
 }

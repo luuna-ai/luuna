@@ -12,7 +12,7 @@ use std::{
 const CLI_VERSION: &str = "0.6.0";
 const START: &str = "<!-- missions:start -->";
 const END: &str = "<!-- missions:end -->";
-const SCHEMA: &str = "<!-- missions-onboard-schema:8 -->";
+const SCHEMA: &str = "<!-- missions-onboard-schema:9 -->";
 fn snippet() -> String {
     let version = CLI_VERSION;
     let schema = SCHEMA;
@@ -21,16 +21,16 @@ fn snippet() -> String {
 <!-- missions-onboard:v{version} -->
 {schema}
 
-This project uses [Missions](https://github.com/luuna-ai/luuna-missions) v{version} (`lm`) for git-native issue tracking. Run `luuna-missions prime` at session start for the workflow and live state (in-progress and ready issues), or run `luuna-missions setup claude` once to do it automatically.
+This project uses [Missions](https://github.com/luuna-ai/luuna-missions) v{version} for git-native issue tracking. Run `lu tickets prime` at session start for the workflow and live state (in-progress and ready issues), or run `lu tickets setup claude` once to do it automatically.
 
-- `luuna-missions ready` — Find unblocked work
-- `luuna-missions update <id> --claim` — Claim work (atomic)
-- `luuna-missions create --title "..." [--from <id>]` — File work
-- `luuna-missions close <id>` — Complete work
-- `luuna-missions plan prompt <id>` — Decompose large or ambiguous work
-- `luuna-missions sync` — Commit `.luuna/missions/` changes
+- `lu tickets ready` — Find unblocked work
+- `lu tickets update <id> --claim` — Claim work (atomic)
+- `lu tickets new-issue --title "..." [--from <id>]` — File work
+- `lu tickets close <id>` — Complete work
+- `lu tickets breakdown prompt <id>` — Decompose large or ambiguous work
+- `lu tickets sync` — Commit `.luuna/missions/` changes
 
-Never hand-edit `.luuna/missions/*.jsonl`; `luuna-missions` locks and validates the store."###
+Never hand-edit `.luuna/missions/*.jsonl`; `lu tickets` locks and validates the store."###
     )
 }
 fn wrap() -> String {
@@ -189,19 +189,19 @@ mod tests {
     use super::*;
     use crate::config_tree::tree::test_support::{invoke, project, store};
     #[test]
-    fn the_snippet_carries_version_0_6_0_and_schema_8() {
+    fn the_snippet_carries_version_0_6_0_and_schema_9() {
         let t = project("project: demo\nversion: \"1\"\n");
         let out = invoke(t.path(), &["onboard", "--stdout"]);
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(text.contains("<!-- missions-onboard:v0.6.0 -->"));
-        assert!(text.contains("<!-- missions-onboard-schema:8 -->"));
-        assert!(text.contains("v0.6.0 (`lm`)"));
+        assert!(text.contains("<!-- missions-onboard-schema:9 -->"));
+        assert!(text.contains("v0.6.0"));
         assert!(!t.path().join("CLAUDE.md").exists());
     }
     #[test]
     fn check_reports_missing_outdated_current() {
         let t = project("project: demo\nversion: \"1\"\n");
-        for(raw,state)in [(None,"missing"),(Some("<!-- seeds:start -->\nold\n<!-- seeds:end -->"),"outdated"),(Some("<!-- missions:start -->\n<!-- missions-onboard-schema:8 -->\n<!-- missions:end -->"),"current")]{if let Some(raw)=raw{fs::write(t.path().join("CLAUDE.md"),raw).unwrap();}let out=invoke(t.path(),&["onboard","--check","--json"]);let v:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(v["status"],state);assert_eq!(out.exit_code,0);}
+        for(raw,state)in [(None,"missing"),(Some("<!-- seeds:start -->\nold\n<!-- seeds:end -->"),"outdated"),(Some("<!-- missions:start -->\n<!-- missions-onboard-schema:9 -->\n<!-- missions:end -->"),"current")]{if let Some(raw)=raw{fs::write(t.path().join("CLAUDE.md"),raw).unwrap();}let out=invoke(t.path(),&["onboard","--check","--json"]);let v:serde_json::Value=serde_json::from_slice(&out.stdout).unwrap();assert_eq!(v["status"],state);assert_eq!(out.exit_code,0);}
         fs::write(
             t.path().join("CLAUDE.md"),
             b"before\xff<!-- seeds:other -->\n<!-- seeds:start -->old<!-- seeds:end -->after\xff",

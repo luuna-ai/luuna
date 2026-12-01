@@ -100,10 +100,10 @@ mod harness {
     pub const STAMP: &str = "2024-01-01T00:00:00Z";
 
     /// Go's onboarding snippet (`cli.go:1351-1352`), byte for byte.
-    pub const GO_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:3 -->\n\nRun `lbc prime` at the start of every session. Use `lbc update` then `lbc emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
+    pub const GO_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:4 -->\n\nRun `lbc prime` at the start of every session. Use `lbc update` then `lbc emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
     pub const ONBOARD_START: &str = "<!-- luuna-beacon:start -->";
     pub const ONBOARD_END: &str = "<!-- luuna-beacon:end -->";
-    pub const ONBOARD_VERSION: &str = "<!-- luuna-beacon-onboard-v:3 -->";
+    pub const ONBOARD_VERSION: &str = "<!-- luuna-beacon-onboard-v:4 -->";
 
     /// Go's two prime texts (`cli.go:1321-1323`).
     pub const PRIME_DEFAULT: &str = "# Luuna Beacon Workflow Context\n\n- Storage: `.luuna/beacon/prompts.jsonl`\n- Use `lbc update`, then `lbc emit`; do not edit emitted files.\n- Run `lbc render <name>` to resolve composition.\n";

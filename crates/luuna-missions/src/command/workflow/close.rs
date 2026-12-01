@@ -13,7 +13,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let ids = &opts.positionals;
     if ids.is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions close <id> [ids...] [--reason text]",
+            "Usage: lu tickets close <id> [ids...] [--reason text]",
         ));
     }
     let store = context.store()?;

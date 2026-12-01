@@ -2616,7 +2616,7 @@ pub fn resolve_record_id(records: &[Record], id: &str) -> crate::Result<usize> {
     match matches.as_slice() {
         [(index,_)]=>Ok(*index),
         []=>Err(crate::AtlasError::Message(format!(
-            "Record \"{id}\" not found. Run {}luuna-atlas query{} to see record IDs.",
+            "Record \"{id}\" not found. Run {}lu memory query{} to see record IDs.",
             char::from(96),char::from(96)
         ))),
         _=>Err(crate::AtlasError::Message(format!(

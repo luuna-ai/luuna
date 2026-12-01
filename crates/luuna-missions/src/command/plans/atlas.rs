@@ -212,9 +212,16 @@ fn recorded_id(raw: &[u8]) -> Option<String> {
     Some(id)
 }
 
-fn payload(c: &Context<'_>, args: &[&str]) -> Option<V> {
-    let out = capture(c, "luuna-atlas", args)?;
-    normalize(&out, args.get(1) == Some(&"status"))
+/// Runs `lu memory <verb> <args…> --json` (ADR 0078: the expertise commands live under `lu memory`).
+fn memory_argv<'a>(verb: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut argv = vec!["memory", verb];
+    argv.extend_from_slice(args);
+    argv.push("--json");
+    argv
+}
+fn payload(c: &Context<'_>, verb: &str, args: &[&str]) -> Option<V> {
+    let out = capture(c, "lu", &memory_argv(verb, args))?;
+    normalize(&out, verb == "status")
 }
 fn field<'a>(v: &'a V, name: &str) -> Option<&'a V> {
     object(v)?.get(name)
@@ -289,7 +296,7 @@ pub(super) fn infer(c: &Context<'_>, seed: &Ticket, explicit: &str) -> String {
     if !explicit.is_empty() {
         return explicit.into();
     }
-    let Some(p) = payload(c, &["--json", "status"]) else {
+    let Some(p) = payload(c, "status", &[]) else {
         return String::new();
     };
     let Some(domains) = status_domains(&p) else {
@@ -396,7 +403,7 @@ pub(super) fn prior(c: &Context<'_>, domain: &str, name: &str, hint: &str) -> Ve
     };
     let mut entries = vec![];
     for kind in kinds {
-        let Some(p) = payload(c, &["--json", "query", domain, "--type", kind]) else {
+        let Some(p) = payload(c, "query", &[domain, "--type", kind]) else {
             continue;
         };
         let Some(records) = query_records(&p) else {
@@ -478,16 +485,15 @@ pub(super) fn record(
     approach: Option<&V>,
     forced: &str,
 ) -> String {
-    let Some(binary) = executable(c, "luuna-atlas") else {
-        c.stderr.extend_from_slice(
-            "⚠ --record-decision: luuna-atlas not found on PATH; skipping\n".as_bytes(),
-        );
+    let Some(binary) = executable(c, "lu") else {
+        c.stderr
+            .extend_from_slice("⚠ --record-decision: lu not found on PATH; skipping\n".as_bytes());
         return String::new();
     };
     let root = crate::config::project_root(store.dir());
     let run = |args: &[&str]| {
         let mut cmd = Command::new(&binary);
-        cmd.args(args)
+        cmd.args(memory_argv(args[0], &args[1..]))
             .current_dir(&root)
             .env_clear()
             .envs(&c.invocation.env)
@@ -498,7 +504,7 @@ pub(super) fn record(
     };
     let mut domain = forced.to_owned();
     if domain.is_empty() {
-        if let Ok(out) = run(&["--json", "status"]) {
+        if let Ok(out) = run(&["status"]) {
             if out.status.success() {
                 if let Some(p) = normalize(&out.stdout, true) {
                     if let Some(set) = status_domains(&p) {
@@ -510,7 +516,7 @@ pub(super) fn record(
     }
     if domain.is_empty() {
         c.stderr.extend_from_slice(
-            "⚠ --record-decision: no luuna-atlas domain inferred (skipping)\n".as_bytes(),
+            "⚠ --record-decision: no memory domain inferred (skipping)\n".as_bytes(),
         );
         return String::new();
     }
@@ -525,7 +531,6 @@ pub(super) fn record(
         text(approach),
         "--evidence-missions",
         &plan.id,
-        "--json",
     ]);
     match out {
         Ok(out) if out.status.success() => recorded_id(&out.stdout).unwrap_or_default(),
@@ -541,7 +546,7 @@ pub(super) fn record(
                 Err(_) => String::new(),
             };
             c.stderr.extend_from_slice(
-                format!("⚠ --record-decision: luuna-atlas record failed{detail}\n").as_bytes(),
+                format!("⚠ --record-decision: lu memory record failed{detail}\n").as_bytes(),
             );
             String::new()
         }
@@ -695,7 +700,7 @@ mod tests {
         .unwrap();
         let bin = t.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        let script = bin.join("luuna-atlas");
+        let script = bin.join("lu");
         fs::write(&script,b"#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$SENTINEL\" \"$@\" > atlas-call\nprintf '%s' '{\"Record\":{\"ID\":\"decision-id\"}}'\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let nested = t.path().join("nested");
@@ -723,10 +728,13 @@ mod tests {
         assert_eq!(out.exit_code, 0, "{:?}", out);
         assert!(String::from_utf8(out.stdout)
             .unwrap()
-            .contains("recorded luuna-atlas decision decision-id"));
+            .contains("recorded memory decision decision-id"));
         let call = fs::read_to_string(t.path().join("atlas-call")).unwrap();
         assert!(
-            call.starts_with(&format!("{}\nsupplied\nrecord\ncore\n", t.path().display())),
+            call.starts_with(&format!(
+                "{}\nsupplied\nmemory\nrecord\ncore\n",
+                t.path().display()
+            )),
             "{call}"
         );
         assert!(!nested.join("atlas-call").exists());
