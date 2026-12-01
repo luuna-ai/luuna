@@ -173,8 +173,9 @@ async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
             .output()
             .unwrap();
         assert!(downgraded.status.success(), "installing Pi 1.3.0 failed");
+        let pi_command = vars["LUUNA_PI_COMMAND"].clone();
         let version = || {
-            let output = Command::new(&vars["LUUNA_PI_COMMAND"])
+            let output = Command::new(&pi_command)
                 .args(&arguments)
                 .arg("--version")
                 .output()
@@ -185,11 +186,42 @@ async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
         // Checked today: a launch leaves it alone until a day has passed.
         luuna_tui::setup::update_owned_pi(&vars, None).await;
         assert_eq!(version(), "1.3.0");
+        // Another process is installing Pi: a launch waits for it, then
+        // updates as usual.
         std::fs::remove_file(tools.join(".pi-latest-checked")).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(tools.join(".pi-install.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let release_lock = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
         let path = std::env::var_os("PATH");
         luuna_tui::setup::update_owned_pi(&vars, path.as_deref()).await;
+        release_lock.join().unwrap();
+        assert!(started.elapsed() >= std::time::Duration::from_secs(2));
         assert_eq!(version(), latest);
         assert!(!tools.join("pi.next").exists() && !tools.join("pi.old").exists());
+        // Init on the latest release keeps the installed tree.
+        let marker = tools.join("pi/kept");
+        std::fs::write(&marker, "").unwrap();
+        luuna_tui::setup::prepare(&release, &mut vars)
+            .await
+            .unwrap();
+        assert!(marker.exists(), "an up-to-date Pi was reinstalled");
+        assert_eq!(version(), latest);
+        // A damaged install whose manifest still names the latest release is
+        // repaired by init.
+        std::fs::remove_file(&arguments[0]).unwrap();
+        luuna_tui::setup::prepare(&release, &mut vars)
+            .await
+            .unwrap();
+        assert_eq!(version(), latest);
         let saved = luuna_tui::setup::directory()
             .unwrap()
             .join("environment.json");
