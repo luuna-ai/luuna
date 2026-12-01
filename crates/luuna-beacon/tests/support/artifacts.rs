@@ -107,7 +107,7 @@ mod harness {
 
     /// Go's two prime texts (`cli.go:1321-1323`).
     pub const PRIME_DEFAULT: &str = "# Luuna Beacon Workflow Context\n\n- Storage: `.luuna/beacon/prompts.jsonl`\n- Use `lbc update`, then `lbc emit`; do not edit emitted files.\n- Run `lbc render <name>` to resolve composition.\n";
-    pub const PRIME_COMPACT: &str = "# Luuna Beacon Quick Reference\n\nlbc list\nlbc render <name>\nlbc emit --all\nlbc update <name>\n";
+    pub const PRIME_COMPACT: &str = "# Luuna Beacon Quick Reference\n\nlu prompts query\nlu prompts resolve <name>\nlu prompts emit --all\nlu prompts update <name>\n";
 
     /// Root-relative paths the store comparison covers (or, for `.git`, a
     /// test-made repository's own files), left out of [`compare_outside`].

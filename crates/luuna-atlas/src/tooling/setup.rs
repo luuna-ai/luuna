@@ -99,10 +99,16 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                     Recipe::result(true, "Cursor rule not found; nothing to remove.")
                 });
             }
+            // The rule an earlier `luuna-atlas setup cursor` installed, untouched, is replaced
+            // (ADR 0078); any other edited rule is still refused.
+            let previous = expected
+                .replace("lu memory add-domain", "luuna-atlas add")
+                .replace("lu memory recent", "luuna-atlas ready")
+                .replace("lu memory", "luuna-atlas");
             if exists && content == expected {
                 Ok(Recipe::result(true, "Cursor rule already installed."))
             } else {
-                if exists && !content.is_empty() {
+                if exists && !content.is_empty() && content != previous {
                     return Err(message("Refusing to overwrite modified Cursor rule body; move or explicitly remove it before setup. Nothing was written."));
                 }
                 Ok(Recipe::result(

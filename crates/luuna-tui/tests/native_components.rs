@@ -205,6 +205,35 @@ fn memory_setup_replaces_what_the_old_name_installed() {
         assert!(run(cwd, &["memory", "setup", "codex"]).status.success());
         assert!(run(cwd, &["memory", "setup", "--hooks"]).status.success());
     }
+    // The untouched rule an earlier `luuna-atlas setup cursor` wrote is replaced; an edited one
+    // is still refused.
+    let rule = cwd.join(".cursor/rules/luuna-atlas.mdc");
+    assert!(run(cwd, &["memory", "setup", "cursor"]).status.success());
+    let current = std::fs::read_to_string(&rule).unwrap();
+    std::fs::write(&rule, current.replace("lu memory", "luuna-atlas")).unwrap();
+    assert!(run(cwd, &["memory", "setup", "cursor"]).status.success());
+    assert_eq!(std::fs::read_to_string(&rule).unwrap(), current);
+    std::fs::write(&rule, format!("{current}\nmine\n")).unwrap();
+    assert!(!run(cwd, &["memory", "setup", "cursor"]).status.success());
+    // An unmarked onboarding section from before ADR 0078 is still found and migrated.
+    let fence = "```";
+    std::fs::write(
+        cwd.join("CLAUDE.md"),
+        format!("# Before\n## Project Expertise (Atlas)\nlegacy\n{fence}bash\nluuna-atlas validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"\n{fence}\n\n# After\n"),
+    )
+    .unwrap();
+    let out = run(cwd, &["memory", "onboard"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let claude = std::fs::read_to_string(cwd.join("CLAUDE.md")).unwrap();
+    assert!(
+        !claude.contains("luuna-atlas validate") && claude.contains("# After"),
+        "{claude}"
+    );
+    assert!(claude.contains("lu memory prime"), "{claude}");
     let toml = std::fs::read_to_string(cwd.join(".codex/config.toml")).unwrap();
     assert_eq!(toml.matches("[features]").count(), 1, "{toml}");
     assert_eq!(toml.matches("# luuna-atlas:start").count(), 1, "{toml}");

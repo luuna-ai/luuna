@@ -101,14 +101,20 @@ pub(super) fn write(path: &Path, content: &str) -> Result<()> {
 }
 const HEADER: &str = "## Project Expertise (Atlas)";
 const TAIL:&str="lu memory validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
+const LEGACY_TAIL:&str="luuna-atlas validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
 pub(super) fn legacy(content: &str, section: &str) -> Result<String> {
     let Some(start) = content.find(HEADER) else {
         return Ok(content.into());
     };
-    let Some(tail) = content[start..].find(TAIL) else {
+    // Sections written before ADR 0078 end with the same command under its old name.
+    let found = [TAIL, LEGACY_TAIL]
+        .iter()
+        .filter_map(|t| content[start..].find(t).map(|at| (at, t.len())))
+        .min();
+    let Some((tail, length)) = found else {
         return Err(message("Refusing to replace unbounded legacy onboarding section: closing command/fence missing; unrelated instructions could be lost."));
     };
-    let tail_end = start + tail + TAIL.len();
+    let tail_end = start + tail + length;
     let fence = String::from_utf8(vec![96; 3]).unwrap();
     let Some(end) = content[tail_end..].find(&fence) else {
         return Err(message("Refusing to replace unbounded legacy onboarding section: closing fence missing; unrelated instructions could be lost."));
