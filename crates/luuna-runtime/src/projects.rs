@@ -15,11 +15,13 @@ use chrono::{SecondsFormat, Utc};
 use luuna_discovery::{DiscoveryRequest, RepositoryInput};
 use luuna_domain::{
     remotes_equivalent, valid_project_id, Discovery, DomainError, EventEnvelope, ProjectManifest,
-    RepositoryIdentity, RepositoryObservation, TestingPrerequisite, Ticket, TicketSource,
-    SCHEMA_VERSION,
+    RepositoryIdentity, RepositoryObservation, StoreMode, TestingPrerequisite, Ticket,
+    TicketSource, SCHEMA_VERSION,
 };
 use luuna_git::{strip_verbatim_prefix, GitError};
-use luuna_storage::{ManifestRecord, ProjectRecord, RepositoryRegistration, StorageError};
+use luuna_storage::{
+    ManifestRecord, ProjectRecord, PurgeInventory, RepositoryRegistration, StorageError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -445,17 +447,42 @@ pub async fn register_project(
     Ok((StatusCode::CREATED, Json(view(&state, &id)?)))
 }
 
+/// The query of `DELETE /api/v1/projects/{id}`: none for removal, or
+/// `purge=true&confirm=<id>` to delete the project's records for good.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProjectQuery {
+    pub purge: Option<bool>,
+    pub confirm: Option<String>,
+}
+
 /// `DELETE /api/v1/projects/{id}` (ADR 0063): take the project off every list
 /// and free its checkouts. Its tickets, runs, evidence, events and project file
 /// stay on disk, and registering the same repositories at the same folders
 /// brings it back. Refused while a run or an Orbit command may be working in
 /// one of its checkouts.
+///
+/// With `?purge=true&confirm=<id>` (ADR 0087) the project, listed or removed,
+/// is purged instead: every record of it is deleted for good after a backup
+/// of everything deleted is written to the data folder's `backups/`, and its
+/// ID and folders are free. Registered checkouts and repository-mode `.luuna`
+/// stores are never touched. Refused while a run of the project may be
+/// working or settling, or an Orbit command of it is in flight.
 pub async fn remove_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<RemoveProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if !valid_project_id(&id) {
         return Err(ApiError(StatusCode::NOT_FOUND, "project not found".into()));
+    }
+    if query.purge == Some(true) {
+        return purge_project(state, id, query.confirm).await;
+    }
+    if query.confirm.is_some() {
+        return Err(bad_request(
+            "confirm only confirms a purge; send purge=true with it, or neither to remove the project",
+        ));
     }
     let mut store = state.store.lock().map_err(internal)?;
     if store.get_project(&id).map_err(internal)?.is_none() {
@@ -480,6 +507,126 @@ pub async fn remove_project(
     }
     store.remove_project(&id).map_err(storage_error)?;
     Ok(Json(json!({"removed": id})))
+}
+
+/// The purge mode of `DELETE /api/v1/projects/{id}` (ADR 0087). The component
+/// lock is held throughout, so no component operation runs against the
+/// project's stores while they move; `active` is read on its own, never while
+/// the store is locked (admission locks `active` first).
+async fn purge_project(
+    state: AppState,
+    id: String,
+    confirm: Option<String>,
+) -> Result<Json<Value>, ApiError> {
+    if confirm.as_deref() != Some(id.as_str()) {
+        return Err(bad_request(format!(
+            "purging deletes project {id}'s records for good; confirm it by sending confirm={id} with purge=true"
+        )));
+    }
+    let _components = state.component_locks.lock().await;
+    let settling: BTreeSet<String> = state
+        .active
+        .lock()
+        .map_err(internal)?
+        .keys()
+        .cloned()
+        .collect();
+    let worker = state.clone();
+    tokio::task::spawn_blocking(move || purge_locked(&worker, &id, &settling))
+        .await
+        .map_err(internal)?
+}
+
+fn purge_locked(
+    state: &AppState,
+    id: &str,
+    settling: &BTreeSet<String>,
+) -> Result<Json<Value>, ApiError> {
+    let mut store = state.store.lock().map_err(internal)?;
+    let inventory = store
+        .purge_inventory(id)
+        .map_err(internal)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "project not found".into()))?;
+    if let Some(run) = inventory.busy_runs.first() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("run {run} of project {id} may still be working; wait for it to finish or cancel it before purging the project"),
+        ));
+    }
+    if let Some(run) = inventory.runs.iter().find(|run| settling.contains(*run)) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("run {run} of project {id} is still settling; wait for it to finish before purging the project"),
+        ));
+    }
+    if crate::orbit::in_flight(state, id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("an Orbit command of project {id} is running in its checkouts; wait for it to finish before purging the project"),
+        ));
+    }
+    // Tickets, memory and prompts kept in a checkout's `.luuna/` stay there.
+    let repository_store = match luuna_storage::read_project_store_mode(&state.config.data_dir, id)
+    {
+        Ok(StoreMode::Repository { repository } | StoreMode::Both { repository, .. }) => inventory
+            .repositories
+            .iter()
+            .find(|r| r.repository_id == repository)
+            .map(|r| json!({"repository_id": r.repository_id, "local_path": r.local_path})),
+        _ => None,
+    };
+    let report =
+        store
+            .purge_project(id, &purge_paths(&inventory))
+            .map_err(|error| match error {
+                StorageError::NotFound(_) => {
+                    ApiError(StatusCode::NOT_FOUND, "project not found".into())
+                }
+                other => storage_error(other),
+            })?;
+    Ok(Json(json!({
+        "purged": report.project_id,
+        "was_removed": report.was_removed,
+        "backup": report.backup.to_string_lossy(),
+        "deleted": report.deleted,
+        "moved": report.moved,
+        "kept_checkouts": report.kept_checkouts,
+        "repository_store": repository_store,
+    })))
+}
+
+/// The project's Luuna-owned folders under the data folder, beyond the
+/// `project-records/<id>` and `projects/<id>` the store always includes: its
+/// runtime-mode component stores and sandbox, and per run its worktrees,
+/// artifacts and Pi files, per attempt, reviewer session and Orbit execution
+/// their folders. An ID that is not one plain path name is skipped; the store
+/// validates every path again.
+fn purge_paths(inventory: &PurgeInventory) -> Vec<String> {
+    let plain = |name: &str| {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0', ':'])
+    };
+    let id = inventory.project_id.as_str();
+    let mut paths = Vec::new();
+    if plain(id) {
+        paths.push(format!("components/projects/{id}"));
+        paths.push(format!("sandboxes/{id}"));
+    }
+    for run in inventory.runs.iter().filter(|run| plain(run)) {
+        paths.push(format!("worktrees/{run}"));
+        paths.push(format!("artifacts/{run}"));
+        paths.push(format!("attempts/{run}"));
+    }
+    let named = [
+        ("attempts", &inventory.attempts),
+        ("reviews", &inventory.review_sessions),
+        ("orbit", &inventory.orbit_executions),
+    ];
+    for (root, ids) in named {
+        for name in ids.iter().filter(|name| plain(name)) {
+            paths.push(format!("{root}/{name}"));
+        }
+    }
+    paths
 }
 
 /// `POST /api/v1/projects/{id}/repositories/{repository_id}/rebind`: re-observe
@@ -1232,8 +1379,54 @@ pub async fn project_events(
 
 #[cfg(test)]
 mod tests {
-    use super::{checkout_mismatch, derive_project_id, prompt_guidance};
+    use super::{checkout_mismatch, derive_project_id, prompt_guidance, purge_paths};
     use luuna_domain::RepositoryIdentity;
+    use luuna_storage::PurgeInventory;
+
+    #[test]
+    fn purge_paths_name_the_projects_folders_and_skip_unsafe_ids() {
+        let inventory = |runs: &[&str], attempts: &[&str], reviews: &[&str], orbit: &[&str]| {
+            let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+            PurgeInventory {
+                project_id: "alpha".into(),
+                was_removed: false,
+                repositories: vec![],
+                runs: owned(runs),
+                attempts: owned(attempts),
+                review_sessions: owned(reviews),
+                orbit_executions: owned(orbit),
+                busy_runs: vec![],
+            }
+        };
+        assert_eq!(
+            purge_paths(&inventory(
+                &["run-1"],
+                &["attempt-1"],
+                &["review-1"],
+                &["0f3c"]
+            )),
+            [
+                "components/projects/alpha",
+                "sandboxes/alpha",
+                "worktrees/run-1",
+                "artifacts/run-1",
+                "attempts/run-1",
+                "attempts/attempt-1",
+                "reviews/review-1",
+                "orbit/0f3c",
+            ]
+        );
+        let unsafe_ids = ["", ".", "..", "a/b", "a\\b", "c:", "x\0y", "../alpha"];
+        assert_eq!(
+            purge_paths(&inventory(
+                &unsafe_ids,
+                &unsafe_ids,
+                &unsafe_ids,
+                &unsafe_ids
+            )),
+            ["components/projects/alpha", "sandboxes/alpha"]
+        );
+    }
 
     #[test]
     fn prompt_guidance_extracts_one_section_and_flattens_several() {
