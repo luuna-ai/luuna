@@ -6,8 +6,8 @@
 # luuna-tui`; CARGO_TARGET_DIR is honoured) and from the packaged layout
 # (scripts/package-windows.ps1), which places luuna-tui.exe beside the scripts folder.
 # The client embeds its command table and the capability catalog; it needs no Node.
-# `lu tickets|memory|prompts <verb>` for a component verb runs the native component commands
-# of the same client (ADR 0066, 0076, 0078) without starting the runtime.
+# `lu tickets|memory|prompts <verb>` for a component verb, and `lu prime`, run the native
+# component commands of the same client (ADR 0066, 0076, 0078, 0086) without starting the runtime.
 # -DataDirectory is accepted only by name: every positional word belongs to the
 # client, so `luuna projects` never selects a data directory named "projects".
 [CmdletBinding(PositionalBinding = $false)]
@@ -31,8 +31,9 @@ if ($Arguments.Count -gt 0 -and $removedNames -contains $Arguments[0]) {
     exit $LASTEXITCODE
 }
 # Component verbs (`lu tickets ready`, the agent hooks `lu tickets guard` and `lu memory hook`)
-# are native in the client and need no runtime or credentials; the client says which they are.
-if ($Arguments.Count -gt 1 -and $Arguments[0] -in @('tickets', 'ticket', 'memory', 'prompts', 'prompt')) {
+# and the local word `lu prime` (the agents' session-start hook, ADR 0086) are native in the
+# client and need no runtime or credentials; the client says which they are.
+if (($Arguments.Count -gt 1 -and $Arguments[0] -in @('tickets', 'ticket', 'memory', 'prompts', 'prompt')) -or ($Arguments.Count -ge 1 -and $Arguments[0] -eq 'prime')) {
     & $client --component-verb @Arguments
     if ($LASTEXITCODE -eq 0) {
         & $client @Arguments

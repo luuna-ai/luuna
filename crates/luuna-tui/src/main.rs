@@ -16,9 +16,13 @@ async fn main() -> std::process::ExitCode {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     // `--component-verb <group> <verb> …` (hidden) answers whether the words are a component
-    // verb, so the Windows launcher can run those without starting the runtime (ADR 0078).
+    // verb or a local word such as `prime`, so the Windows launcher can run those without
+    // starting the runtime (ADR 0078, 0086).
     if argv.first().map(String::as_str) == Some("--component-verb") {
-        return if luuna_tui::map::component_call(&argv[1..]).is_some() {
+        let local = argv
+            .get(1)
+            .is_some_and(|word| luuna_tui::map::local(word).is_some());
+        return if local || luuna_tui::map::component_call(&argv[1..]).is_some() {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::from(1)
@@ -51,6 +55,25 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
         return exit_code(luuna_tui::components::dispatch(component, &args).await);
+    }
+    // `lu prime` (ADR 0086) is the agent hooks' session start: like a component verb it runs
+    // before private settings, the runtime or stdin are touched.
+    let help_prime = argv.len() == 2 && argv[0] == "help" && argv[1] == "prime";
+    if argv.first().map(String::as_str) == Some("prime") || help_prime {
+        let program = std::env::var("LUUNA_CLI_NAME")
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+        let args = if help_prime {
+            vec!["--help".to_string()]
+        } else {
+            argv[1..].to_vec()
+        };
+        let report = luuna_tui::agent_context::main(&args, &program).await;
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        return exit_code(report.code);
     }
     // The component names (`luuna-missions`, `lbc`, `lu missions`, the short aliases) were
     // removed (ADR 0078): say what replaced them instead of reporting an unknown command.
