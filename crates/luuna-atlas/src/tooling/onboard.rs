@@ -8,6 +8,7 @@ use crate::{
 use std::{fs, path::Path};
 pub const MARKER_START: &str = "<!-- luuna-atlas:start -->";
 pub const MARKER_END: &str = "<!-- luuna-atlas:end -->";
+pub(crate) const ONBOARD_VERSION: &str = "<!-- atlas-onboard:v0.11.0-lu2 -->";
 const PAIRS: [(&str, &str); 2] = [
     (MARKER_START, MARKER_END),
     ("<!-- mulch:start -->", "<!-- mulch:end -->"),
@@ -161,8 +162,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
     } else {
         read(&path)?
     };
-    let current =
-        has_marker_section(&content) && content.contains("<!-- atlas-onboard:v0.11.0-lu -->");
+    let current = has_marker_section(&content) && content.contains(ONBOARD_VERSION);
     let check = boolean(flags, "check");
     let mut next = content.clone();
     let action = if check {
@@ -226,4 +226,110 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        options::{Env, GlobalOptions},
+        tooling::{run_in_store, Context},
+    };
+
+    fn run(dir: &Path, args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        let ctx = Context {
+            root: dir.to_path_buf(),
+            cwd: dir.to_path_buf(),
+            env: Env::fixed(Vec::<(String, String)>::new(), args.clone(), false),
+            globals: GlobalOptions::default(),
+        };
+        let out = run_in_store(&ctx, &args, b"");
+        assert_eq!(out.exit_code, 0, "{}", out.stderr);
+        out.stdout
+    }
+
+    #[test]
+    fn the_asset_carries_the_current_marker_and_no_archived_link() {
+        let asset = assets::get("onboard");
+        assert!(asset.contains(ONBOARD_VERSION));
+        assert!(!asset.contains("<!-- atlas-onboard:v0.11.0-lu -->"));
+        assert!(!asset.contains("github.com/luuna-ai/luuna-"));
+        assert!(asset.contains("Atlas (`lu memory`) v0.11.0 for"));
+    }
+
+    #[test]
+    fn an_earlier_section_is_replaced_in_place_and_a_rerun_is_a_no_op() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::commands::init(dir.path()).unwrap();
+        let file = dir.path().join("AGENTS.md");
+        let old = r####"<!-- luuna-atlas:start -->
+## Project Expertise (Atlas)
+<!-- atlas-onboard:v0.11.0-lu -->
+
+This project uses [Atlas](https://github.com/luuna-ai/luuna-atlas) for structured expertise management.
+
+**At the start of every session**, run:
+```bash
+lu memory prime
+```
+
+Prints a budget-capped index of project expertise: one line per record (id, type, summary,
+anchors), failures first. Run `lu memory show <id>` for a full record and `lu memory prime --files src/foo.ts`
+before editing a file to load only records relevant to that path.
+
+**Record only what a future agent would get wrong without it.** Prefer `failure` records
+(symptom -> root cause -> preventive check); anchor conventions and patterns with `--files` or
+`--dir-anchor`. `lu memory record` blocks exact duplicates and flags near-duplicates of existing
+records (suggesting `--supersedes <id>`; `--force` records anyway):
+```bash
+lu memory record <domain> --type <convention|pattern|failure|decision|reference|guide> --description "..."
+```
+
+Evidence auto-populates from git (current commit + changed files). Link explicitly with
+`--evidence-missions <id>` / `--evidence-gh <id>` / `--evidence-linear <id>` / `--evidence-bead <id>`,
+`--evidence-commit <sha>`, or `--relates-to <mx-id>`. Upserts of named records merge outcomes
+instead of replacing them; validation failures print a copy-paste retry hint with missing fields
+pre-filled.
+
+Run `lu memory status` for domain health, `lu memory doctor` to check record integrity (add `--fix` to strip
+broken file anchors), `lu memory --help` for the full command list. Write commands use file locking and
+atomic writes, so multiple agents can record concurrently. Expertise survives `git worktree`
+cleanup — `.luuna/atlas/` resolves to the main repo.
+
+`lu memory prune` soft-archives stale records to `.luuna/atlas/archive/` instead of deleting them; pass
+`--hard` for true deletion. Restore an archived record with `lu memory restore <id>`. Do not read
+`.luuna/atlas/archive/` directly — those records are stale by definition. If you need historical
+context, run `lu memory search --archived <query>`.
+
+### Before You Finish
+
+Record only what a future agent would get wrong without it. Prefer a `failure` record
+(symptom -> root cause -> preventive check). Do not restate code, CLAUDE.md, or existing
+records; if an existing record helped, confirm it instead:
+
+```bash
+lu memory learn                                                                    # see what files changed
+lu memory record <domain> --type <convention|pattern|failure|decision|reference|guide> --description "..."
+lu memory outcome <domain> <id> --status success                                   # confirm a record that helped
+lu memory sync                                                                     # validate, stage, commit
+```
+
+Skip if nothing qualifies. Filler records are noise every future session pays to read.
+<!-- luuna-atlas:end -->"####;
+        fs::write(&file, format!("# Keep\n\n{old}\n\n# After\n")).unwrap();
+        let first = run(dir.path(), &["onboard", "--json"]);
+        assert!(first.contains("\"action\": \"updated\""), "{first}");
+        let once = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            once,
+            format!("# Keep\n\n{}\n\n# After\n", snippet(&Config::default()))
+        );
+        assert_eq!(once.matches(MARKER_START).count(), 1);
+        let second = run(dir.path(), &["onboard", "--json"]);
+        assert!(second.contains("\"action\": \"up_to_date\""), "{second}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), once);
+        let check = run(dir.path(), &["onboard", "--check", "--json"]);
+        assert!(check.contains("\"action\": \"up_to_date\""), "{check}");
+    }
 }

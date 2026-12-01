@@ -29,9 +29,9 @@ Record material architecture changes in an ADR and update the current architectu
 <!-- missions:start -->
 ## Issue Tracking (Missions)
 <!-- missions-onboard:v0.6.0 -->
-<!-- missions-onboard-schema:9 -->
+<!-- missions-onboard-schema:10 -->
 
-This project uses [Missions](https://github.com/luuna-ai/luuna-missions) (`lu tickets`) for git-native issue tracking. Run `lu tickets prime` at session start for the workflow and live state (in-progress and ready issues), or run `lu tickets setup claude` once to do it automatically.
+This project uses Missions (`lu tickets`) v0.6.0 for git-native issue tracking. Run `lu tickets prime` at session start for the workflow and live state (in-progress and ready issues), or run `lu tickets setup claude` once to do it automatically.
 
 - `lu tickets ready` — Find unblocked work
 - `lu tickets update <id> --claim` — Claim work (atomic)
@@ -45,9 +45,9 @@ Never hand-edit `.luuna/missions/*.jsonl`; `lu tickets` locks and validates the 
 
 <!-- luuna-atlas:start -->
 ## Project Expertise (Atlas)
-<!-- atlas-onboard:v0.11.0-lu -->
+<!-- atlas-onboard:v0.11.0-lu2 -->
 
-This project uses [Atlas](https://github.com/luuna-ai/luuna-atlas) for structured expertise management.
+This project uses Atlas (`lu memory`) v0.11.0 for structured expertise management.
 
 **At the start of every session**, run:
 ```bash
@@ -100,25 +100,8 @@ Skip if nothing qualifies. Filler records are noise every future session pays to
 
 <!-- luuna-beacon:start -->
 ## Prompt Management (Luuna Beacon)
-<!-- luuna-beacon-onboard-v:4 -->
+<!-- luuna-beacon-onboard-v:5 -->
 
-This project uses Luuna Beacon (`lu prompts`) for git-native prompt management.
-
-**At the start of every session**, run:
-```
-lu prompts prime
-```
-
-This injects prompt workflow context: commands, conventions, and common workflows.
-
-**Quick reference:**
-- `lu prompts query` — List all prompts
-- `lu prompts resolve <name>` — View rendered prompt (resolves inheritance)
-- `lu prompts emit --all` — Render prompts to files
-- `lu prompts update <name>` — Update a prompt (creates new version)
-- `lu prompts sync` — Stage and commit .luuna/beacon/ changes
-
-**Do not manually edit emitted files.** Use `lu prompts update` to modify prompts, then `lu prompts emit` to regenerate.
-
-**Atlas metadata:** Prompts can declare expertise dependencies via `atlas.prime.domains`, `atlas.prime.files`, `atlas.budget`, `atlas.on_empty`, plus a top-level `extends_atlas` flag (override-by-default; merge with parent when `true`). Luuna Beacon never shells out to `lu memory` — `lu prompts resolve --json` surfaces the resolved declaration in a top-level `atlas` field for consumers to act on. See SPEC.md "Atlas Metadata".
+Run `lu prompts prime` at the start of every session. Use `lu prompts update` then `lu prompts emit`; do not edit emitted files.
 <!-- luuna-beacon:end -->
+

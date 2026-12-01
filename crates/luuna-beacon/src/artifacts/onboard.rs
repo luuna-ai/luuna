@@ -14,10 +14,10 @@ use std::path::PathBuf;
 
 const START: &str = "<!-- luuna-beacon:start -->";
 const END: &str = "<!-- luuna-beacon:end -->";
-const VERSION: &str = "<!-- luuna-beacon-onboard-v:4 -->";
+const VERSION: &str = "<!-- luuna-beacon-onboard-v:5 -->";
 
 /// The block `onboard` writes (`cli.go:1351-1352`).
-pub const ONBOARD_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:4 -->\n\nRun `lu prompts prime` at the start of every session. Use `lu prompts update` then `lu prompts emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
+pub const ONBOARD_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:5 -->\n\nRun `lu prompts prime` at the start of every session. Use `lu prompts update` then `lu prompts emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
 
 /// What `onboard` does: `--stdout` is [`OnboardMode::Stdout`], `--check` is
 /// [`OnboardMode::Check`].
@@ -262,5 +262,103 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(fs::read(target.join("inner.md")).unwrap(), b"inner");
+    }
+
+    #[test]
+    fn the_marker_is_v5_and_names_no_archived_repository() {
+        assert_eq!(VERSION, "<!-- luuna-beacon-onboard-v:5 -->");
+        assert!(ONBOARD_SNIPPET.contains(VERSION));
+        assert!(!ONBOARD_SNIPPET.contains("github.com/luuna-ai/luuna-"));
+        assert!(!ONBOARD_SNIPPET.contains("SPEC.md"));
+    }
+
+    #[test]
+    fn every_earlier_block_is_replaced_in_place_once() {
+        let prefix = "# Repo\n\n";
+        let suffix = "\n## After\nkeep\n";
+        for n in 1..=4 {
+            let (dir, beacon) = setup();
+            let file = dir.path().join("CLAUDE.md");
+            let old = format!(
+                "{prefix}{START}\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:{n} -->\n\nold\n{END}{suffix}"
+            );
+            fs::write(&file, &old).unwrap();
+            assert!(matches!(
+                beacon.onboard(OnboardMode::Check).unwrap(),
+                Onboarded::Checked {
+                    status: OnboardStatus::Outdated,
+                    ..
+                }
+            ));
+            let apply = |beacon: &Beacon| match beacon.onboard(OnboardMode::Apply).unwrap() {
+                Onboarded::Applied { action, .. } => action,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(apply(&beacon), OnboardAction::Updated);
+            let once = fs::read_to_string(&file).unwrap();
+            assert_eq!(once, format!("{prefix}{ONBOARD_SNIPPET}{suffix}"));
+            assert_eq!(once.matches(START).count(), 1);
+            assert_eq!(apply(&beacon), OnboardAction::Unchanged);
+            assert_eq!(fs::read_to_string(&file).unwrap(), once);
+            assert!(matches!(
+                beacon.onboard(OnboardMode::Check).unwrap(),
+                Onboarded::Checked {
+                    status: OnboardStatus::Current,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn the_long_v4_block_is_replaced() {
+        let (dir, beacon) = setup();
+        let file = dir.path().join("AGENTS.md");
+        let long = r####"<!-- luuna-beacon:start -->
+## Prompt Management (Luuna Beacon)
+<!-- luuna-beacon-onboard-v:4 -->
+
+This project uses Luuna Beacon (`lu prompts`) for git-native prompt management.
+
+**At the start of every session**, run:
+```
+lu prompts prime
+```
+
+This injects prompt workflow context: commands, conventions, and common workflows.
+
+**Quick reference:**
+- `lu prompts query` — List all prompts
+- `lu prompts resolve <name>` — View rendered prompt (resolves inheritance)
+- `lu prompts emit --all` — Render prompts to files
+- `lu prompts update <name>` — Update a prompt (creates new version)
+- `lu prompts sync` — Stage and commit .luuna/beacon/ changes
+
+**Do not manually edit emitted files.** Use `lu prompts update` to modify prompts, then `lu prompts emit` to regenerate.
+
+**Atlas metadata:** Prompts can declare expertise dependencies via `atlas.prime.domains`, `atlas.prime.files`, `atlas.budget`, `atlas.on_empty`, plus a top-level `extends_atlas` flag (override-by-default; merge with parent when `true`). Luuna Beacon never shells out to `lu memory` — `lu prompts resolve --json` surfaces the resolved declaration in a top-level `atlas` field for consumers to act on. See SPEC.md "Atlas Metadata".
+<!-- luuna-beacon:end -->"####;
+        fs::write(&file, format!("# Top\n\n{long}\n\n# Tail\n")).unwrap();
+        assert!(matches!(
+            beacon.onboard(OnboardMode::Check).unwrap(),
+            Onboarded::Checked {
+                status: OnboardStatus::Outdated,
+                ..
+            }
+        ));
+        match beacon.onboard(OnboardMode::Apply).unwrap() {
+            Onboarded::Applied { action, file: f } => {
+                assert_eq!(action, OnboardAction::Updated);
+                assert_eq!(f, file);
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("SPEC.md"));
+        assert_eq!(text.matches(START).count(), 1);
+        match beacon.onboard(OnboardMode::Apply).unwrap() {
+            Onboarded::Applied { action, .. } => assert_eq!(action, OnboardAction::Unchanged),
+            other => panic!("{other:?}"),
+        }
     }
 }
