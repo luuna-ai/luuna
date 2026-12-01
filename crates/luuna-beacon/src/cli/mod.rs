@@ -5,6 +5,7 @@ use crate::*;
 use std::{collections::BTreeMap, path::Path, time::Instant};
 mod artifacts;
 mod authoring;
+pub mod help;
 mod prompts;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Output {
@@ -221,11 +222,13 @@ fn run_with_policy(
         return out;
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        out.stdout="Luuna Beacon v0.2.6 — Prompt management & composition\n\nUsage: luuna-beacon <command> [options]\n".as_bytes().to_vec();
+        out.stdout = help::overview("0.2.6").into_bytes();
         return out;
     }
     if has(&args[1..], "--help") || has(&args[1..], "-h") {
-        out.stdout = format!("Usage: luuna-beacon {} [options]\n", args.join(" ")).into_bytes();
+        out.stdout = help::page(&args[0])
+            .unwrap_or_else(|| format!("Usage: luuna-beacon {} [options]\n", args.join(" ")))
+            .into_bytes();
         return out;
     }
     let beacon = match Beacon::open(cwd) {
