@@ -3,8 +3,10 @@
 //! Discovery reads a bounded set of well-known manifest files and proposes
 //! recipes with file-level evidence and uncertainty markers. It never executes
 //! repository text: a `package.json` script becomes a proposed `npm run …`
-//! recipe that the developer confirms, and the M2b executor later runs under
-//! runtime policy. Imported text cannot widen scope or request secrets.
+//! recipe, and a `justfile` or `Makefile` recipe named like a check a proposed
+//! `just …` or `make …` recipe, that the developer confirms, and the M2b
+//! executor later runs under runtime policy. Imported text cannot widen scope
+//! or request secrets.
 use luuna_domain::{
     Confidence, DirtyState, Discovery, DiscoveryQuestion, ExecutionProfile, HostCapabilities,
     ManifestCheck, ProjectManifest, ProjectPolicy, ProposedCheck, RepositoryDiscovery,
@@ -19,6 +21,7 @@ use thiserror::Error;
 pub mod capabilities;
 pub mod relationships;
 pub mod scaffold;
+mod task_runners;
 
 pub const MAX_MANIFEST_FILE_BYTES: u64 = 1024 * 1024;
 const EVIDENCE_EXCERPT_CHARS: usize = 160;
@@ -337,6 +340,7 @@ fn inspect_stack(root: &Path, id: &str, host: Option<&HostCapabilities>) -> Fact
     dart(root, id, &mut facts);
     android(root, id, &mut facts);
     ios(root, id, &mut facts);
+    task_runners::inspect(root, id, &mut facts);
     if let Some(host) = host {
         let mut questions =
             capabilities::annotate(id, root, &facts.profiles, &mut facts.checks, host);
@@ -428,6 +432,10 @@ fn node(root: &Path, id: &str, facts: &mut Facts) {
     for (file, _) in &lockfiles {
         facts.evidence.push(format!("{id}:{file}"));
     }
+    let pnpm_workspace = exists(root, "pnpm-workspace.yaml");
+    if pnpm_workspace {
+        facts.evidence.push(format!("{id}:pnpm-workspace.yaml"));
+    }
     let from_lockfile = lockfiles.first().map(|(_, manager)| *manager);
     let ambiguous_lockfiles = lockfiles
         .iter()
@@ -482,6 +490,14 @@ fn node(root: &Path, id: &str, facts: &mut Facts) {
             lockfile
         }
         (None, Some(lockfile)) => lockfile,
+        (None, None) if pnpm_workspace => {
+            facts.question(
+                id,
+                "node-lockfile",
+                "no package manager lockfile or packageManager declaration was found; pnpm was assumed from pnpm-workspace.yaml",
+            );
+            "pnpm"
+        }
         (None, None) => {
             facts.question(
                 id,
@@ -527,39 +543,83 @@ fn node(root: &Path, id: &str, facts: &mut Facts) {
             .evidence
             .push(format!("{id}:package.json#scripts.test runner = {runner}"));
     }
-    for (name, required, capabilities) in [
-        ("test", true, "test"),
-        ("typecheck", false, "typecheck"),
-        ("lint", false, "lint"),
-        ("build", false, "build"),
-    ] {
-        if let Some(body) = script(name) {
-            let args = run(name);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            facts.check(
-                Recipe {
-                    id: &format!("{manager}-{name}"),
-                    executable: manager,
-                    args: &args,
-                    required,
-                    timeout_seconds: 900,
-                    capabilities: &["node", manager, capabilities],
-                },
-                vec![format!(
-                    "{id}:package.json#scripts.{name} = {}",
-                    excerpt(&body)
-                )],
-                Confidence::Observed,
-            );
-        }
+    // `check:*` scripts with a safe name and a usable body, sorted and bounded.
+    let mut check_scripts: Vec<&str> = scripts
+        .into_iter()
+        .flat_map(|s| s.keys())
+        .map(String::as_str)
+        .filter(|name| check_script_name(name) && script(name).is_some())
+        .collect();
+    check_scripts.sort_unstable();
+    check_scripts.truncate(MAX_CHECK_SCRIPTS);
+    // Proposal order (ADR 0081); the first present script is the required one:
+    // `test` when usable, otherwise the step that verifies the most.
+    let mut candidates = vec![
+        ("test", "test"),
+        ("typecheck", "typecheck"),
+        ("check", "check"),
+    ];
+    candidates.extend(check_scripts.iter().map(|name| (*name, "check")));
+    candidates.extend([("lint", "lint"), ("build", "build")]);
+    let present: Vec<(&str, &str, String)> = candidates
+        .into_iter()
+        .filter_map(|(name, tag)| script(name).map(|body| (name, tag, body)))
+        .collect();
+    for (index, (name, tag, body)) in present.iter().enumerate() {
+        let required = index == 0;
+        let promoted = required && *name != "test";
+        let args = run(name);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        facts.check(
+            Recipe {
+                id: &format!("{manager}-{}", name.replace(':', "-")),
+                executable: manager,
+                args: &args,
+                required,
+                timeout_seconds: 900,
+                capabilities: &["node", manager, tag],
+            },
+            vec![format!(
+                "{id}:package.json#scripts.{name} = {}",
+                excerpt(body)
+            )],
+            if promoted {
+                Confidence::Inferred
+            } else {
+                Confidence::Observed
+            },
+        );
     }
-    if script("test").is_none() {
-        facts.question(
+    match present.first() {
+        Some(("test", ..)) => {}
+        Some((name, ..)) => facts.question(
+            id,
+            "node-tests",
+            format!(
+                "package.json declares no usable test script, so `{manager} run {name}` (scripts.{name}) was proposed as the required check; it proves that step, not that tests run: confirm it, or add and commit a test script and run discovery again; Luuna does not create a testing-prerequisite task"
+            ),
+        ),
+        None => facts.question(
             id,
             "node-tests",
             "package.json declares no usable test script; add and commit one, then run discovery again, or confirm another required recipe; Luuna does not create a testing-prerequisite task",
-        );
+        ),
     }
+}
+
+/// At most this many `check:*` scripts are proposed per repository.
+const MAX_CHECK_SCRIPTS: usize = 8;
+
+/// A `check:<suffix>` script name that is safe as a recipe argument and, with
+/// `:` replaced by `-`, as part of a check id.
+fn check_script_name(name: &str) -> bool {
+    name.len() <= 56
+        && name.strip_prefix("check:").is_some_and(|suffix| {
+            !suffix.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+        })
 }
 
 /// The test runner a `scripts.test` body names, for evidence only; the
@@ -674,25 +734,35 @@ fn python(root: &Path, id: &str, host: Option<&HostCapabilities>, facts: &mut Fa
         } else {
             "test"
         };
+        // When package.json scripts already supply the required check, the
+        // repository is primarily JS/TS and the standard-library fallback is
+        // only offered (ADR 0081).
+        let node_required = facts
+            .checks
+            .iter()
+            .any(|c| c.check.required && c.check.capabilities.iter().any(|cap| cap == "node"));
         facts.check(
             Recipe {
                 id: "unittest",
                 executable: interpreter,
                 args: &["-m", "unittest", "-v"],
-                required: true,
+                required: !node_required,
                 timeout_seconds: 1800,
                 capabilities: &["python"],
             },
             vec![format!("{id}:{directory}/"), format!("{id}:{marker}")],
             Confidence::Inferred,
         );
-        facts.question(
-            id,
-            "python-tests",
+        let detail = if node_required {
+            format!(
+                "no pytest configuration was found and package.json scripts supply the required check, so `{interpreter} -m unittest -v` was proposed as optional; make it required if `{directory}/` holds Python tests, or configure pytest and run discovery again"
+            )
+        } else {
             format!(
                 "no pytest configuration was found, so `{interpreter} -m unittest -v` (standard-library discovery of test*.py from the repository root; `{directory}/` must be an importable package) was proposed; confirm it or configure pytest and run discovery again"
-            ),
-        );
+            )
+        };
+        facts.question(id, "python-tests", detail);
     } else {
         facts.question(
             id,
