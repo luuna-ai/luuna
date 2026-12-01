@@ -23,6 +23,7 @@ mod project_index;
 mod project_log;
 mod projects;
 mod publication;
+mod purge;
 mod ticket_index;
 mod validation;
 mod writer;
@@ -35,6 +36,7 @@ pub use missions::MissionsBinding;
 pub use project_files::*;
 pub use projects::*;
 pub use publication::*;
+pub use purge::{KeptCheckout, PurgeInventory, PurgeReport};
 pub use validation::{
     TicketUsage, WorkflowUsageView, COST_UNREPORTED_EVENT, MULTI_REPOSITORY_REPAIR,
     STAGE_HEARTBEAT_SECONDS,
@@ -210,6 +212,9 @@ impl Store {
         };
         store.initialize_component_state()?;
         if let Some(data_dir) = &store.data_dir {
+            // An interrupted purge is finished or undone first (ADR 0087): a
+            // left-behind project file would otherwise be indexed again.
+            purge::recover_interrupted_purges(&store.connection, data_dir)?;
             project_index::reconcile_project_files(&mut store.connection, data_dir)?;
         }
         Ok(store)
