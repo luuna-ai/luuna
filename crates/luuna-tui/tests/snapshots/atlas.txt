@@ -1,12 +1,12 @@
- 1 Home  2 Project  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
  LUUNA  ▸ demo  connected
-╔ LUUNA ══════════════════════╗╔ > Atlas ══════════════════════════════════════════════════════════════════════════════╗
+╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
-║   3 Orbit                   ║║> [project] Use structured errors  ║mem-1                                              ║
-║   4 Missions                ║║  id: mem-1                        ║Full id: mem-1                                     ║
-║   5 Atlas *                 ║║                                   ║Scope: project                                     ║
-║   6 Beacon                  ║║                                   ║Provenance: Maintainer notes                       ║
+║   3 Repositories            ║║> [project] Use structured errors  ║mem-1                                              ║
+║   4 Tickets                 ║║  id: mem-1                        ║Full id: mem-1                                     ║
+║   5 Expert memory *         ║║                                   ║Scope: project                                     ║
+║   6 Prompts                 ║║                                   ║Provenance: Maintainer notes                       ║
 ║   7 Runs                    ║║                                   ║Hash:                                              ║
 ║     Set up a project        ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
 ║   : Commands                ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
