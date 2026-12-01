@@ -1108,6 +1108,75 @@
       ]
     },
     {
+      "id": "tickets.close",
+      "title": "Close a ticket through its source, with an optional reason; the revision advances",
+      "method": "POST",
+      "route": "/api/v1/tickets/{id}/close",
+      "client_method": "closeTicket",
+      "desktop": "tickets.close",
+      "tui": "close-ticket",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R02",
+        "docs/decisions/0082-ticket-status-and-closing-tickets.md"
+      ]
+    },
+    {
+      "id": "tickets.reopen",
+      "title": "Reopen a closed ticket through its source; the revision advances",
+      "method": "POST",
+      "route": "/api/v1/tickets/{id}/reopen",
+      "client_method": "reopenTicket",
+      "desktop": "tickets.reopen",
+      "tui": "reopen-ticket",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R02",
+        "docs/decisions/0082-ticket-status-and-closing-tickets.md"
+      ]
+    },
+    {
+      "id": "tickets.reconcile.all",
+      "title": "Reconcile every ticket of a project edited outside Luuna",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/tickets/reconcile",
+      "client_method": "reconcileTickets",
+      "desktop": "tickets.reconcile.all",
+      "tui": "reconcile-tickets",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R02",
+        "docs/decisions/0082-ticket-status-and-closing-tickets.md"
+      ]
+    },
+    {
       "id": "plans.create",
       "title": "Record the next immutable plan revision",
       "method": "POST",

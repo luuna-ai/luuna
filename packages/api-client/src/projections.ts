@@ -1,4 +1,4 @@
-import type { BaselineEvidence, BaselineStatus, ProjectView, RunRecord, RunState, TestingPrerequisite, Ticket, TicketPurpose } from "./index.ts";
+import type { BaselineEvidence, BaselineStatus, ProjectView, RunRecord, RunState, TestingPrerequisite, Ticket, TicketPurpose, TicketStatus } from "./index.ts";
 
 /**
  * Read-only projections of authoritative state for the experience surfaces of docs/09-experience.md
@@ -60,6 +60,8 @@ export interface BoardCard {
   ticket_id?: string;
   ticket_revision?: number;
   purpose?: TicketPurpose;
+  /** The ticket's status when it is not open (ADR 0082). */
+  status?: TicketStatus;
   run_id?: string;
   state?: RunState;
   plan_revision?: number;
@@ -71,6 +73,13 @@ export interface BoardInput {
   projects: ProjectView[];
   tickets: Ticket[];
   runs: RunRecord[];
+  /** Closed tickets are left out unless this is set (ADR 0082). */
+  includeClosed?: boolean;
+}
+
+/** Whether a ticket's Missions record is closed (ADR 0082); Home and the board leave these out by default. */
+export function isClosedTicket(ticket: Pick<Ticket, "status">): boolean {
+  return ticket.status === "closed";
 }
 
 export interface BoardProjection {
@@ -90,7 +99,7 @@ export function latestWorkflow(ticket: Pick<Ticket, "id">, runs: RunRecord[]): R
   return latest;
 }
 
-/** Every ticket as a card in the column of its latest workflow's state, plus one card per testing-setup offer. */
+/** Every ticket (but closed ones, unless asked) as a card in the column of its latest workflow's state, plus one card per testing-setup offer. */
 export function boardProjection(input: BoardInput): BoardProjection {
   const cards: BoardCard[] = [];
   for (const view of input.projects) {
@@ -99,6 +108,7 @@ export function boardProjection(input: BoardInput): BoardProjection {
     }
   }
   for (const ticket of input.tickets) {
+    if (!input.includeClosed && isClosedTicket(ticket)) continue;
     const run = latestWorkflow(ticket, input.runs);
     cards.push({
       column: run ? RUN_COLUMN[run.state] : "backlog",
@@ -108,6 +118,7 @@ export function boardProjection(input: BoardInput): BoardProjection {
       ticket_id: ticket.id,
       ticket_revision: ticket.revision,
       ...(ticket.purpose && ticket.purpose !== "feature" && { purpose: ticket.purpose }),
+      ...(ticket.status && ticket.status !== "open" && { status: ticket.status }),
       ...(run && { run_id: run.id, state: run.state, plan_revision: Number(run.metadata.plan_revision ?? 0) }),
     });
   }
@@ -155,6 +166,8 @@ export interface HomeInput {
   /** Tickets per project id. */
   tickets: Record<string, Ticket[]>;
   runs: RunRecord[];
+  /** Closed tickets are left out of the counts and blockers unless this is set (ADR 0082). */
+  includeClosed?: boolean;
 }
 
 export interface HomeSummary {
@@ -208,7 +221,7 @@ export function homeSummary(input: HomeInput): HomeSummary {
     const repositoryIds = view.repositories.map((repository) => repository.repository_id);
     const latest = latestBaselinePerRepository(input.baselines[id] ?? [], repositoryIds);
     const prerequisites = view.prerequisites ?? [];
-    const tickets = input.tickets[id] ?? [];
+    const tickets = (input.tickets[id] ?? []).filter((ticket) => input.includeClosed || !isClosedTicket(ticket));
     const workflows = input.runs.filter((run) => run.project_id === id && run.metadata.kind === "workflow");
     projects.push({
       id,
