@@ -10,7 +10,7 @@ Missions (tickets and plans), Atlas (expert memory) and Beacon (prompts) are nat
 
 ## The component program names
 
-The terminal binary also answers to `luuna-missions`, `luuna-atlas` and `luuna-beacon` (and `lms`, `lat`, `lbc`), and to `lu missions|atlas|beacon`. These are hidden from `lu --help` but must stay installed: the agent hooks that `lu tickets setup claude` and `lu memory setup claude` write call `luuna-missions guard`, `luuna-missions prime --compact`, `luuna-atlas hook` and `luuna-atlas prime`, and the onboarding sections in CLAUDE.md and AGENTS.md name them. The components' `upgrade`, `completions` and `migrate-from-beads` are reachable only under these names.
+The terminal binary also answers to `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` (as installed links, or as the first word: `lu luuna-missions …`). `lu missions|atlas|beacon` and the short aliases `lms`, `lm`, `lat`, `la`, `lb` were removed in [ADR 0078](decisions/0078-retire-old-component-names.md) and now print the group that replaced them. The four remaining names are hidden from `lu --help` but must stay installed: the agent hooks that `lu tickets setup claude` and `lu memory setup claude` write call `luuna-missions guard`, `luuna-missions prime --compact`, `luuna-atlas hook` and `luuna-atlas prime`, and the onboarding sections in CLAUDE.md and AGENTS.md, the prime output and the hook refusals name them (Beacon's say `lbc`). The components' `upgrade`, `completions` and `migrate-from-beads` are reachable only under these names.
 
 ## Parity references
 

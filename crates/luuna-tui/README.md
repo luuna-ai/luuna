@@ -37,8 +37,8 @@ the client through `scripts/start-terminal.ps1`, which supplies `LUUNA_URL` and 
 token and starts no runtime. Tickets, expert memory, prompts and repositories are groups of one
 command map (`src/map.rs`, ADR 0076): `lu tickets ready`, `lu memory record`, `lu prompts history`,
 `lu repos exec`. A verb runs either a runtime command or a component command on the current
-folder's `.luuna/` store, and a leading project defaults to the current folder's project. The old
-`lu missions|atlas|beacon …` names still work but are not advertised. `-DataDirectory <dir>` is accepted only by name.
+folder's `.luuna/` store, and a leading project defaults to the current folder's project. `lu missions|atlas|beacon …`
+and the short aliases were removed; `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` stay for agent hooks ([ADR 0078](../../docs/decisions/0078-retire-old-component-names.md)). `-DataDirectory <dir>` is accepted only by name.
 
 Exit codes: 0 done, 1 refused or failed, 2 usage. Transport failures and 5xx responses are plain
 sentences; a server body is never shown.

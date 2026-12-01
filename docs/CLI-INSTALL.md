@@ -11,10 +11,8 @@ The script creates launchers under `%LOCALAPPDATA%\Luuna\bin` and adds that dire
 | Command | Runs |
 | --- | --- |
 | `luuna` or `lu` | Luuna terminal workbench |
-| `luuna atlas ...` or `lat ...` | Atlas expertise and project memory CLI |
-| `luuna beacon ...` or `lbc ...` | Beacon prompt and instruction CLI |
-| `luuna missions ...` or `lms ...` | Missions tickets and work plans CLI |
-| `luuna-atlas`, `luuna-beacon`, `luuna-missions` | The same component CLIs under their long names |
+| `lu tickets ...`, `lu memory ...`, `lu prompts ...` | Tickets (Missions), expert memory (Atlas) and prompts (Beacon) |
+| `luuna-missions`, `luuna-atlas`, `luuna-beacon`, `lbc` | The component programs that installed agent hooks and agent notes call ([ADR 0078](decisions/0078-retire-old-component-names.md)) |
 
 The component commands work from the current project directory and do not start the Luuna runtime. `luuna` still opens the workbench for its other commands. A project that uses Luuna's integrated workflows must also have its component workspace enabled; the installed commands do not bypass runtime approval or scope policy.
 

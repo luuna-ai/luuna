@@ -165,7 +165,10 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
         );
     }
     // Tickets: an issue made with the old name is ready, claimable and closable through lu tickets.
-    let created = run(cwd, &["missions", "create", "--title", "First", "--json"]);
+    let created = run(
+        cwd,
+        &["luuna-missions", "create", "--title", "First", "--json"],
+    );
     assert!(
         created.status.success(),
         "{}",
@@ -177,14 +180,14 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
     assert!(ready.status.success());
     assert_eq!(
         ready.stdout,
-        run(cwd, &["missions", "ready", "--json"]).stdout
+        run(cwd, &["luuna-missions", "ready", "--json"]).stdout
     );
     assert!(text(&ready).contains(&id));
     let shown = run(cwd, &["tickets", "show-issue", &id, "--json"]);
     assert!(shown.status.success());
     assert_eq!(
         shown.stdout,
-        run(cwd, &["missions", "show", &id, "--json"]).stdout
+        run(cwd, &["luuna-missions", "show", &id, "--json"]).stdout
     );
     // `--` stays last, so the claim option is still read as an option.
     let claimed = run(cwd, &["tickets", "claim", "--json", "--", &id]);
@@ -194,7 +197,8 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
         String::from_utf8_lossy(&claimed.stderr)
     );
     let shown: serde_json::Value =
-        serde_json::from_slice(&run(cwd, &["missions", "show", &id, "--json"]).stdout).unwrap();
+        serde_json::from_slice(&run(cwd, &["luuna-missions", "show", &id, "--json"]).stdout)
+            .unwrap();
     assert!(shown.to_string().contains("in_progress"), "{shown}");
     let closed = run(cwd, &["tickets", "close", &id, "--json"]);
     assert!(closed.status.success());
@@ -222,7 +226,7 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
     assert!(found.status.success());
     assert_eq!(
         found.stdout,
-        run(cwd, &["atlas", "search", "Use one lu", "--json"]).stdout
+        run(cwd, &["luuna-atlas", "search", "Use one lu", "--json"]).stdout
     );
     assert!(text(&found).contains("Use one lu"));
     // Prompts: a structured prompt made through lu prompts is shown by the old name.
@@ -247,7 +251,7 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
     assert!(shown.status.success());
     assert_eq!(
         shown.stdout,
-        run(cwd, &["beacon", "show", "review", "--json"]).stdout
+        run(cwd, &["luuna-beacon", "show", "review", "--json"]).stdout
     );
     // A component failure keeps its exit status and message.
     let missing = run(cwd, &["tickets", "close", "no-such-issue"]);
@@ -294,15 +298,16 @@ fn bare_groups_and_subcommand_pages_stay_offline() {
 }
 
 #[test]
-fn the_old_component_names_stay_but_are_not_advertised() {
+fn the_component_program_names_stay_but_are_not_advertised() {
     let dir = tempfile::tempdir().unwrap();
     let overview = text(&run(dir.path(), &["--help"]));
     for hidden in [
         "missions",
         "atlas",
         "beacon",
-        "lms",
-        "lat",
+        "luuna-missions",
+        "luuna-atlas",
+        "luuna-beacon",
         "lbc",
         "create-ticket",
         "remember",
@@ -314,11 +319,12 @@ fn the_old_component_names_stay_but_are_not_advertised() {
             "{hidden} is advertised"
         );
     }
+    // The program names agent hooks call (ADR 0078), as the first word for .cmd launchers.
     for (old, args) in [
-        ("missions", vec!["--help"]),
-        ("atlas", vec!["--help"]),
-        ("beacon", vec!["--help"]),
-        ("lms", vec!["--help"]),
+        ("luuna-missions", vec!["--help"]),
+        ("luuna-atlas", vec!["--help"]),
+        ("luuna-beacon", vec!["--help"]),
+        ("lbc", vec!["--help"]),
     ] {
         let mut argv = vec![old];
         argv.extend(args);

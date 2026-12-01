@@ -17,7 +17,7 @@ export function nativeExecutable(root = repositoryRoot, rebuild = false) {
 function nativeName(name) {
   const normalized = name?.replace(/^luuna-/, '');
   if (!componentNames.includes(normalized)) throw new Error(`Unknown component: ${name}`);
-  return normalized;
+  return `luuna-${normalized}`;
 }
 export function runComponent(name, args, options = {}) {
   const binary = nativeExecutable(options.root ?? repositoryRoot);
@@ -31,7 +31,7 @@ function main() {
   if (action === 'setup' || action === 'verify') {
     const binary = nativeExecutable(repositoryRoot, true);
     for (const component of componentNames) {
-      execFileSync(binary, [component, '--help'], { encoding: 'utf8', timeout: 30_000 });
+      execFileSync(binary, [`luuna-${component}`, '--help'], { encoding: 'utf8', timeout: 30_000 });
       console.log(`${component}: native Rust`);
     }
   } else if (action === 'run') {

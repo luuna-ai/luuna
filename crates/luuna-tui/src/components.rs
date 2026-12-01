@@ -245,16 +245,31 @@ mod native_all_tests {
     }
 }
 
-/// Historical names emitted by component hooks and completions.
+/// The component program names that generated text still calls (ADR 0078): the agent hooks
+/// `lu tickets setup claude` and `lu memory setup claude` install (`luuna-missions guard|prime`,
+/// `luuna-atlas hook|prime`), the CLAUDE.md and AGENTS.md sections, prime output and refusals
+/// that name `luuna-missions …` and `luuna-atlas …`, and Beacon's, which name `lbc …`. Each is
+/// an installed link to this executable, and also the first word after it (`lu luuna-missions …`)
+/// for launchers that cannot link, such as the Windows `.cmd` files.
 pub fn component_alias(name: &str) -> Option<&'static str> {
     #[cfg(windows)]
     let normalized = name.to_ascii_lowercase();
     #[cfg(windows)]
     let name = normalized.as_str();
     match name {
-        "luuna-atlas" | "atlas" | "lat" | "la" | "mulch" => Some("atlas"),
-        "luuna-beacon" | "beacon" | "lbc" | "lb" | "canopy" => Some("beacon"),
-        "luuna-missions" | "missions" | "lms" | "lm" | "seeds" => Some("missions"),
+        "luuna-atlas" => Some("atlas"),
+        "luuna-beacon" | "lbc" => Some("beacon"),
+        "luuna-missions" => Some("missions"),
+        _ => None,
+    }
+}
+
+/// The group that replaced a removed component name (ADR 0078), for a message saying so.
+pub fn removed_name(name: &str) -> Option<&'static str> {
+    match name {
+        "missions" | "lms" | "lm" | "seeds" => Some("tickets"),
+        "atlas" | "lat" | "la" | "mulch" => Some("memory"),
+        "beacon" | "lb" | "canopy" => Some("prompts"),
         _ => None,
     }
 }

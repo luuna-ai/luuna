@@ -5,7 +5,8 @@
 //! Beacon), which runs in process on the current folder's `.luuna/` store with its own flags
 //! and data formats unchanged. Each word maps to exactly one target. Where the runtime and a
 //! component do the same job, the runtime command owns the word and the component's version is
-//! left out of the map (it stays reachable through the hidden `lu missions|atlas|beacon`).
+//! left out of the map (it stays reachable through the hidden program names, such as
+//! `luuna-missions create`, ADR 0078).
 //! The help, the dispatch and the tests all read this table, so it is the only place a verb
 //! is added, renamed or moved.
 

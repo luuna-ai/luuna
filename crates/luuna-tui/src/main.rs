@@ -50,6 +50,23 @@ async fn main() -> std::process::ExitCode {
             return exit_code(luuna_tui::components::dispatch(component, &args).await);
         }
     }
+    // `lu missions|atlas|beacon` and the short aliases were removed (ADR 0078): say what
+    // replaced them instead of reporting an unknown command.
+    if alias.is_none() && named.is_none() {
+        let removed = luuna_tui::components::removed_name(basename)
+            .map(|group| (basename.to_string(), group))
+            .or_else(|| {
+                argv.first().and_then(|word| {
+                    luuna_tui::components::removed_name(word).map(|group| (word.clone(), group))
+                })
+            });
+        if let Some((old, group)) = removed {
+            eprintln!(
+                "`{old}` was removed: its commands are now `lu {group} <verb>`. Run `lu {group} --help` for them."
+            );
+            return std::process::ExitCode::from(2);
+        }
+    }
     if let Some(name) = alias.or(named) {
         let args = if alias.is_some() {
             &argv[..]

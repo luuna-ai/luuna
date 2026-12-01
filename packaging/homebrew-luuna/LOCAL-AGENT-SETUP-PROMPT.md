@@ -59,8 +59,8 @@ branches, create pull requests, or modify/delete existing user data.
 
 Verify command availability and report the actual executable paths and help
 results for supported aliases: `lu` and `luuna` (terminal client),
-`luuna-runtime`, Missions `luuna-missions`/`lms`/`lm`, Atlas
-`luuna-atlas`/`lat`/`la`, and Beacon `luuna-beacon`/`lbc`/`lb`. Run the
+`luuna-runtime`, and the component programs agent hooks call: `luuna-missions`,
+`luuna-atlas`, `luuna-beacon` and `lbc`. Run the
 repository's runtime/component health or smoke checks with temporary test data
 where possible, and clean up only those temporary files created by the checks.
 Do not claim model-backed functionality until Pi and a provider have been

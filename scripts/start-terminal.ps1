@@ -6,8 +6,8 @@
 # luuna-tui`; CARGO_TARGET_DIR is honoured) and from the packaged layout
 # (scripts/package-windows.ps1), which places luuna-tui.exe beside the scripts folder.
 # The client embeds its command table and the capability catalog; it needs no Node.
-# `luuna atlas|beacon|missions` runs the native component commands of the same
-# client (ADR 0066) without starting the runtime.
+# `luuna luuna-atlas|luuna-beacon|luuna-missions` runs the native component commands
+# of the same client (ADR 0066, 0078) without starting the runtime.
 # -DataDirectory is accepted only by name: every positional word belongs to the
 # client, so `luuna projects` never selects a data directory named "projects".
 [CmdletBinding(PositionalBinding = $false)]
@@ -24,11 +24,9 @@ if ($development) {
     $client = Join-Path $root 'luuna-tui.exe'
     if (!(Test-Path -LiteralPath $client)) { throw 'The installed terminal client (luuna-tui.exe) is missing. Reinstall the complete Luuna distribution.' }
 }
-$suiteComponents = @('atlas', 'beacon', 'missions')
-# `luuna help missions` is the component's own help.
-if ($Arguments.Count -eq 2 -and $Arguments[0] -eq 'help' -and $suiteComponents -contains $Arguments[1]) {
-    $Arguments = @($Arguments[1], '--help')
-}
+# The component program names (ADR 0078), and the removed short names, which only print
+# what replaced them.
+$suiteComponents = @('luuna-atlas', 'luuna-beacon', 'luuna-missions', 'atlas', 'beacon', 'missions', 'lat', 'lms', 'lbc')
 # Component commands are native in the client and need no runtime or credentials.
 if ($Arguments.Count -gt 0 -and $suiteComponents -contains $Arguments[0]) {
     & $client @Arguments
