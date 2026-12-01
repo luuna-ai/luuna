@@ -880,7 +880,7 @@ pub fn free_check_id(id: &str, taken: &[String]) -> String {
             base.pop();
         }
         let candidate = format!("{base}{suffix}");
-        if !taken.iter().any(|t| *t == candidate) {
+        if !taken.contains(&candidate) {
             return candidate;
         }
     }

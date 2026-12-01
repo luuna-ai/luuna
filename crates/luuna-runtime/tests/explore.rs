@@ -24,6 +24,13 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::open(false)
+    }
+    /// With the native Missions, Atlas and Beacon libraries, for memory.
+    fn with_components() -> Self {
+        Self::open(true)
+    }
+    fn open(components: bool) -> Self {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/pi-rpc/mock_pi.py")
             .canonicalize()
@@ -40,8 +47,12 @@ impl Harness {
             token: TOKEN.into(),
             max_run_seconds: 10,
         })
-        .unwrap()
-        .without_components();
+        .unwrap();
+        let state = if components {
+            state
+        } else {
+            state.without_components()
+        };
         Self {
             app: router(state.clone()),
             state,
@@ -762,4 +773,240 @@ async fn requests_are_refused_before_any_run_exists() {
         .request("GET", "/api/v1/projects/fixture/explorations", None)
         .await;
     assert_eq!(listed, json!([]));
+}
+
+async fn decide(
+    harness: &Harness,
+    id: &str,
+    proposal: &str,
+    verb: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    harness
+        .request(
+            "POST",
+            &format!("/api/v1/projects/fixture/explorations/{id}/proposals/{proposal}/{verb}"),
+            Some(body),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn accepting_a_check_records_a_discovery_proposal_that_is_not_confirmed() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), 1).await;
+    let id = harness.started(json!({"areas": ["testing"]})).await;
+    assert_eq!(harness.settled(&id).await["state"], "completed");
+    // The name is explicit and human: missing, agent and invalid names are refused.
+    let (status, _) = decide(&harness, &id, "check-1", "accept", json!({})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = decide(&harness, &id, "check-1", "accept", json!({"by": "agent:x"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = decide(
+        &harness,
+        &id,
+        "check-1",
+        "accept",
+        json!({"by": "not a name!"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = decide(&harness, &id, "check-9", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, accepted) =
+        decide(&harness, &id, "check-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "accepted");
+    assert_eq!(accepted["decision"]["by"], "human:alice");
+    let discovery_id = accepted["decision"]["result"]["discovery_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uuid = id.strip_prefix("exploration-").unwrap();
+    assert_eq!(discovery_id, format!("explore-{uuid}-check-1"));
+    let (_, project) = harness
+        .request("GET", "/api/v1/projects/fixture", None)
+        .await;
+    // Nothing is confirmed: the manifest revision and its checks are unchanged.
+    assert_eq!(project["project"]["revision"], 1);
+    let confirmed: Vec<&str> = project["manifest"]["manifest"]["repositories"][0]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(confirmed, ["unit"]);
+    let discovery = &project["discovery"];
+    assert_eq!(discovery["id"], discovery_id);
+    assert_eq!(discovery["proposed_manifest"]["revision"], 2);
+    let proposed = &discovery["proposed_manifest"]["repositories"][0]["checks"];
+    assert_eq!(proposed[1]["id"], "unit-2");
+    assert_eq!(
+        proposed[1]["args"],
+        json!(["-m", "unittest", "discover", "-s", "tests"])
+    );
+    assert_eq!(discovery["manifest_problems"], json!([]));
+    let added = &discovery["repositories"][0]["proposed_checks"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(added["confidence"], "inferred");
+    assert!(added["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.as_str().unwrap().contains(&format!(
+            "accepted from exploration {id} proposal check-1 by human:alice"
+        ))));
+    assert!(added["evidence"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("tests/test_main.py:1"));
+    // A repeat returns the stored decision with no second discovery.
+    let (status, again) = decide(&harness, &id, "check-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["decision"], accepted["decision"]);
+    let events = harness.project_events().await;
+    assert_eq!(of_type(&events, "discovery.proposed").len(), 1);
+    assert_eq!(of_type(&events, "exploration.proposal_accepted").len(), 1);
+    // The opposite decision is refused.
+    let (status, _) = decide(&harness, &id, "check-1", "reject", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // The developer confirms the proposed manifest the ordinary way.
+    let (status, view) = harness
+        .request(
+            "PUT",
+            "/api/v1/projects/fixture/manifest",
+            Some(json!({"expected_revision": 1, "manifest": discovery["proposed_manifest"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["project"]["revision"], 2);
+}
+
+#[tokio::test]
+async fn accepting_a_memory_records_an_atlas_memory_through_the_memory_route() {
+    let harness = Harness::with_components();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), 2).await;
+    let id = harness
+        .started(json!({"areas": ["architecture", "implicit"]}))
+        .await;
+    assert_eq!(harness.settled(&id).await["state"], "completed");
+    let proposals = harness.proposals(&id).await;
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0]["id"], "memory-1");
+    // Components must be enabled first, as for any memory.
+    let (status, refused) =
+        decide(&harness, &id, "memory-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let (status, body) = harness
+        .request("POST", "/api/v1/projects/fixture/components", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, accepted) =
+        decide(&harness, &id, "memory-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let memory_id = accepted["decision"]["result"]["memory_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, memory) = harness
+        .request("GET", "/api/v1/projects/fixture/memory", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{memory}");
+    let record = memory
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == memory_id.as_str())
+        .unwrap_or_else(|| panic!("{memory}"));
+    assert_eq!(record["scope"], "project");
+    assert_eq!(
+        record["content"],
+        "Source code lives in src/ and its tests in tests/; keep that split."
+    );
+    let provenance = record["provenance"].as_str().unwrap();
+    assert!(provenance.starts_with(&format!("Luuna exploration {id}, architecture and implicit explorer of app (convention, foundational; files ")), "{provenance}");
+    let (status, again) = decide(&harness, &id, "memory-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["decision"]["result"]["memory_id"], memory_id.as_str());
+}
+
+#[tokio::test]
+async fn rejecting_records_the_decision_and_tickets_are_accepted_through_tickets_create() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), 2).await;
+    let id = harness.started(json!({"areas": ["testing", "apis"]})).await;
+    assert_eq!(harness.settled(&id).await["state"], "completed");
+    let (status, rejected) = decide(
+        &harness,
+        &id,
+        "memory-1",
+        "reject",
+        json!({"by": "bob", "reason": "already documented"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["decision"]["by"], "human:bob");
+    assert_eq!(rejected["decision"]["reason"], "already documented");
+    let (status, _) = decide(&harness, &id, "memory-1", "accept", json!({"by": "bob"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, again) = decide(&harness, &id, "memory-1", "reject", json!({"by": "bob"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["decision"]["reason"], "already documented");
+    let (status, accepted) =
+        decide(&harness, &id, "ticket-1", "accept", json!({"by": "bob"})).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let ticket_id = accepted["decision"]["result"]["ticket_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, tickets) = harness
+        .request("GET", "/api/v1/projects/fixture/tickets", None)
+        .await;
+    let ticket = tickets
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == ticket_id.as_str())
+        .unwrap_or_else(|| panic!("{tickets}"));
+    assert_eq!(ticket["title"], "Document the command-line entry point");
+    assert_eq!(ticket["repository_ids"], json!(["app"]));
+    let events = harness.project_events().await;
+    assert_eq!(of_type(&events, "exploration.proposal_rejected").len(), 1);
+    // The file records every decision.
+    let view = harness.show(&id).await;
+    let statuses: Vec<&str> = view["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["open", "rejected", "accepted"]);
+    // A running exploration's proposals cannot be decided yet.
+    scenarios(repo.path(), json!({"*": "explore_hold_60"}));
+    let running = harness.started(json!({"areas": ["testing"]})).await;
+    let (status, refused) = decide(
+        &harness,
+        &running,
+        "check-1",
+        "accept",
+        json!({"by": "bob"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    harness
+        .request(
+            "POST",
+            &format!("/api/v1/projects/fixture/explorations/{running}/cancel"),
+            None,
+        )
+        .await;
+    harness.settled(&running).await;
 }

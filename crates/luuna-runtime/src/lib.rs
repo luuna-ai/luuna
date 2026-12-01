@@ -771,6 +771,14 @@ pub fn router(state: AppState) -> Router {
             post(explore::cancel),
         )
         .route(
+            "/api/v1/projects/{id}/explorations/{exploration_id}/proposals/{proposal_id}/accept",
+            post(explore::accept),
+        )
+        .route(
+            "/api/v1/projects/{id}/explorations/{exploration_id}/proposals/{proposal_id}/reject",
+            post(explore::reject),
+        )
+        .route(
             "/api/v1/projects/{id}/memory/retention/apply",
             post(integrations::apply_memory_retention),
         )

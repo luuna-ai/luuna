@@ -483,8 +483,7 @@ pub async fn start(
     let concurrency = document
         .budgets
         .max_explorers
-        .min(MAX_CONCURRENT_EXPLORERS)
-        .max(1) as usize;
+        .clamp(1, MAX_CONCURRENT_EXPLORERS) as usize;
     let (sender, receiver) = watch::channel(false);
     {
         // The run, its file and its worker registration are made together
@@ -610,4 +609,377 @@ pub async fn cancel(
     }
     let document = find(&state, &project_id, &id)?;
     Ok((StatusCode::OK, Json(view(&state, &document)?)))
+}
+
+/// Decisions on proposals are serialized across their side effect, so a
+/// repeated or concurrent decision never records a second discovery, memory
+/// or ticket.
+static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideProposal {
+    /// The developer's explicit human name (ADR 0054 decision 2).
+    pub by: String,
+    pub reason: Option<String>,
+}
+
+/// The exploration and proposal a decision is about, once both exist and the
+/// exploration completed.
+fn decidable(
+    state: &AppState,
+    project_id: &str,
+    id: &str,
+    proposal_id: &str,
+) -> Result<(Document, usize), ApiError> {
+    let document = find(state, project_id, id)?;
+    let current = view(state, &document)?["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if current != "completed" {
+        return Err(conflict(format!(
+            "exploration {id} is {current}; only a completed exploration's proposals can be decided"
+        )));
+    }
+    let index = document
+        .proposals
+        .iter()
+        .position(|p| p.id == proposal_id)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "proposal not found".into()))?;
+    Ok((document, index))
+}
+
+fn human(body: &DecideProposal) -> Result<crate::roots::HumanActor, ApiError> {
+    let actor = crate::roots::HumanActor::local_user(&body.by)?;
+    if let Some(reason) = &body.reason {
+        if reason.len() > 1000 || reason.chars().any(|c| c.is_control() && c != '\n') {
+            return Err(unprocessable(
+                "reason must be at most 1000 bytes without control characters",
+            ));
+        }
+    }
+    Ok(actor)
+}
+
+/// A decision already recorded: the same one is returned as it is, the
+/// opposite one is refused.
+fn repeated(proposal: &schema::Proposal, decision: &str) -> Result<Option<Value>, ApiError> {
+    match &proposal.decision {
+        None => Ok(None),
+        Some(recorded) if recorded.decision == decision => {
+            serde_json::to_value(proposal).map(Some).map_err(internal)
+        }
+        Some(recorded) => Err(conflict(format!(
+            "proposal {} was already {} by {}",
+            proposal.id, recorded.decision, recorded.by
+        ))),
+    }
+}
+
+fn record_decision(
+    state: &AppState,
+    mut document: Document,
+    index: usize,
+    decision: schema::Decision,
+) -> Result<Value, ApiError> {
+    let proposal = &mut document.proposals[index];
+    proposal.status = decision.decision.clone();
+    proposal.decision = Some(decision.clone());
+    let proposal = proposal.clone();
+    save(state, &mut document).map_err(internal)?;
+    let kind = if decision.decision == "accepted" {
+        "exploration.proposal_accepted"
+    } else {
+        "exploration.proposal_rejected"
+    };
+    let _ = state.store.lock().map_err(internal)?.record_project_event(
+        &document.project_id,
+        kind,
+        json!({
+            "exploration_id": document.id,
+            "proposal_id": proposal.id,
+            "kind": proposal.kind,
+            "repository_id": proposal.repository_id,
+            "by": decision.by,
+            "result": decision.result,
+        }),
+    );
+    serde_json::to_value(&proposal).map_err(internal)
+}
+
+/// `POST …/explorations/{exploration_id}/proposals/{proposal_id}/reject`.
+pub async fn reject(
+    State(state): State<AppState>,
+    Path((project_id, id, proposal_id)): Path<(String, String, String)>,
+    Json(body): Json<DecideProposal>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = human(&body)?;
+    let _decisions = DECISIONS.lock().await;
+    let (document, index) = decidable(&state, &project_id, &id, &proposal_id)?;
+    if let Some(stored) = repeated(&document.proposals[index], "rejected")? {
+        return Ok(Json(stored));
+    }
+    let decision = schema::Decision {
+        decision: "rejected".into(),
+        by: actor.as_str().to_owned(),
+        at: now(),
+        reason: body.reason,
+        result: None,
+    };
+    record_decision(&state, document, index, decision).map(Json)
+}
+
+/// `POST …/explorations/{exploration_id}/proposals/{proposal_id}/accept`:
+/// a check becomes a discovery proposal of the next manifest revision
+/// (never a confirmation), a memory an ordinary project memory and a ticket
+/// an ordinary ticket, each under an idempotency key derived from the
+/// proposal, so a retry replays rather than repeats.
+pub async fn accept(
+    State(state): State<AppState>,
+    Path((project_id, id, proposal_id)): Path<(String, String, String)>,
+    Json(body): Json<DecideProposal>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = human(&body)?;
+    let _decisions = DECISIONS.lock().await;
+    let (document, index) = decidable(&state, &project_id, &id, &proposal_id)?;
+    let proposal = document.proposals[index].clone();
+    if let Some(stored) = repeated(&proposal, "accepted")? {
+        return Ok(Json(stored));
+    }
+    let result = match proposal.kind.as_str() {
+        "check" => accept_check(&state, &document, &proposal, actor.as_str())?,
+        "memory" => {
+            let body = proposal
+                .memory
+                .as_ref()
+                .ok_or_else(|| internal("a memory proposal has no body"))?;
+            let provenance = schema::memory_provenance(&document.id, &proposal);
+            let key = schema::delivery_key(
+                &document.id,
+                &proposal.id,
+                &[body.content.as_str(), provenance.as_str()],
+            );
+            let Json(record) = crate::integrations::create_memory(
+                State(state.clone()),
+                Path(project_id.clone()),
+                Json(crate::integrations::CreateMemory {
+                    idempotency_key: key,
+                    scope: "project".into(),
+                    content: body.content.clone(),
+                    provenance,
+                }),
+            )
+            .await?;
+            json!({"memory_id": record.id, "hash": record.hash})
+        }
+        "ticket" => {
+            let body = proposal
+                .ticket
+                .as_ref()
+                .ok_or_else(|| internal("a ticket proposal has no body"))?;
+            let criteria = body.acceptance_criteria.join("\n");
+            let key = schema::delivery_key(
+                &document.id,
+                &proposal.id,
+                &[body.title.as_str(), body.intent.as_str(), criteria.as_str()],
+            );
+            let (_, Json(ticket)) = crate::writer::create_ticket(
+                State(state.clone()),
+                Path(project_id.clone()),
+                Json(crate::writer::CreateTicket {
+                    idempotency_key: key,
+                    title: body.title.clone(),
+                    intent: body.intent.clone(),
+                    acceptance_criteria: body.acceptance_criteria.clone(),
+                    repository_ids: vec![proposal.repository_id.clone()],
+                    purpose: Default::default(),
+                    ticket_type: Default::default(),
+                    priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
+                    labels: Vec::new(),
+                }),
+            )
+            .await?;
+            json!({"ticket_id": ticket.id})
+        }
+        other => return Err(internal(format!("unknown proposal kind {other}"))),
+    };
+    // The document is read again: nothing but decisions changes a completed
+    // exploration, and decisions are serialized.
+    let (document, index) = decidable(&state, &project_id, &id, &proposal_id)?;
+    let decision = schema::Decision {
+        decision: "accepted".into(),
+        by: actor.as_str().to_owned(),
+        at: now(),
+        reason: body.reason,
+        result: Some(result),
+    };
+    record_decision(&state, document, index, decision).map(Json)
+}
+
+/// Record an accepted check recipe as a new discovery proposal (ADR 0057's
+/// `discovery.proposed` path): the next manifest revision with the recipe
+/// added to its repository. It confirms nothing; the developer confirms the
+/// proposed manifest through `PUT …/manifest` as for any discovery.
+fn accept_check(
+    state: &AppState,
+    document: &Document,
+    proposal: &schema::Proposal,
+    actor: &str,
+) -> Result<Value, ApiError> {
+    use luuna_domain::{
+        Confidence, Discovery, ExecutionProfile, ProposedCheck, RepositoryDiscovery,
+        RepositoryManifest, SCHEMA_VERSION,
+    };
+    let body = proposal
+        .check
+        .as_ref()
+        .ok_or_else(|| internal("a check proposal has no body"))?;
+    let discovery_id = format!(
+        "explore-{}-{}",
+        document
+            .id
+            .strip_prefix("exploration-")
+            .unwrap_or(&document.id),
+        proposal.id
+    );
+    let mut store = state.store.lock().map_err(internal)?;
+    let project = store
+        .get_project(&document.project_id)
+        .map_err(internal)?
+        .ok_or_else(project_not_found)?;
+    let latest = store
+        .latest_discovery(&document.project_id)
+        .map_err(internal)?;
+    if latest.as_ref().is_some_and(|d| d.id == discovery_id) {
+        // Recorded by an earlier delivery whose decision was not saved.
+        return Ok(json!({"discovery_id": discovery_id}));
+    }
+    let confirmed = store
+        .current_manifest(&document.project_id)
+        .map_err(internal)?;
+    let revision = project.revision + 1;
+    // Accepted recipes accumulate: a discovery an earlier acceptance recorded
+    // on the current confirmed revision is the base for the next one.
+    let accumulated = latest
+        .as_ref()
+        .filter(|d| d.id.starts_with("explore-") && d.proposed_manifest.revision == revision);
+    let mut manifest = match (accumulated, &confirmed, &latest) {
+        (Some(discovery), _, _) => discovery.proposed_manifest.clone(),
+        (None, Some(record), _) => record.manifest.clone(),
+        (None, None, Some(discovery)) => discovery.proposed_manifest.clone(),
+        (None, None, None) => {
+            return Err(conflict(
+                "the project has no confirmed manifest or discovery to add the check to; run discovery first",
+            ))
+        }
+    };
+    manifest.revision = revision;
+    let registrations = store.repositories(&document.project_id).map_err(internal)?;
+    let registration = registrations
+        .iter()
+        .find(|r| r.repository_id == proposal.repository_id)
+        .ok_or_else(|| {
+            conflict(format!(
+                "repository {} is no longer registered",
+                proposal.repository_id
+            ))
+        })?;
+    if !manifest
+        .repositories
+        .iter()
+        .any(|r| r.id == proposal.repository_id)
+    {
+        manifest.repositories.push(RepositoryManifest {
+            id: proposal.repository_id.clone(),
+            remote: format!("local:{}", proposal.repository_id),
+            default_branch: registration
+                .observation
+                .branch
+                .clone()
+                .unwrap_or_else(|| "main".into()),
+            profiles: Vec::new(),
+            execution: ExecutionProfile::Native,
+            checks: Vec::new(),
+        });
+    }
+    let repository = manifest
+        .repositories
+        .iter_mut()
+        .find(|r| r.id == proposal.repository_id)
+        .expect("the repository was just ensured");
+    if let Some(same) = repository.checks.iter().find(|check| {
+        check.executable == body.executable && check.args == body.args && check.cwd == body.cwd
+    }) {
+        return Err(conflict(format!(
+            "the manifest already runs this recipe as check {}",
+            same.id
+        )));
+    }
+    if !repository.profiles.contains(&body.profile) {
+        repository.profiles.push(body.profile.clone());
+    }
+    let mut check = body.manifest_check();
+    let taken: Vec<String> = repository.checks.iter().map(|c| c.id.clone()).collect();
+    check.id = schema::free_check_id(&check.id, &taken);
+    repository.checks.push(check.clone());
+    let mut evidence: Vec<String> = proposal.evidence.iter().map(|e| e.describe()).collect();
+    evidence.push(format!(
+        "accepted from exploration {} proposal {} by {actor}",
+        document.id, proposal.id
+    ));
+    let proposed = ProposedCheck {
+        check,
+        evidence,
+        confidence: Confidence::Inferred,
+        capability: None,
+        missing_tools: Vec::new(),
+    };
+    let mut repositories: Vec<RepositoryDiscovery> = latest
+        .as_ref()
+        .map(|d| d.repositories.clone())
+        .unwrap_or_default();
+    if !repositories
+        .iter()
+        .any(|r| r.repository_id == proposal.repository_id)
+    {
+        repositories.push(RepositoryDiscovery {
+            repository_id: proposal.repository_id.clone(),
+            observation: registration.observation.clone(),
+            profiles: repository.profiles.clone(),
+            evidence: Vec::new(),
+            proposed_checks: Vec::new(),
+        });
+    }
+    if let Some(entry) = repositories
+        .iter_mut()
+        .find(|r| r.repository_id == proposal.repository_id)
+    {
+        entry.proposed_checks.push(proposed);
+    }
+    let manifest_problems = match manifest.validate() {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![error.to_string()],
+    };
+    let discovery = Discovery {
+        schema_version: SCHEMA_VERSION.into(),
+        id: discovery_id.clone(),
+        project_id: document.project_id.clone(),
+        created_at: now(),
+        repositories,
+        proposed_manifest: manifest,
+        manifest_problems,
+        questions: latest
+            .as_ref()
+            .map(|d| d.questions.clone())
+            .unwrap_or_default(),
+        host_capabilities: latest.and_then(|d| d.host_capabilities),
+    };
+    match store.record_discovery(&discovery) {
+        Ok(()) => {}
+        // A retry whose first delivery recorded the discovery.
+        Err(error) if error.to_string().contains("UNIQUE constraint failed") => {}
+        Err(error) => return Err(crate::projects::storage_error(error)),
+    }
+    Ok(json!({"discovery_id": discovery_id}))
 }
