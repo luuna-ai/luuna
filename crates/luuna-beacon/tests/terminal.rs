@@ -25,14 +25,37 @@ fn terminal_help_and_version_need_no_store_or_external_tools() {
     }
 }
 #[test]
+fn terminal_help_lists_every_command_and_each_page_names_its_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let out = cli::run(dir.path(), &args, &BTreeMap::new());
+        assert_eq!(out.exit_code, 0);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let overview = run(&["--help"]);
+    assert_eq!(overview, run(&[]));
+    assert!(overview.contains("Commands:\n"));
+    for command in cli::help::TOPICS {
+        assert!(overview.contains(&format!("\n  {}", command.name)));
+        let page = run(&[command.name, "--help"]);
+        assert!(
+            page.starts_with(&format!("Usage: luuna-beacon {}", command.name)),
+            "{page}"
+        );
+        assert!(page.contains(command.summary));
+    }
+    assert!(run(&["history", "-h"]).contains("--limit <n>"));
+    assert!(!dir.path().join(".luuna").exists());
+}
+#[test]
 #[ignore = "requires the pinned Go reference; production terminal comparison"]
 fn terminal_command_contract_matches_go() {
     let build = go::go_build();
+    // Help text is Luuna's own (it lists every command; the reference printed one
+    // usage line), so the bare, `--help` and `create --help` cases are not compared.
     let cases: Vec<Vec<&str>> = vec![
-        vec![],
-        vec!["--help"],
         vec!["--version"],
-        vec!["create", "--help"],
         vec!["what"],
         vec!["config", "schema"],
         vec!["show"],
