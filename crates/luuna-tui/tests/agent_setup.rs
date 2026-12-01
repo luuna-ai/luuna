@@ -184,6 +184,28 @@ fn lu_prime_help_budget_and_component_verb() {
     assert!(!cwd.join("absent-home").exists());
 }
 
+/// An old hook calling `luuna-atlas prime` through a link an earlier install left still only
+/// learns what replaced the name (ADR 0078), with the non-blocking status 1.
+#[cfg(unix)]
+#[test]
+fn an_old_link_running_prime_says_what_replaced_it() {
+    let dir = project(&["memory"]);
+    let link = dir.path().join("luuna-atlas");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_luuna-tui"), &link).unwrap();
+    let out = Command::new(link)
+        .args(["prime"])
+        .current_dir(dir.path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("`luuna-atlas` was removed"), "{err}");
+}
+
 fn old(name: &str, body: &str) -> String {
     format!("<!-- {name}:start -->\n{body}\n<!-- {name}:end -->")
 }

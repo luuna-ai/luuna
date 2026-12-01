@@ -57,9 +57,12 @@ async fn main() -> std::process::ExitCode {
         return exit_code(luuna_tui::components::dispatch(component, &args).await);
     }
     // `lu prime` (ADR 0086) is the agent hooks' session start: like a component verb it runs
-    // before private settings, the runtime or stdin are touched.
+    // before private settings, the runtime or stdin are touched. Through a removed program name
+    // (`luuna-atlas prime` from an old hook) it still only says what replaced that name.
     let help_prime = argv.len() == 2 && argv[0] == "help" && argv[1] == "prime";
-    if argv.first().map(String::as_str) == Some("prime") || help_prime {
+    if (argv.first().map(String::as_str) == Some("prime") || help_prime)
+        && luuna_tui::components::removed_name(basename).is_none()
+    {
         let program = std::env::var("LUUNA_CLI_NAME")
             .ok()
             .map(|n| n.trim().to_string())
