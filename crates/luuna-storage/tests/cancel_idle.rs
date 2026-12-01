@@ -18,9 +18,7 @@ fn approval(plan: &PlanRevision) -> Approval {
     }
 }
 fn plan_ready(store: &mut Store, id: &str) -> RunRecord {
-    let run = store
-        .create_workflow_run(id, "project", json!({}))
-        .unwrap();
+    let run = store.create_workflow_run(id, "project", json!({})).unwrap();
     let run = store
         .transition_run(
             &run.id,
