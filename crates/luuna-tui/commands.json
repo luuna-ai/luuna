@@ -324,6 +324,11 @@
         }
       ],
       "flags": {
+        "purge": {
+          "boolean": true,
+          "description": "deletes the project's records for good instead of keeping them; a backup of everything deleted goes to the data folder's backups first, and registered checkouts and their .luuna stores are never touched; --confirm then confirms the purge",
+          "prompt": "Delete its records for good instead of keeping them (yes/no)"
+        },
         "confirm": {
           "boolean": true,
           "description": "confirms the project should leave every list; its records stay on disk and registering the same folders brings it back",

@@ -1,5 +1,6 @@
 import type { LuunaClient, ProjectImportResult, ScaffoldProposal, ScaffoldResult } from "@luuna/api-client";
 import { ApiError } from "@luuna/api-client";
+import { purgeNotice } from "./PurgeProject";
 import { parseManifestDraft, registrationRequest } from "./project-model";
 import type { RepositoryRow } from "./project-model";
 import type { ImportRequest } from "./ImportForm";
@@ -61,6 +62,18 @@ export function projectActions(state: ProjectsState) {
       if (!client) return;
       await client.removeProject(selected, signal);
       if (signal.aborted) return;
+      await state.afterRemoval(signal);
+    });
+  }
+
+  /** ADR 0087: the project's records are deleted for good, after a backup; its checkouts are not touched. */
+  function purge() {
+    if (!selected) return Promise.resolve(false);
+    return guarded("Project purge", async (signal) => {
+      if (!client) return;
+      const result = await client.removeProject(selected, signal, { purge: true });
+      if (signal.aborted) return;
+      state.notify(purgeNotice(result));
       await state.afterRemoval(signal);
     });
   }
@@ -161,7 +174,7 @@ export function projectActions(state: ProjectsState) {
     state.setSelected(id);
   }
 
-  return { runBaseline, cancelBaseline, viewBaselineLog, rebind, remove, register, exportProject, importProject, scaffold, discover, confirm, selectProject };
+  return { runBaseline, cancelBaseline, viewBaselineLog, rebind, remove, purge, register, exportProject, importProject, scaffold, discover, confirm, selectProject };
 }
 
 export type ProjectActions = ReturnType<typeof projectActions>;
