@@ -19,6 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         profile: Default::default(),
     };
     let mut process = PiProcess::spawn(&config).await?;
+    let version = process.version().to_owned();
     for (id, command) in [
         ("probe-state", "get_state"),
         ("probe-models", "get_available_models"),
@@ -50,6 +51,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("file tool omitted: {tool} ({reason})");
     }
     let _ = std::fs::remove_dir_all(root);
-    println!("Pi 1.3.0 subprocess stopped and reaped; provider execution not tested");
+    println!("Pi {version} subprocess stopped and reaped; provider execution not tested");
     Ok(())
 }

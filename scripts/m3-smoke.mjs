@@ -11,7 +11,7 @@
 // automatic repair; cancellation while the reviewer is in flight; hard-kill
 // restart during review with conservative spend reservation; orderly shutdown.
 //
-// Real mode needs the pinned Pi executable (LUUNA_PI_COMMAND or --pi) and the
+// Real mode needs a Pi executable (the latest release Luuna installs) (LUUNA_PI_COMMAND or --pi) and the
 // provider credential in this process environment; the runtime forwards only the
 // supported names (or their LUUNA_PI_ aliases) to the isolated Pi children. The
 // report records credential names only and is scanned for leaked values.
@@ -399,7 +399,7 @@ try {
   evidence.subreaper = process.platform === "linux" ? { interpreter: process.env.LUUNA_M3_REAPER_PYTHON ?? "unknown", pid: process.ppid } : process.platform === "win32" ? { mechanism: "Windows Job Object", interpreter: process.env.LUUNA_M3_JOB_PYTHON, pid: process.ppid, helper_sha256: createHash("sha256").update(readFileSync(windowsJobHelper)).digest("hex") } : null;
   evidence.environment = environment();
   const pi = evidence.environment.pi_provenance;
-  record("the Pi tree is byte-identical to a fresh install of tools/pi/package-lock.json (every tarball integrity-checked by npm)", mode === "fixture" ? true : pi?.verified === true, mode === "fixture" ? "synthetic fixture tracked in the clean checkout; not provider evidence" : pi?.verified ? `@earendil-works/pi-coding-agent ${pi.package.version}, ${pi.package.tree_entries} entries, tree ${pi.package.tree_digest.slice(0, 16)}…, launcher sha256 ${pi.launcher.sha256.slice(0, 16)}…` : `not verified: ${pi?.error ?? "no provenance recorded"}`);
+  record("the Pi tree is byte-identical to a fresh install of the same Pi release (every tarball integrity-checked by npm)", mode === "fixture" ? true : pi?.verified === true, mode === "fixture" ? "synthetic fixture tracked in the clean checkout; not provider evidence" : pi?.verified ? `@earendil-works/pi-coding-agent ${pi.package.version}, ${pi.package.tree_entries} entries, tree ${pi.package.tree_digest.slice(0, 16)}…, launcher sha256 ${pi.launcher.sha256.slice(0, 16)}…` : `not verified: ${pi?.error ?? "no provenance recorded"}`);
   // The runtime forwards the provider credential to every Pi it starts, so an unverified Pi
   // (a modified tree, launcher or entrypoint) never receives it: the run stops before any start.
   if (mode === "real" && pi?.verified !== true) throw new Error("Pi provenance not verified; the runtime and every provider session were not started");
@@ -1364,9 +1364,9 @@ function treeDigest(root) {
 
 /**
  * Binds the real Pi to published bytes instead of its self-reported version: the launcher and the
- * entrypoint are hashed, the entrypoint's package must be the version pinned in the tracked
- * tools/pi/package-lock.json, and the whole installed node_modules tree (Pi and every dependency)
- * must be byte-identical to a fresh `npm ci` of that lockfile, which verifies each tarball's
+ * entrypoint are hashed, the entrypoint's package must be a supported Pi release (Luuna runs the
+ * latest, ADR 0074), and the whole installed node_modules tree (Pi and every dependency) must be
+ * byte-identical to a fresh registry install of that same release, which verifies each tarball's
  * integrity. The tree is re-hashed after every scenario (see `piTreeUnchanged`).
  */
 /** The verified Pi launcher and arguments as absolute paths, or null outside a verified real run. */
@@ -1397,8 +1397,6 @@ function piProvenance() {
     } else {
       throw new Error(`the Pi launcher must be the Node running this harness (${harnessNode}) with the verified entrypoint as its only argument`);
     }
-    const lock = JSON.parse(readFileSync(path.join(repository, "tools", "pi", "package-lock.json"), "utf8"));
-    const pinned = lock.packages?.["node_modules/@earendil-works/pi-coding-agent"];
     let root = path.dirname(result.entrypoint.path);
     while (!(existsSync(path.join(root, "package.json")) && JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).name === "@earendil-works/pi-coding-agent")) {
       if (path.dirname(root) === root) throw new Error("the entrypoint is not inside the @earendil-works/pi-coding-agent package");
@@ -1406,10 +1404,10 @@ function piProvenance() {
     }
     const installed = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
     const marker = `${path.sep}node_modules${path.sep}`;
-    result.package = { root, version: installed.version, pinned_version: pinned?.version, pinned_integrity: pinned?.integrity, node_modules: path.join(root.slice(0, root.lastIndexOf(marker)), "node_modules") };
-    if (!pinned || installed.version !== pinned.version) throw new Error(`installed ${installed.version} is not the pinned ${pinned?.version}`);
-    // A fresh install of the tracked lockfile, outside the output tree; npm verifies every
-    // tarball against the lockfile's integrity, and the installed tree must match it byte for byte.
+    result.package = { root, version: installed.version, node_modules: path.join(root.slice(0, root.lastIndexOf(marker)), "node_modules") };
+    if (!/^\d+\.\d+\.\d+$/.test(installed.version ?? "") || installed.version.split(".").map(Number).reduce((cmp, part, i) => cmp || Math.sign(part - [1, 3, 0][i]), 0) < 0) throw new Error(`installed ${installed.version} is older than the minimum supported 1.3.0`);
+    // A fresh install of the same release, outside the output tree; npm verifies every tarball
+    // against the registry's integrity, and the installed tree must match it byte for byte.
     // The fresh install is the trust root, so npm is not looked up on PATH (where a shim could
     // install the same altered bytes): it is the npm bundled with the Node installation running
     // this harness, run by that same Node executable. No other tool is resolved through PATH here.
@@ -1428,9 +1426,11 @@ function piProvenance() {
     result.npm = { node: process.execPath, cli: realpathSync(npmCli), version: execFileSync(process.execPath, [npmCli, "--version"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000, killSignal: "SIGKILL" }).trim() };
     const work = realpathSync(mkdtempSync(path.join(tmpdir(), "luuna-pi-provenance-")));
     try {
-      for (const file of ["package.json", "package-lock.json"]) writeFileSync(path.join(work, file), readFileSync(path.join(repository, "tools", "pi", file)));
+      // The same manifest and npm options as Luuna's setup (`--no-save` changes the metadata npm
+      // writes into node_modules), with the installed release named exactly instead of `latest`.
+      writeFileSync(path.join(work, "package.json"), readFileSync(path.join(repository, "tools", "pi", "package.json")));
       // Bounded: a stalled registry, proxy or cache leaves provenance unverified instead of hanging.
-      execFileSync(process.execPath, [npmCli, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"], timeout: NPM_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL" });
+      execFileSync(process.execPath, [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", `@earendil-works/pi-coding-agent@${installed.version}`], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"], timeout: NPM_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL" });
       const expected = treeDigest(path.join(work, "node_modules"));
       const actual = treeDigest(result.package.node_modules);
       result.package.tree_entries = actual.entries.length;
@@ -1439,7 +1439,7 @@ function piProvenance() {
         const want = new Set(expected.entries);
         const have = new Set(actual.entries);
         const differing = [...new Set([...expected.entries.filter((x) => !have.has(x)), ...actual.entries.filter((x) => !want.has(x))].map((x) => x.split("\0")[0]))];
-        throw new Error(`installed Pi tree differs from a fresh install of tools/pi/package-lock.json: ${differing.slice(0, 5).join(", ")}`);
+        throw new Error(`installed Pi tree differs from a fresh install of Pi ${installed.version} (run lu init to reinstall): ${differing.slice(0, 5).join(", ")}`);
       }
       result.verified = true;
     } finally {

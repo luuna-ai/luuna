@@ -134,8 +134,8 @@ fn help_still_works_without_a_home_directory_or_saved_settings() {
 
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "downloads the pinned Pi dependency graph; run explicitly"]
-async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
+#[ignore = "downloads the latest Pi dependency graph; run explicitly"]
+async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
     const CHILD: &str = "LUUNA_TEST_EMBEDDED_BOOTSTRAP";
     if std::env::var_os(CHILD).is_some() {
         let release = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
@@ -146,12 +146,50 @@ async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
             .unwrap();
         let arguments: Vec<String> = serde_json::from_str(&vars["LUUNA_PI_ARGS_JSON"]).unwrap();
         let output = Command::new(&vars["LUUNA_PI_COMMAND"])
-            .args(arguments)
+            .args(&arguments)
             .arg("--version")
             .output()
             .unwrap();
         assert!(output.status.success(), "Pi version probe failed");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.3.0");
+        let latest = Command::new("npm")
+            .args(["view", "@earendil-works/pi-coding-agent", "version"])
+            .output()
+            .unwrap();
+        assert!(latest.status.success(), "npm view failed");
+        let latest = String::from_utf8_lossy(&latest.stdout).trim().to_owned();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), latest);
+        // A later launch brings an older Luuna-owned Pi up to the latest release.
+        let tools = luuna_tui::setup::directory().unwrap().join("tools");
+        let downgraded = Command::new("npm")
+            .args([
+                "install",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "--no-save",
+                "@earendil-works/pi-coding-agent@1.3.0",
+            ])
+            .current_dir(tools.join("pi"))
+            .output()
+            .unwrap();
+        assert!(downgraded.status.success(), "installing Pi 1.3.0 failed");
+        let version = || {
+            let output = Command::new(&vars["LUUNA_PI_COMMAND"])
+                .args(&arguments)
+                .arg("--version")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        assert_eq!(version(), "1.3.0");
+        // Checked today: a launch leaves it alone until a day has passed.
+        luuna_tui::setup::update_owned_pi(&vars, None).await;
+        assert_eq!(version(), "1.3.0");
+        std::fs::remove_file(tools.join(".pi-latest-checked")).unwrap();
+        let path = std::env::var_os("PATH");
+        luuna_tui::setup::update_owned_pi(&vars, path.as_deref()).await;
+        assert_eq!(version(), latest);
+        assert!(!tools.join("pi.next").exists() && !tools.join("pi.old").exists());
         let saved = luuna_tui::setup::directory()
             .unwrap()
             .join("environment.json");
@@ -167,7 +205,7 @@ async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args([
-            "installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout",
+            "installed_setup_installs_the_latest_pi_without_a_source_checkout",
             "--exact",
             "--ignored",
             "--nocapture",

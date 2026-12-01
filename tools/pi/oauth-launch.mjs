@@ -16,6 +16,23 @@ export function argumentsFor(argv) {
   return { ...options, args };
 }
 
+// Luuna runs the latest Pi release (ADR 0074); older than this is refused.
+export const PI_MIN_VERSION = "1.3.0";
+
+export function supportedVersion(version) {
+  const release = value => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(String(value ?? "").trim());
+    return match && match.slice(1).map(Number);
+  };
+  const found = release(version);
+  const minimum = release(PI_MIN_VERSION);
+  if (!found) return false;
+  for (let index = 0; index < 3; index++) {
+    if (found[index] !== minimum[index]) return found[index] > minimum[index];
+  }
+  return true;
+}
+
 export function validOpenaiOAuth(credential) {
   return credential?.type === "oauth" &&
     typeof credential.access === "string" && credential.access.length > 0 &&
@@ -53,7 +70,7 @@ export function credentialStore(shared, isolated) {
 export async function launch(argv) {
   const { authFile, piRoot, args } = argumentsFor(argv);
   const pkg = JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8"));
-  if (pkg.name !== "@earendil-works/pi-coding-agent" || pkg.version !== "1.3.0") throw new Error("Unsupported Pi package");
+  if (pkg.name !== "@earendil-works/pi-coding-agent" || !supportedVersion(pkg.version)) throw new Error("Unsupported Pi package");
   if (args.length === 1 && args[0] === "--version") {
     console.log(pkg.version);
     return;
@@ -70,7 +87,7 @@ export async function launch(argv) {
   const { ModelRuntime } = await moduleAt("core/model-runtime.js");
   const shared = AuthStorage.create(authFile);
   const create = ModelRuntime.create.bind(ModelRuntime);
-  // Pi's CLI does not expose a credential-store argument. Its pinned SDK
+  // Pi's CLI does not expose a credential-store argument. Its SDK
   // factory does; this narrow factory adapter keeps the normal CLI/RPC flow.
   ModelRuntime.create = options => create({ ...options,
     credentials: credentialStore(shared, AuthStorage.create(options?.authPath ?? join(agentDir, "auth.json"))),
@@ -90,7 +107,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await launch(process.argv.slice(2));
   } catch {
     // OAuth/network exceptions can contain token responses. Never print them.
-    console.error("Luuna OAuth worker unavailable; verify the pinned Pi installation and your OpenAI login with pi.");
+    console.error("Luuna OAuth worker unavailable; verify the Pi installation and your OpenAI login with pi.");
     process.exitCode = 1;
   }
 }

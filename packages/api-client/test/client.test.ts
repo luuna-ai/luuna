@@ -124,7 +124,7 @@ describe("local runtime connection", () => {
       { name: "git", required: true, status: "ok", detail: "git version 2.55.0" },
       { name: "api_token", required: false, status: "ok", detail: "LUUNA_API_TOKEN is configured (value not shown)" },
       { name: "provider_credentials", required: false, status: "warning", detail: "set but empty: ANTHROPIC_API_KEY (an empty variable configures nothing); no provider credential carries a value (model runs fail until one does)" },
-      { name: "pi", required: true, status: "missing", detail: "unsupported Pi version; expected 1.3.0" },
+      { name: "pi", required: true, status: "missing", detail: "unsupported Pi version; expected 1.3.0 or newer" },
     ] };
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(report), { headers: { "Content-Type": "application/json" } }));
     const signal = new AbortController().signal;

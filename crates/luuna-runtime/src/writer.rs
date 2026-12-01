@@ -23,9 +23,7 @@ use luuna_domain::{
     ManifestCheck, Operation, Permissions, PlanRevision, PlanTask, RunState, TaskRole, Ticket,
     TicketPurpose, TicketSource, TicketType, WorktreeLease, CANONICALIZATION, SCHEMA_VERSION,
 };
-use luuna_engine_pi::{
-    install_scope_guard, PiConfig, PiProcess, SessionProfile, WriterProfile, PI_VERSION,
-};
+use luuna_engine_pi::{install_scope_guard, PiConfig, PiProcess, SessionProfile, WriterProfile};
 use luuna_storage::{
     AttemptRecord, RepositoryRegistration, RunRecord, StorageError, TicketRevision,
 };
@@ -1551,6 +1549,10 @@ async fn schedule_writer(
         plan.component_context.as_ref(),
     )
     .await?;
+    // Provenance: the Pi release this writer will run (Luuna runs the latest, ADR 0074).
+    let pi_version =
+        luuna_engine_pi::known_version(&state.config.pi_program, &state.config.pi_launcher_args)
+            .await;
     let (run, attempt) = {
         let mut active = state.active.lock().map_err(internal)?;
         if inline_cancel.is_none() && active.contains_key(&run.id) {
@@ -1602,7 +1604,7 @@ async fn schedule_writer(
                 &run.id,
                 &task.id,
                 plan.budgets.max_attempts,
-                json!({"provider": provider, "model": model, "environment_fingerprint": fingerprint, "pi_version": PI_VERSION, "trigger": trigger, "repair_of": repair_hash}),
+                json!({"provider": provider, "model": model, "environment_fingerprint": fingerprint, "pi_version": pi_version, "trigger": trigger, "repair_of": repair_hash}),
             )
             .map_err(storage_error)?;
             (run, attempt)
@@ -3254,7 +3256,7 @@ pub(crate) async fn writer_worker(
     let _ = state.event(
         &job.run_id,
         "pi.spawned",
-        json!({"pid": process.pid(), "pi_version": PI_VERSION, "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
+        json!({"pid": process.pid(), "pi_version": process.version(), "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
     );
     let budgets = job.plan.budgets.clone();
     let previous_usage = match state

@@ -18,7 +18,7 @@ use axum::{
 };
 use fs2::FileExt;
 use luuna_domain::RunState;
-use luuna_engine_pi::{PiConfig, PiProcess, PI_VERSION};
+use luuna_engine_pi::{PiConfig, PiProcess, PI_MIN_VERSION};
 use luuna_executor::Executor;
 use luuna_git::GitInspector;
 use luuna_storage::{RunRecord, Store};
@@ -967,7 +967,7 @@ async fn health() -> Json<Value> {
     // `native_execution`: approved writers and required checks run with the
     // developer's host permissions; the tool-free demo is one run profile.
     Json(
-        json!({"status":"ok","pi_version":PI_VERSION,"pi_version_status":"required; checked on every run","native_execution":true,"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
+        json!({"status":"ok","pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
     )
 }
 
@@ -1515,7 +1515,7 @@ async fn run_worker(
                 run.revision,
                 RunState::Running,
                 "run.running",
-                json!({"pi_version":PI_VERSION}),
+                json!({"pi_version":luuna_engine_pi::last_version()}),
             )
             .map_err(internal)?;
         Ok(())
@@ -1561,7 +1561,7 @@ async fn run_worker(
         .event(
             &id,
             "pi.spawned",
-            json!({"pid":process.pid(),"pi_version":PI_VERSION,"provider_credentials":crate::doctor::provider_keys().configured}),
+            json!({"pid":process.pid(),"pi_version":process.version(),"provider_credentials":crate::doctor::provider_keys().configured}),
         )
         .is_err()
     {
