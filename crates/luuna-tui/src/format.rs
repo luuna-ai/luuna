@@ -968,7 +968,7 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                 let purpose = f(&card, "purpose")?;
                 let run = f(&card, "run_id")?;
                 lines.push(format!(
-                    "  [ticket] {} · {} · {} r{}{}{}",
+                    "  [ticket] {} · {} · {} r{}{}{}{}",
                     s(f(&card, "title")?),
                     s(f(&card, "project_id")?),
                     sid(f(&card, "ticket_id")?),
@@ -987,6 +987,11 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                         )
                     } else {
                         " · no plan yet".into()
+                    },
+                    if matches!(f(&card, "stale")?, J::Bool(true)) {
+                        " · stale: the ticket changed after this plan; plan again"
+                    } else {
+                        ""
                     }
                 ));
             }
