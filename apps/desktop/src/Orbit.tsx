@@ -3,7 +3,7 @@ import { viewInfo } from "./content/views";
 import { Box, Button, EmptyState, ErrorBanner, Loading, Page, Section, StatusLine, copyText, useNotify } from "@luuna/ui";
 import { ChooseProject } from "./Home";
 import type { View } from "./content/views";
-import { executionSummary } from "./orbit/orbit-model";
+import { executionSummary, isTidyPreview } from "./orbit/orbit-model";
 import { OrbitForms, RepositoryChoice } from "./orbit/OrbitForms";
 import { OrbitResults } from "./orbit/OrbitResults";
 import { SandboxPanel } from "./orbit/OrbitSandbox";
@@ -36,7 +36,7 @@ export function Orbit({ client, projectId: chosen, connectionEpoch = 0, refreshE
           </Section>
           {view && <Section id="orbit-actions-heading" title="Commands" className="orbit-actions">
             <RepositoryChoice view={view} selected={state.selected} parallel={state.parallel} disabled={busy} onSelected={state.setSelected} onParallel={state.setParallel} />
-            <OrbitForms key={view.project_id} view={view} disabled={busy} actions={state.actions} />
+            <OrbitForms key={view.project_id} view={view} disabled={busy} actions={state.actions} previewed={isTidyPreview(state.execution)} />
             <StatusLine className="orbit-live">{busy ? "Running in the selected repositories…" : state.execution ? executionSummary(state.execution) : ""}</StatusLine>
           </Section>}
           {state.execution && <Section id="orbit-results-heading" title="Latest results" className="orbit-results-section">

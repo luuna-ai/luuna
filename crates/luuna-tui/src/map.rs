@@ -252,12 +252,15 @@ pub const GROUPS: &[Group] = &[
         blurb: "Every repository of a project at once, and a shell that reaches only them (ADR 0036).",
         aliases: &["orbit"],
         note: "repos sandbox takes the project from the current folder only when nothing follows \
-               it; with a command after it, name the project first: repos sandbox <project> <command…>.",
+               it; with a command after it, name the project first: repos sandbox <project> <command…>. \
+               repos tidy shows what blocks a run; --stash, --ignore-untracked and --restore clear it \
+               without discarding anything (ADR 0079).",
         verbs: &[
             rt("list", "orbit"),
             rt("exec", "orbit-exec"),
             rt("run", "orbit-run"),
             rt("sync", "orbit-sync"),
+            rt("tidy", "orbit-tidy"),
             rt("sandbox", "sbx"),
         ],
     },

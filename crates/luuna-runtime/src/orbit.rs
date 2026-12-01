@@ -3,7 +3,9 @@
 //! their checkouts, run through the supervised executor or the hardened Git
 //! environment. Their results are returned and summarized as project events but
 //! are never evidence: nothing here records a `CheckResult` or satisfies a gate.
-//! The sandbox route computes the plan `luuna-sbx` applies.
+//! The sandbox route computes the plan `luuna-sbx` applies. Tidy (ADR 0079)
+//! is the one Orbit route that changes a checkout, and only by saving the
+//! developer's changes in a named stash or ignoring untracked output locally.
 use crate::{internal, projects::storage_error, ApiError, AppState};
 use axum::{
     extract::{Path, Query, State},
@@ -136,6 +138,41 @@ pub struct OrbitSync {
     pub repositories: Vec<String>,
     /// Fetch present checkouts (default true); missing ones are always cloned.
     pub fetch: Option<bool>,
+}
+
+/// What `POST .../orbit/tidy` does in each repository (ADR 0079).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TidyAction {
+    /// Show what blocks a run and what each action would do; change nothing.
+    #[default]
+    Preview,
+    /// Save every change outside `.luuna/` in a named stash.
+    Stash,
+    /// Ignore untracked paths in this checkout's `info/exclude` only.
+    IgnoreUntracked,
+    /// Bring back the newest tidy stash.
+    Restore,
+}
+
+impl TidyAction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Preview => "preview",
+            Self::Stash => "stash",
+            Self::IgnoreUntracked => "ignore-untracked",
+            Self::Restore => "restore",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitTidy {
+    #[serde(default)]
+    pub repositories: Vec<String>,
+    #[serde(default)]
+    pub action: TidyAction,
 }
 
 #[derive(Deserialize)]
@@ -755,6 +792,306 @@ pub async fn sync(
         results,
     };
     record(&state, &id, "orbit.synced", &execution)?;
+    Ok(Json(execution))
+}
+
+/// Preview lines shown per repository; the rest is counted.
+const TIDY_PREVIEW_LINES: usize = 40;
+
+fn change_summary(dirty: &DirtyState) -> String {
+    let mut parts = Vec::new();
+    for (count, what) in [
+        (dirty.staged, "staged"),
+        (dirty.unstaged, "unstaged"),
+        (dirty.untracked, "untracked"),
+        (dirty.conflicted, "conflicted"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {what}"));
+        }
+    }
+    let total = dirty.staged + dirty.unstaged + dirty.untracked + dirty.conflicted;
+    format!(
+        "{total} change{} ({})",
+        if total == 1 { "" } else { "s" },
+        parts.join(", ")
+    )
+}
+
+fn preview_excerpt(lines: &[String]) -> String {
+    let mut shown: Vec<String> = lines.iter().take(TIDY_PREVIEW_LINES).cloned().collect();
+    if lines.len() > TIDY_PREVIEW_LINES {
+        shown.push(format!("… and {} more", lines.len() - TIDY_PREVIEW_LINES));
+    }
+    shown.join("\n")
+}
+
+async fn tidy_one(
+    state: &AppState,
+    registration: &RepositoryRegistration,
+    action: TidyAction,
+    label: &str,
+) -> OrbitResult {
+    let started_at = now();
+    let id = registration.repository_id.as_str();
+    let result = |status, action: Option<&str>, reason: String, excerpt: String| {
+        let mut result = sync_result(id, status, action, Some(reason), started_at.clone());
+        result.stdout_excerpt = excerpt;
+        result
+    };
+    if !present(registration) {
+        return result(
+            OrbitStatus::Skipped,
+            None,
+            "the registered checkout is missing on this machine; orbit sync clones it".into(),
+            String::new(),
+        );
+    }
+    let root = PathBuf::from(&registration.local_path);
+    // Only the registered repository is ever changed.
+    match state.git.inspect(&root).await {
+        Ok(observation) => {
+            if let Err(error) = registration
+                .observation
+                .identity
+                .matches(&observation.identity)
+            {
+                return result(
+                    OrbitStatus::Blocked,
+                    None,
+                    format!("repository identity changed since registration ({error}); nothing was changed"),
+                    String::new(),
+                );
+            }
+        }
+        Err(error) => {
+            return result(OrbitStatus::Failed, None, error.to_string(), String::new());
+        }
+    }
+    let tidy = match state.git.tidy_state(&root).await {
+        Ok(tidy) => tidy,
+        Err(error) => return result(OrbitStatus::Failed, None, error.to_string(), String::new()),
+    };
+    let store_note = if tidy.store_changes > 0 {
+        format!(
+            " Luuna's own .luuna/ changes ({} path(s)) never block a run and are left as they are.",
+            tidy.store_changes
+        )
+    } else {
+        String::new()
+    };
+    let excerpt = preview_excerpt(&tidy.status);
+    if action == TidyAction::Restore {
+        let stashes = match state.git.tidy_stashes(&root).await {
+            Ok(stashes) => stashes,
+            Err(error) => {
+                return result(OrbitStatus::Failed, None, error.to_string(), String::new())
+            }
+        };
+        let Some(newest) = stashes.first() else {
+            return result(
+                OrbitStatus::Skipped,
+                Some("unchanged"),
+                "no stash made by lu repos tidy in this checkout".into(),
+                String::new(),
+            );
+        };
+        if let Some(operation) = tidy.in_progress {
+            return result(
+                OrbitStatus::Blocked,
+                None,
+                format!(
+                    "{operation} is in progress; finish or abort it, then restore. {} is kept",
+                    newest.subject
+                ),
+                excerpt,
+            );
+        }
+        return match state.git.restore_tidy_stash(&root, newest).await {
+            Ok(()) => result(
+                OrbitStatus::Succeeded,
+                Some("restored"),
+                format!(
+                    "restored {} ({}){}",
+                    newest.subject,
+                    &newest.commit[..newest.commit.len().min(12)],
+                    if stashes.len() > 1 {
+                        format!("; {} older tidy stash(es) remain", stashes.len() - 1)
+                    } else {
+                        String::new()
+                    }
+                ),
+                String::new(),
+            ),
+            Err(error) => result(
+                OrbitStatus::Failed,
+                None,
+                format!(
+                    "{error}. The stash is kept: commit or stash what is in the way, then restore again (or git stash apply {})",
+                    newest.commit
+                ),
+                excerpt,
+            ),
+        };
+    }
+    if let Some(operation) = tidy.in_progress {
+        return result(
+            OrbitStatus::Blocked,
+            None,
+            format!("{operation} is in progress; finish or abort it before a run. Nothing was changed.{store_note}"),
+            excerpt,
+        );
+    }
+    if tidy.dirty.conflicted > 0 {
+        return result(
+            OrbitStatus::Blocked,
+            None,
+            format!(
+                "{} conflicted path(s); resolve them first. Nothing was changed.{store_note}",
+                tidy.dirty.conflicted
+            ),
+            excerpt,
+        );
+    }
+    if tidy.dirty.is_clean() {
+        return result(
+            OrbitStatus::Succeeded,
+            Some("ready"),
+            format!("nothing blocks a run.{store_note}")
+                .trim_start()
+                .to_owned(),
+            String::new(),
+        );
+    }
+    let summary = change_summary(&tidy.dirty);
+    let tracked = tidy.dirty.staged + tidy.dirty.unstaged;
+    match action {
+        TidyAction::Preview => {
+            let mut options =
+                vec!["--stash saves them in a named stash (--restore brings them back)".to_owned()];
+            if tidy.dirty.untracked > 0 && tracked == 0 {
+                options.insert(
+                    0,
+                    "--ignore-untracked ignores them in this checkout only".to_owned(),
+                );
+            }
+            result(
+                OrbitStatus::Succeeded,
+                Some("needs tidy"),
+                format!("{summary} block a run: {}.{store_note}", options.join("; ")),
+                excerpt,
+            )
+        }
+        TidyAction::Stash => match state.git.stash_for_tidy(&root, label).await {
+            Ok(stash) => {
+                let left = state.git.code_changes(&root).await.ok();
+                let short = stash
+                    .as_deref()
+                    .map(|c| c[..c.len().min(12)].to_owned())
+                    .unwrap_or_default();
+                match left.filter(|d| !d.is_clean()) {
+                    Some(left) => result(
+                        OrbitStatus::Failed,
+                        stash.is_some().then_some("stashed"),
+                        format!(
+                            "stashed {summary} as {TIDY} {label} {short}, but {} remain; see git status",
+                            change_summary(&left),
+                            TIDY = luuna_git::TIDY_STASH_PREFIX
+                        ),
+                        excerpt,
+                    ),
+                    None => result(
+                        OrbitStatus::Succeeded,
+                        Some("stashed"),
+                        format!(
+                            "saved {summary} as \"{} {label}\" ({short}); bring them back with lu repos tidy --restore.{store_note}",
+                            luuna_git::TIDY_STASH_PREFIX
+                        ),
+                        excerpt,
+                    ),
+                }
+            }
+            Err(error) => result(
+                OrbitStatus::Failed,
+                None,
+                format!("{error}; nothing was stashed"),
+                excerpt,
+            ),
+        },
+        TidyAction::IgnoreUntracked => {
+            if tracked > 0 {
+                return result(
+                    OrbitStatus::Blocked,
+                    None,
+                    format!("{summary}: changes to tracked files cannot be ignored; commit them or use --stash. Nothing was changed.{store_note}"),
+                    excerpt,
+                );
+            }
+            let paths = match state.git.untracked_paths(&root).await {
+                Ok(paths) => paths,
+                Err(error) => return result(OrbitStatus::Failed, None, error.to_string(), excerpt),
+            };
+            match state.git.ignore_locally(&root, &paths, label).await {
+                Ok(file) => result(
+                    OrbitStatus::Succeeded,
+                    Some("ignored"),
+                    format!(
+                        "ignored {} untracked path(s) in {} (this checkout only, never committed; delete the lines to undo).{store_note}",
+                        paths.len(),
+                        file.display()
+                    ),
+                    paths.join("\n"),
+                ),
+                Err(error) => result(OrbitStatus::Failed, None, error.to_string(), excerpt),
+            }
+        }
+        TidyAction::Restore => unreachable!("handled above"),
+    }
+}
+
+/// `POST /api/v1/projects/{id}/orbit/tidy` (ADR 0079): get each checkout
+/// ready for a run without discarding anything. `preview` changes nothing;
+/// `stash`, `ignore_untracked` and `restore` are refused while a baseline or
+/// workflow of the project may be using its checkouts.
+pub async fn tidy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<OrbitTidy>,
+) -> Result<Json<OrbitExecution>, ApiError> {
+    let orbit = Orbit::load(&state, &id)?;
+    let selected = orbit.select(&request.repositories)?;
+    if request.action != TidyAction::Preview {
+        let active = state
+            .store
+            .lock()
+            .map_err(internal)?
+            .active_checkout_runs(&id)
+            .map_err(internal)?;
+        if let Some(run) = active.first() {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("run {run} may be using this project's checkouts; tidy changes nothing until it ends (lu run cancel {run} stops it)"),
+            ));
+        }
+    }
+    let label = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let started_at = now();
+    let mut results = Vec::new();
+    for registration in &selected {
+        results.push(tidy_one(&state, registration, request.action, &label).await);
+    }
+    let execution = OrbitExecution {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id: id.clone(),
+        kind: "tidy".into(),
+        command: vec![request.action.name().into()],
+        started_at,
+        finished_at: now(),
+        results,
+    };
+    if request.action != TidyAction::Preview {
+        record(&state, &id, "orbit.tidied", &execution)?;
+    }
     Ok(Json(execution))
 }
 

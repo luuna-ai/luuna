@@ -116,7 +116,12 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("components", "x", &["x"], "Components; Orbit: exec"),
     ("enable", "y", &["y"], "Enable components"),
     ("source", "o", &["o"], "Ticket source"),
-    ("confirm", "c", &["c"], "Confirm; reconcile; cancel the run"),
+    (
+        "confirm",
+        "c",
+        &["c"],
+        "Confirm; reconcile; cancel the run; Orbit: tidy",
+    ),
     ("go-run", "g", &["g"], "Open the run"),
     ("approve", "a", &["a"], "Approve the plan; run actions"),
     ("implement", "i", &["i"], "Implement the approved plan"),

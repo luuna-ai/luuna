@@ -2113,6 +2113,44 @@
       }
     },
     {
+      "id": "orbit.tidy",
+      "name": "orbit-tidy",
+      "action": "Orbit tidy",
+      "context": "project",
+      "failed": "orbit",
+      "detail": "Gets each checkout ready for a run (ADR 0079). Without a flag it only shows what blocks a baseline; Luuna's own .luuna/ changes never do. Nothing is discarded: --stash saves changes in a named stash that --restore brings back, and --ignore-untracked ignores untracked output in this checkout only.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "stash": {
+          "boolean": true,
+          "description": "save every change outside .luuna/ (staged, unstaged and untracked) in a named stash"
+        },
+        "ignore-untracked": {
+          "boolean": true,
+          "description": "ignore untracked paths in this checkout's .git/info/exclude (never committed)"
+        },
+        "restore": {
+          "boolean": true,
+          "description": "bring back the newest stash tidy made"
+        },
+        "repository": {
+          "repeat": true,
+          "description": "only this repository (repeatable; all when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "orbit.sandbox",
       "name": "sbx",
       "action": "Project sandbox",

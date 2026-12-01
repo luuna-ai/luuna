@@ -312,3 +312,143 @@ async fn orbit_reports_runs_and_sandboxes_a_projects_repositories() {
     // Events summarize outcomes and never carry output.
     assert!(!events.to_string().contains("app fixture"));
 }
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// ADR 0079: tidy previews, stashes (never `.luuna/`, never ignored files),
+/// restores exactly, and ignores untracked output in this checkout only.
+#[tokio::test]
+async fn tidy_sets_a_developers_changes_aside_and_brings_them_back() {
+    let harness = Harness::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let app = workspace.path().join("app");
+    repository(&app, "app");
+    fs::write(app.join(".gitignore"), "ignored.log\n").unwrap();
+    git(&app, &["add", ".gitignore"]);
+    git(&app, &["commit", "-q", "-m", "ignore"]);
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"id": "tidy", "name": "Tidy", "repositories": [
+            {"id": "app", "path": app.to_string_lossy()}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{view}");
+    let tidy = |action: &'static str| {
+        let harness = &harness;
+        async move {
+            harness
+                .request(
+                    "POST",
+                    "/api/v1/projects/tidy/orbit/tidy",
+                    Some(json!({"action": action})),
+                )
+                .await
+        }
+    };
+
+    // Clean, with only Luuna's own store changed: ready.
+    fs::create_dir_all(app.join(".luuna/missions")).unwrap();
+    fs::write(app.join(".luuna/missions/issue.json"), "{}").unwrap();
+    let (status, preview) = tidy("preview").await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["kind"], "tidy");
+    let result = &preview["results"][0];
+    assert_eq!(result["status"], "succeeded", "{preview}");
+    assert_eq!(result["action"], "ready", "{preview}");
+    assert!(
+        result["reason"].as_str().unwrap().contains(".luuna/"),
+        "{preview}"
+    );
+
+    // A developer's staged, unstaged and untracked work, plus ignored output.
+    fs::write(app.join("README.md"), "edited\n").unwrap();
+    fs::write(app.join("staged.txt"), "staged\n").unwrap();
+    git(&app, &["add", "staged.txt"]);
+    fs::write(app.join("notes.txt"), "untracked\n").unwrap();
+    fs::write(app.join("ignored.log"), "ignored\n").unwrap();
+    let (_, preview) = tidy("preview").await;
+    let result = &preview["results"][0];
+    assert_eq!(result["action"], "needs tidy", "{preview}");
+    let excerpt = result["stdout_excerpt"].as_str().unwrap();
+    assert!(
+        excerpt.contains("README.md")
+            && excerpt.contains("notes.txt")
+            && excerpt.contains("staged.txt"),
+        "{excerpt}"
+    );
+    assert!(!excerpt.contains(".luuna"), "{excerpt}");
+    // The preview changed nothing.
+    assert_eq!(
+        fs::read_to_string(app.join("README.md")).unwrap(),
+        "edited\n"
+    );
+
+    // Untracked-only ignore is refused while tracked files changed.
+    let (_, refused) = tidy("ignore_untracked").await;
+    assert_eq!(refused["results"][0]["status"], "blocked", "{refused}");
+
+    let (status, stashed) = tidy("stash").await;
+    assert_eq!(status, StatusCode::OK, "{stashed}");
+    assert_eq!(stashed["results"][0]["status"], "succeeded", "{stashed}");
+    assert_eq!(stashed["results"][0]["action"], "stashed", "{stashed}");
+    assert_eq!(
+        fs::read_to_string(app.join("README.md")).unwrap(),
+        "app fixture\n"
+    );
+    assert!(!app.join("notes.txt").exists());
+    assert!(!app.join("staged.txt").exists());
+    // Ignored files and Luuna's store stay where they are.
+    assert!(app.join("ignored.log").exists());
+    assert!(app.join(".luuna/missions/issue.json").exists());
+    assert!(git_out(&app, &["stash", "list"]).contains("luuna tidy"));
+    let (_, ready) = tidy("preview").await;
+    assert_eq!(ready["results"][0]["action"], "ready", "{ready}");
+
+    let (status, restored) = tidy("restore").await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored["results"][0]["action"], "restored", "{restored}");
+    assert_eq!(
+        fs::read_to_string(app.join("README.md")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        fs::read_to_string(app.join("notes.txt")).unwrap(),
+        "untracked\n"
+    );
+    // Staged work is staged again.
+    assert!(git_out(&app, &["diff", "--cached", "--name-only"]).contains("staged.txt"));
+    assert!(git_out(&app, &["stash", "list"]).is_empty());
+    let (_, nothing) = tidy("restore").await;
+    assert_eq!(nothing["results"][0]["status"], "skipped", "{nothing}");
+
+    // Untracked output only: ignored in this checkout, nothing committed.
+    git(&app, &["add", "-A", "--", ".", ":(exclude).luuna"]);
+    git(&app, &["commit", "-q", "-m", "work"]);
+    fs::create_dir_all(app.join("__pycache__")).unwrap();
+    fs::write(app.join("__pycache__/x.pyc"), "x").unwrap();
+    fs::write(app.join("report [1].txt"), "x").unwrap();
+    let (_, ignored) = tidy("ignore_untracked").await;
+    assert_eq!(ignored["results"][0]["action"], "ignored", "{ignored}");
+    let exclude = fs::read_to_string(app.join(".git/info/exclude")).unwrap();
+    assert!(
+        exclude.contains("/__pycache__/") && exclude.contains("/report \\[1\\].txt"),
+        "{exclude}"
+    );
+    let (_, ready) = tidy("preview").await;
+    assert_eq!(ready["results"][0]["action"], "ready", "{ready}");
+    assert!(git_out(
+        &app,
+        &["status", "--porcelain", "--", ".", ":(exclude).luuna"]
+    )
+    .is_empty());
+}

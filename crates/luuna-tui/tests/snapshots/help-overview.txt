@@ -191,6 +191,8 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                     it
   repos sync [project]              Clone missing checkouts from their registered remotes and fetch
                                     present ones
+  repos tidy [project]              Get checkouts ready for a run: preview, stash changes by name,
+                                    ignore untracked output locally, or restore
   repos sandbox [project]           Read the project sandbox plan and open a shell or agent that
                                     reaches only its repositories
 

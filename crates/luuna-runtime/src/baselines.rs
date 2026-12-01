@@ -355,8 +355,9 @@ pub(crate) fn reap_orphaned_checks(store: &mut Store) -> luuna_storage::Result<(
 }
 
 /// Why a checkout that is not an exact commit blocks a baseline, naming the
-/// paths. Untracked files alone are often output an earlier check wrote;
-/// Git-ignored files never count, so ignoring them resolves the block.
+/// paths and the `lu repos tidy` action that clears it (ADR 0079). Untracked
+/// files alone are often output an earlier check wrote; Git-ignored files
+/// never count, so ignoring them resolves the block. `.luuna/` never counts.
 fn dirty_checkout_reason(dirty: &DirtyState) -> String {
     let mut named = dirty
         .paths
@@ -371,12 +372,12 @@ fn dirty_checkout_reason(dirty: &DirtyState) -> String {
     }
     if dirty.staged + dirty.unstaged + dirty.conflicted == 0 {
         return format!(
-            "checkout is not at an exact commit: {} untracked path(s) ({named}); untracked files block a baseline even when an earlier check wrote them (build output, caches, reports): add them to .gitignore, since Git-ignored files never block a baseline, or remove them",
+            "checkout is not at an exact commit: {} untracked path(s) ({named}); untracked files block a baseline even when an earlier check wrote them (build output, caches, reports): add them to .gitignore, since Git-ignored files never block a baseline, or run lu repos tidy --ignore-untracked to ignore them in this checkout only",
             dirty.untracked
         );
     }
     format!(
-        "checkout is not at an exact commit: {} staged, {} unstaged, {} untracked and {} conflicted paths ({named}); commit or stash developer changes before running a baseline",
+        "checkout is not at an exact commit: {} staged, {} unstaged, {} untracked and {} conflicted paths ({named}); commit your changes, or run lu repos tidy --stash to set them aside in a named stash (lu repos tidy --restore brings them back)",
         dirty.staged, dirty.unstaged, dirty.untracked, dirty.conflicted
     )
 }
@@ -546,14 +547,31 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     };
 
     // A baseline binds to an exact commit; a dirty checkout is not that commit.
-    // Decided before any probe so nothing repository-controlled runs for a
-    // checkout or profile the baseline would refuse anyway.
+    // Luuna's own `.luuna/` store is not code a check reads, so its changes
+    // never count (ADR 0079). Decided before any probe so nothing
+    // repository-controlled runs for a checkout or profile the baseline would
+    // refuse anyway.
+    let code_dirty = if observation.dirty.is_clean() {
+        observation.dirty.clone()
+    } else {
+        match state.git.code_changes(&root).await {
+            Ok(dirty) => dirty,
+            Err(error) => {
+                fail(
+                    &state,
+                    format!("repository inspection failed: {error}"),
+                    None,
+                );
+                return;
+            }
+        }
+    };
     let blocked_reason = if job.execution == ExecutionProfile::Container {
         Some(
             "container execution profile is not implemented; only native execution runs".to_owned(),
         )
-    } else if !observation.dirty.is_clean() {
-        Some(dirty_checkout_reason(&observation.dirty))
+    } else if !code_dirty.is_clean() {
+        Some(dirty_checkout_reason(&code_dirty))
     } else if job.required.is_empty() {
         Some("manifest declares no required check for this repository".to_owned())
     } else {
@@ -753,13 +771,27 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     if status == BaselineStatus::Passed {
         match state.git.inspect(&root).await {
             Ok(after) => {
+                // `.luuna/` changes made while checks ran leave the code as
+                // it was (ADR 0079); a moved HEAD never does.
+                let code = if after.dirty.is_clean() {
+                    Ok(after.dirty.clone())
+                } else {
+                    state.git.code_changes(&root).await
+                };
                 if after.head_commit != identity.commit {
                     drift = Some(format!(
                         "HEAD moved from {} to {} while checks ran",
                         identity.commit, after.head_commit
                     ));
-                } else if after.dirty.staged + after.dirty.unstaged + after.dirty.conflicted > 0 {
-                    let dirty = &after.dirty;
+                } else if let Err(error) = &code {
+                    drift = Some(format!(
+                        "repository could not be re-inspected after the checks: {error}"
+                    ));
+                } else if let Some(dirty) = code
+                    .as_ref()
+                    .ok()
+                    .filter(|d| d.staged + d.unstaged + d.conflicted > 0)
+                {
                     drift = Some(format!(
                         "tracked files were modified while checks ran: {} staged, {} unstaged and {} conflicted paths",
                         dirty.staged, dirty.unstaged, dirty.conflicted

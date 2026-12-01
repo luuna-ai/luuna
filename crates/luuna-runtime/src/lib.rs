@@ -886,6 +886,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/projects/{id}/orbit/exec", post(orbit::exec))
         .route("/api/v1/projects/{id}/orbit/run", post(orbit::run))
         .route("/api/v1/projects/{id}/orbit/sync", post(orbit::sync))
+        .route("/api/v1/projects/{id}/orbit/tidy", post(orbit::tidy))
         .route("/api/v1/projects/{id}/orbit/sandbox", get(orbit::sandbox))
         .route(
             "/api/v1/projects/{id}/baselines",

@@ -840,6 +840,48 @@ async fn a_second_baseline_for_a_repository_is_refused_while_one_runs() {
     harness.terminal(&next).await;
 }
 
+/// ADR 0079: Luuna's own `.luuna/` store never blocks a baseline; the
+/// developer's changes do, and the reason names the tidy action that clears them.
+#[tokio::test]
+async fn luunas_own_store_changes_never_block_a_baseline() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm("fixture", 0, vec![check("ok", "print('ok')", true, 30)])
+        .await;
+    fs::create_dir_all(repo.path().join(".luuna/missions")).unwrap();
+    fs::write(repo.path().join(".luuna/missions/issue.json"), "{}").unwrap();
+    let first = harness.baseline("fixture", false).await;
+    let first = first["id"].as_str().unwrap().to_owned();
+    assert_eq!(harness.terminal(&first).await["state"], "completed");
+
+    fs::write(repo.path().join("work.txt"), "mine").unwrap();
+    let second = harness.baseline("fixture", false).await;
+    let second = second["id"].as_str().unwrap().to_owned();
+    assert_eq!(harness.terminal(&second).await["state"], "failed");
+    let (_, baselines) = harness
+        .request("GET", "/api/v1/projects/fixture/baselines", None)
+        .await;
+    let blocked = baselines
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["run_id"] == second)
+        .unwrap();
+    assert_eq!(blocked["status"], "blocked");
+    let reason = blocked["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("work.txt") && !reason.contains(".luuna"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("lu repos tidy --ignore-untracked"),
+        "{reason}"
+    );
+}
+
 #[tokio::test]
 async fn untracked_output_of_an_earlier_baseline_is_named_and_ignoring_it_resolves_the_block() {
     let harness = Harness::new();

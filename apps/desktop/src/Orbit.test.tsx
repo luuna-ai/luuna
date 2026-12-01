@@ -5,7 +5,7 @@ import type { OrbitExecution, OrbitView, SandboxPlan } from "@luuna/api-client";
 import { orbitTone } from "@luuna/ui";
 import { Orbit } from "./Orbit";
 import { OrbitForms } from "./orbit/OrbitForms";
-import { dirtyText, executionSummary, execRequest, orbitActions, tailPath, upstreamText } from "./orbit/orbit-model";
+import { dirtyText, executionSummary, execRequest, isTidyPreview, orbitActions, tailPath, upstreamText } from "./orbit/orbit-model";
 import { OrbitResults } from "./orbit/OrbitResults";
 import { SandboxPanel } from "./orbit/OrbitSandbox";
 import { OrbitStatusTable } from "./orbit/OrbitStatus";
@@ -39,6 +39,7 @@ function mockClient() {
     orbitExec: vi.fn(async () => execution),
     orbitRun: vi.fn(async () => execution),
     orbitSync: vi.fn(async () => execution),
+    orbitTidy: vi.fn(async () => execution),
     orbitSandbox: vi.fn(async () => plan),
   };
 }
@@ -74,6 +75,18 @@ describe("Orbit requests", () => {
     expect(client.orbitSync).toHaveBeenCalledWith("luuna", { fetch: true }, undefined);
     await orbitActions.sync(client, "luuna", false, ["atlas"], all);
     expect(client.orbitSync).toHaveBeenLastCalledWith("luuna", { fetch: false, repositories: ["atlas"] }, undefined);
+  });
+
+  test("tidy sends the action and the selection; only a tidy preview unlocks the actions", async () => {
+    const client = mockClient();
+    await orbitActions.tidy(client, "luuna", "preview", all, all);
+    expect(client.orbitTidy).toHaveBeenCalledWith("luuna", { action: "preview" }, undefined);
+    await orbitActions.tidy(client, "luuna", "stash", ["atlas"], all);
+    expect(client.orbitTidy).toHaveBeenLastCalledWith("luuna", { action: "stash", repositories: ["atlas"] }, undefined);
+    expect(isTidyPreview(null)).toBe(false);
+    expect(isTidyPreview({ ...execution, kind: "tidy", command: ["preview"] })).toBe(true);
+    expect(isTidyPreview({ ...execution, kind: "tidy", command: ["stash"] })).toBe(false);
+    expect(isTidyPreview({ ...execution, kind: "sync", command: ["sync"] })).toBe(false);
   });
 
   test("the sandbox plan is read with the chosen network", async () => {
@@ -134,8 +147,8 @@ describe("Orbit rendering", () => {
   });
 
   test("the forms carry their catalog markers and the sync fetch toggle starts on", () => {
-    const html = renderToStaticMarkup(<OrbitForms view={view} disabled={false} actions={{ exec: () => undefined, run: () => undefined, sync: () => undefined }} />);
-    for (const id of ["orbit.exec", "orbit.run", "orbit.sync"]) expect(html).toContain(`data-capability="${id}"`);
+    const html = renderToStaticMarkup(<OrbitForms view={view} disabled={false} actions={{ exec: () => undefined, run: () => undefined, sync: () => undefined, tidy: () => undefined }} />);
+    for (const id of ["orbit.exec", "orbit.run", "orbit.sync", "orbit.tidy"]) expect(html).toContain(`data-capability="${id}"`);
     expect(html).toMatch(/<input type="checkbox" id="[^"]+" name="fetch-present-checkouts" checked=""\/> Fetch present checkouts/);
     expect(html).toContain('<option value="test" selected="">test</option><option value="lint">lint</option>');
     const page = renderToStaticMarkup(<Orbit client={null} projectId={null} />);

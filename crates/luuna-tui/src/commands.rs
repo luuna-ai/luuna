@@ -1935,6 +1935,47 @@ pub async fn run(
                 .post(&format!("/projects/{}/orbit/sync", e(0)), Some(&request), s)
                 .await
         }
+        // `lu repos tidy` (ADR 0079): a preview unless one action flag is given. The command line's
+        // flag is the confirmation; the workbench shows the preview and asks y or n first.
+        "orbit.tidy" => {
+            let chosen: Vec<&str> = [
+                ("stash", "stash"),
+                ("ignore-untracked", "ignore_untracked"),
+                ("restore", "restore"),
+            ]
+            .into_iter()
+            .filter(|(flag, _)| input.truthy(flag))
+            .map(|(_, action)| action)
+            .collect();
+            if chosen.len() > 1 {
+                return Err(usage_error(
+                    "Choose one of --stash, --ignore-untracked and --restore.",
+                ));
+            }
+            let path = format!("/projects/{}/orbit/tidy", e(0));
+            let mut request = J::obj();
+            selected_repositories(input, &mut request);
+            let mut preview = request.clone();
+            preview.set("action", J::str("preview"));
+            let Some(action) = chosen.first() else {
+                return client.post(&path, Some(&preview), s).await;
+            };
+            if io.interactive() {
+                let shown = client.post(&path, Some(&preview), s).await?;
+                let text = crate::format::format_orbit_execution(&shown, false)
+                    .map_err(|_| Failure::type_error())?;
+                let question = match *action {
+                    "stash" => "Save these changes in a named stash? lu repos tidy --restore brings them back.",
+                    "ignore_untracked" => "Ignore these untracked paths in this checkout only (.git/info/exclude)?",
+                    _ => "Bring back the newest stash tidy made?",
+                };
+                if !io.confirm(format!("{text}\n\n{question}")).await? {
+                    return Ok(shown);
+                }
+            }
+            request.set("action", J::str(*action));
+            client.post(&path, Some(&request), s).await
+        }
         // `lu sbx <project> [-- command ...]`: the runtime's plan, applied by the native launcher with
         // the terminal attached. --plan-only (or --json) prints the plan instead of opening the sandbox.
         "orbit.sandbox" => {
@@ -2529,7 +2570,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 80);
+        assert_eq!(table.commands.len(), 81);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

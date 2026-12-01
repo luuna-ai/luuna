@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { LuunaClient, OrbitExecution, OrbitView, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
+import type { LuunaClient, OrbitExecution, OrbitTidyAction, OrbitView, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
 import { actionFailure, describeFailure } from "../failures";
 import { orbitActions } from "./orbit-model";
 
@@ -92,6 +92,7 @@ export function useOrbit(client: LuunaClient | null, projectId: string | null, c
     exec: (line: string, timeout: string) => void act("Run in every repository", (signal) => orbitActions.exec(client!, projectId!, { line, timeout, selected, all, parallel }, signal)),
     run: (recipe: string) => void act("Recipe run", (signal) => orbitActions.run(client!, projectId!, recipe, selected, all, parallel, signal)),
     sync: (fetch: boolean) => void act("Sync", (signal) => orbitActions.sync(client!, projectId!, fetch, selected, all, signal)),
+    tidy: (action: OrbitTidyAction) => void act("Tidy", (signal) => orbitActions.tidy(client!, projectId!, action, selected, all, signal)),
   };
 
   return {
