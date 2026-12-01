@@ -3,8 +3,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   luuna-tui prompts list [project]          List Beacon prompts and versions
   luuna-tui prompts save [project] <name> <body>
                                             Save a Beacon prompt version
-  luuna-tui prompts render [project] <name> <version>
+  luuna-tui prompts render [project] <name> [version]
                                             Render an exact Beacon prompt version
+  luuna-tui prompts query                   List prompts with filters: status, tag, extends, mixin
   luuna-tui prompts create                  Create a structured prompt (sections, inheritance,
                                             mixins)
   luuna-tui prompts update <name>           Change a structured prompt; records a new version

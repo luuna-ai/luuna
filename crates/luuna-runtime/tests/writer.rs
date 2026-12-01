@@ -813,6 +813,49 @@ async fn stale_or_missing_approval_base_recipe_baseline_and_repository_are_refus
 }
 
 #[tokio::test]
+async fn store_only_commits_after_the_base_do_not_move_it() {
+    // Luuna commits its own .luuna/ changes (ADR 0068), and a component `sync` does the same.
+    // Those carry tickets, memory and prompts, never code, so the plan's base still holds
+    // (ADR 0077). The candidate is still built from the planned base.
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    ready(&harness, repo.path()).await;
+    let base = git(repo.path(), &["rev-parse", "HEAD"]);
+    let ticket = harness.ticket("write_in_scope").await;
+    let opened = harness
+        .plan(ticket["id"].as_str().unwrap(), json!({}))
+        .await;
+    harness.approve(&opened["plan"]).await;
+    let run_id = opened["run"]["id"].as_str().unwrap().to_owned();
+    fs::create_dir_all(repo.path().join(".luuna/missions")).unwrap();
+    fs::write(repo.path().join(".luuna/missions/issues.jsonl"), "{}\n").unwrap();
+    fs::write(
+        repo.path().join(".gitattributes"),
+        ".luuna/missions/issues.jsonl merge=union\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "--", ".luuna", ".gitattributes"]);
+    git(
+        repo.path(),
+        &["commit", "-q", "-m", "luuna: missions create"],
+    );
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), base);
+    let (status, body) = harness.implement(&run_id).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let settled = harness.settled(&run_id).await;
+    assert_eq!(settled["state"], "validating", "{settled}");
+    let (_, leases) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/worktrees"), None)
+        .await;
+    let worktree = leases[0]["path"].as_str().unwrap();
+    assert_eq!(
+        git(Path::new(worktree), &["rev-parse", "HEAD~1"]),
+        base,
+        "the candidate is built on the planned base, not on the store commit"
+    );
+}
+
+#[tokio::test]
 async fn out_of_scope_changes_are_rejected_and_the_worktree_is_preserved() {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();

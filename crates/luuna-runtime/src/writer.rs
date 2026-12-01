@@ -1496,7 +1496,7 @@ async fn schedule_writer(
         .get(&task.repository_id)
         .cloned()
         .unwrap_or_default();
-    if observation.head_commit != base {
+    if !crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await {
         return Err(conflict(format!(
             "repository HEAD {} is no longer the planned base {}; re-confirm the manifest and re-plan",
             observation.head_commit, base

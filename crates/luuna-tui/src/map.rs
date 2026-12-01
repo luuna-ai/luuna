@@ -115,6 +115,7 @@ pub const GROUPS: &[Group] = &[
             rt("edit", "edit-ticket"),
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
+            missions("query", &["list"], "", "List issues with filters: status, type, label, priority, assignee"),
             missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
             missions("ready", &["ready"], "", "Open issues with no unresolved blockers"),
             missions("blocked", &["blocked"], "", "Issues waiting on a blocker"),
@@ -214,6 +215,7 @@ pub const GROUPS: &[Group] = &[
             rt("list", "prompts"),
             rt("save", "save-prompt"),
             rt("render", "render-prompt"),
+            beacon("query", &["list"], "", "List prompts with filters: status, tag, extends, mixin"),
             beacon("create", &["create"], "", "Create a structured prompt (sections, inheritance, mixins)"),
             beacon("update", &["update"], " <name>", "Change a structured prompt; records a new version"),
             beacon("show", &["show"], " <name>[@version]", "Show a prompt"),
@@ -597,16 +599,21 @@ mod tests {
             }
         }
         // The component commands whose job a runtime verb does are not mapped (ADR 0076).
-        for (component, command) in [
-            ("missions", "list"),
-            ("missions", "create"),
-            ("beacon", "list"),
-            ("beacon", "render"),
-        ] {
+        for (component, command) in [("missions", "create"), ("beacon", "render")] {
             assert!(
                 !seen.contains(&(component, command)),
                 "{component} {command} is mapped"
             );
+        }
+        // A filtered listing is its own job: the runtime keeps `list`, the store's filters
+        // are `query`, as in `memory query` (ADR 0077).
+        for group in ["tickets", "memory", "prompts"] {
+            let verb = super::group(group).unwrap().verb("query").unwrap();
+            assert!(matches!(verb.target, Target::Component { .. }));
+            assert!(matches!(
+                super::group(group).unwrap().verb("list").unwrap().target,
+                Target::Runtime(_)
+            ));
         }
     }
 

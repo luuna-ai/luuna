@@ -223,6 +223,80 @@ impl GitInspector {
         Ok(StoreCommit::Committed(commit))
     }
 
+    /// Whether `head` differs from `base` only by Luuna's own store commits:
+    /// `base` is an ancestor of `head`, and every path changed between them is
+    /// under `.luuna/`, or is `.gitattributes` gaining only `.luuna/` lines.
+    /// Those are the commits [`Self::commit_store`] makes, so a plan made at
+    /// `base` has seen every change a developer made. Read-only.
+    pub async fn store_only_since(
+        &self,
+        root: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<bool, GitError> {
+        if base == head {
+            return Ok(true);
+        }
+        let ancestor = self
+            .store_git(
+                root,
+                &["merge-base", "--is-ancestor", base, head],
+                &[],
+                None,
+            )
+            .await?;
+        if ancestor.status != Some(0) {
+            return Ok(false);
+        }
+        let changed = self
+            .store_git(
+                root,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    base,
+                    head,
+                    "--",
+                ],
+                &[],
+                None,
+            )
+            .await?;
+        if changed.status != Some(0) {
+            return Ok(false);
+        }
+        let store = format!("{STORE_PATH}/");
+        for path in changed.stdout.split(|byte| *byte == 0) {
+            if path.is_empty() || path.starts_with(store.as_bytes()) {
+                continue;
+            }
+            if path != ATTRIBUTES.as_bytes() {
+                return Ok(false);
+            }
+            let blob = |commit: &str| format!("{commit}:{ATTRIBUTES}");
+            let before = self
+                .store_git(root, &["cat-file", "blob", &blob(base)], &[], None)
+                .await?;
+            let after = self
+                .store_git(root, &["cat-file", "blob", &blob(head)], &[], None)
+                .await?;
+            if after.status != Some(0) {
+                return Ok(false);
+            }
+            let before = (before.status == Some(0))
+                .then(|| String::from_utf8_lossy(&before.stdout).into_owned());
+            if !only_store_attribute_lines(
+                before.as_deref(),
+                &String::from_utf8_lossy(&after.stdout),
+            ) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether `.gitattributes` should be committed with the stores.
     async fn store_attributes(&self, root: &Path, head: Option<&str>) -> Result<bool, GitError> {
         let path = root.join(ATTRIBUTES);

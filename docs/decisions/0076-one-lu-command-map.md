@@ -1,6 +1,6 @@
 # ADR 0076: One `lu`, one command map
 
-Date: 2026-12-01. Status: accepted (owner's request in the project thread). Amends [ADR 0056](0056-command-groups.md) (command groups). Keeps [ADR 0074](0074-one-project-per-window.md) for flat commands.
+Date: 2026-12-01. Status: accepted (owner's request in the project thread). Amends [ADR 0056](0056-command-groups.md) (command groups). Keeps [ADR 0074](0074-one-project-per-window.md) for flat commands. Amended by [ADR 0077](0077-store-commits-and-full-lu-reach.md): `tickets query` and `prompts query` run the Missions and Beacon filtered listings, `prompts render` takes an optional version, and grouped argument errors name the grouped verb.
 
 ## Context
 

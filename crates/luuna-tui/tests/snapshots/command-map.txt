@@ -5,6 +5,7 @@ tickets (also ticket)
   tickets edit             -> runtime edit-ticket
   tickets source           -> runtime ticket-source
   tickets reconcile        -> runtime reconcile-ticket
+  tickets query            -> missions list
   tickets show-issue       -> missions show
   tickets ready            -> missions ready
   tickets blocked          -> missions blocked
@@ -70,6 +71,7 @@ prompts (also prompt)
   prompts list             -> runtime prompts
   prompts save             -> runtime save-prompt
   prompts render           -> runtime render-prompt
+  prompts query            -> beacon list
   prompts create           -> beacon create
   prompts update           -> beacon update
   prompts show             -> beacon show

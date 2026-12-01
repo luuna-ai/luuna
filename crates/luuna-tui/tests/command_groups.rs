@@ -284,7 +284,7 @@ fn a_missing_project_is_the_current_folders_project() {
     let message = String::from_utf8_lossy(&refused.stderr);
     assert!(
         message.contains("not inside a registered project")
-            && message.contains("name the project: tickets list [project]"),
+            && message.contains("name the project: luuna-tui tickets list [project]"),
         "{message}"
     );
     assert!(mock.take().iter().all(lookup));
@@ -313,7 +313,14 @@ fn a_missing_project_is_the_current_folders_project() {
         TOKEN,
     );
     assert_eq!(named_short.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&named_short.stderr).contains("needs 3 argument"));
+    // The usage error names the grouped verb as typed, never the hidden flat name.
+    let short = String::from_utf8_lossy(&named_short.stderr);
+    assert!(
+        short.contains("luuna-tui memory forget is missing <hash>")
+            && short.contains("Usage: luuna-tui memory forget [project] <memory-id> <hash>")
+            && !short.contains("forget <project>"),
+        "{short}"
+    );
     assert!(mock
         .take()
         .iter()

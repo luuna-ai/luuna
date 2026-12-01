@@ -1,6 +1,6 @@
 # ADR 0068: Commit repository store changes
 
-Date: 2026-11-26. Status: accepted. The owner chose on 2026-11-26 that Luuna commits its own `.luuna/` changes. This record narrows [ADR 0061](0061-repository-store-mode.md) decision 4 and [ADR 0067](0067-repository-store-by-default.md) decision 4, both of which said the runtime never stages or commits in a checkout. It builds on [ADR 0003](0003-ticket-authority.md).
+Date: 2026-11-26. Status: accepted. The owner chose on 2026-11-26 that Luuna commits its own `.luuna/` changes. This record narrows [ADR 0061](0061-repository-store-mode.md) decision 4 and [ADR 0067](0067-repository-store-by-default.md) decision 4, both of which said the runtime never stages or commits in a checkout. It builds on [ADR 0003](0003-ticket-authority.md). Narrowed by [ADR 0077](0077-store-commits-and-full-lu-reach.md): commits that change only `.luuna/` do not move a plan's base.
 
 ## Decision
 
