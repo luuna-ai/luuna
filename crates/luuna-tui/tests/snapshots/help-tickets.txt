@@ -9,6 +9,8 @@ TICKETS
                                             the earlier revision become stale
   luuna-tui tickets source <ticket>         Show a ticket's source identity and reconciliation state
   luuna-tui tickets reconcile <ticket>      Reconcile a ticket edited outside Luuna
+  luuna-tui tickets query                   List issues with filters: status, type, label, priority,
+                                            assignee
   luuna-tui tickets show-issue <issue> [issues...]
                                             Show Missions issues by their store id
   luuna-tui tickets ready                   Open issues with no unresolved blockers

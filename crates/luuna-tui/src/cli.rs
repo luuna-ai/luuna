@@ -452,7 +452,8 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
                     name = Some(flat.to_owned());
                     rest.remove(0);
                     grouped = true;
-                    grouped_usage = help_command(flat).map(|c| help::grouped_usage(group, verb, c));
+                    grouped_usage = help_command(flat)
+                        .map(|c| format!("{program} {}", help::grouped_usage(group, verb, c)));
                 }
                 map::Target::Component {
                     component,
@@ -676,12 +677,89 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
             }
         }
     }
+    if grouped {
+        let shown = grouped_usage.clone().unwrap_or_else(|| usage(command));
+        // `lu prompts render <name>` with no version renders the latest one.
+        if command.name == "render-prompt" && input.args.len() == 2 {
+            match latest_prompt_version(&client, &io, &program, &input.args[0], &input.args[1])
+                .await
+            {
+                Ok(version) => input.args.push(version),
+                Err(message) => {
+                    err(&format!("{message}\n"));
+                    interrupt.abort();
+                    return Next::Exit(1);
+                }
+            }
+        }
+        // Argument errors name the grouped verb the developer typed, never the hidden flat name.
+        if let Some(message) = grouped_argument_error(command, &input, &shown) {
+            err(&format!("{message}\n"));
+            interrupt.abort();
+            return Next::Exit(2);
+        }
+    }
     let code = run_command(
         command, &input, &client, &io, json, colour, &mut out, &mut err,
     )
     .await;
     interrupt.abort();
     Next::Exit(code)
+}
+
+/// A grouped verb's missing or extra arguments, worded with the verb as typed: `shown` is its
+/// usage line (`lu tickets show <ticket>`). None when the count is right.
+fn grouped_argument_error(command: &Command, input: &Input, shown: &str) -> Option<String> {
+    let verb = shown
+        .split(" <")
+        .next()
+        .unwrap_or(shown)
+        .split(" [")
+        .next()
+        .unwrap_or(shown);
+    let expected = command.args.len();
+    if input.args.len() < expected {
+        let missing = command.args[input.args.len()..]
+            .iter()
+            .map(|a| format!("<{}>", a.name))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(format!("{verb} is missing {missing}. Usage: {shown}"));
+    }
+    if input.args.len() > expected && !command.rest {
+        return Some(format!(
+            "{verb} got more arguments than it takes; unexpected: {}. Usage: {shown}",
+            input.args[expected..].join(" ")
+        ));
+    }
+    None
+}
+
+/// The newest version of a project's prompt, for `prompts render <name>` without a version.
+async fn latest_prompt_version(
+    client: &Client,
+    io: &dyn Io,
+    program: &str,
+    project: &str,
+    name: &str,
+) -> Result<String, String> {
+    let listed = client
+        .get(
+            &format!(
+                "/projects/{}/prompts",
+                crate::client::encode_component(project)
+            ),
+            &io.signal(),
+        )
+        .await
+        .map_err(|failure| explain_failure("Prompt listing", &failure))?;
+    listed
+        .items()
+        .iter()
+        .find(|p| p.get("name").js() == name)
+        .map(|p| p.get("version").js())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("No prompt named {name} in project {project}. See the names with: {program} prompts list"))
 }
 
 /// The project a grouped runtime verb runs on when none is named (ADR 0076): the project whose

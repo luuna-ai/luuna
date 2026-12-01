@@ -78,6 +78,9 @@ fn grouped_positional(command: &Command) -> String {
         .map(|(i, a)| {
             if i == 0 && a.name == "project" {
                 "[project]".to_string()
+            } else if command.name == "render-prompt" && a.name == "version" {
+                // `prompts render` renders the latest version when none is given.
+                "[version]".to_string()
             } else {
                 format!("<{}>", a.name)
             }
@@ -780,6 +783,12 @@ pub fn grouped_usage(group: &Group, verb: &map::Verb, command: &Command) -> Stri
     } else {
         rest.to_string()
     };
+    // The grouped `prompts render` renders the latest version when none is given.
+    let rest = if command.name == "render-prompt" {
+        rest.replacen("<version>", "[version]", 1)
+    } else {
+        rest
+    };
     format!("{} {}{rest}", group.word, verb.word)
 }
 
@@ -806,6 +815,9 @@ pub fn grouped_command_help(
                 if index == 0 && project {
                     line = line.replacen("<project>", "[project]", 1);
                 }
+                if index == 0 && command.name == "render-prompt" {
+                    line = line.replacen("<version>", "[version]", 1);
+                }
                 break;
             }
         }
@@ -814,6 +826,13 @@ pub fn grouped_command_help(
     let mut text = out.join("\n");
     if page.ends_with('\n') {
         text.push('\n');
+    }
+    if command.name == "render-prompt" {
+        text = text.replacen(
+            "<version>  prompt version",
+            "[version]  prompt version; the latest when left out",
+            1,
+        );
     }
     if project {
         text = text.replacen(

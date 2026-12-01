@@ -58,6 +58,8 @@ TICKETS
                                     earlier revision become stale
   tickets source <ticket>           Show a ticket's source identity and reconciliation state
   tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
+  tickets query                     List issues with filters: status, type, label, priority,
+                                    assignee
   tickets show-issue <issue> [issues...]
                                     Show Missions issues by their store id
   tickets ready                     Open issues with no unresolved blockers
@@ -143,8 +145,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts list [project]            List Beacon prompts and versions
   prompts save [project] <name> <body>
                                     Save a Beacon prompt version
-  prompts render [project] <name> <version>
+  prompts render [project] <name> [version]
                                     Render an exact Beacon prompt version
+  prompts query                     List prompts with filters: status, tag, extends, mixin
   prompts create                    Create a structured prompt (sections, inheritance, mixins)
   prompts update <name>             Change a structured prompt; records a new version
   prompts show <name>[@version]     Show a prompt

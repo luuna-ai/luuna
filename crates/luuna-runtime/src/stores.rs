@@ -294,6 +294,26 @@ const WRITES: [&str; 8] = [
     "create", "update", "block", "add", "record", "edit", "delete", "schema",
 ];
 
+/// Whether a checkout at `head` is still at a plan's `base` (ADR 0068, 0077):
+/// the same commit, or `base` followed only by commits that change `.luuna/`
+/// (Luuna's own store commits, or a component `sync`). Those carry tickets,
+/// memory and prompts, never code the plan has not seen, so they must not
+/// force a re-confirmed manifest and a new plan. Anything else, or a git
+/// failure, is a moved HEAD.
+pub(crate) async fn at_planned_base(state: &AppState, root: &Path, base: &str, head: &str) -> bool {
+    if head == base {
+        return true;
+    }
+    if base.is_empty() {
+        return false;
+    }
+    state
+        .git
+        .store_only_since(root, base, head)
+        .await
+        .unwrap_or(false)
+}
+
 /// One commit at a time across the runtime, so two store changes never race
 /// on the same branch.
 static COMMITS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

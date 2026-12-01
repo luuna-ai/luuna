@@ -222,7 +222,7 @@ pub(crate) async fn implement_graph(
             .get(repository_id)
             .cloned()
             .unwrap_or_default();
-        if observation.head_commit != base {
+        if !crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await {
             return Err(conflict(format!(
                 "repository {repository_id} HEAD {} is no longer the planned base {base}; re-confirm the manifest and re-plan",
                 observation.head_commit

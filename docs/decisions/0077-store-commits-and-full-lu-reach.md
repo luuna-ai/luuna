@@ -1,0 +1,35 @@
+# ADR 0077: Store commits keep a plan's base, and every component job is reachable from lu
+
+Date: 2026-12-01. Status: accepted. The owner asked for a check that every Missions, Atlas and Beacon capability works through `lu` against a running runtime. This record holds what that check found and changed. It narrows [ADR 0068](0068-commit-repository-store-changes.md) and amends [ADR 0076](0076-one-lu-command-map.md).
+
+## Context
+
+Every `lu tickets`, `lu memory`, `lu prompts`, `lu repos`, `lu plan` and `lu run` verb was run against a disposable runtime (mock Pi) on a repository-mode project, together with the agent hooks that `lu tickets setup claude` and `lu memory setup claude` install and the hidden component names. Four things did not hold:
+
+1. **Implementing an approved plan was refused in repository mode.** A plan binds to the base commit its manifest was confirmed at. Under ADR 0068, Luuna commits each ticket, memory and prompt change to `.luuna/`, so HEAD moves as soon as components are enabled or a ticket is created. `lu run implement` then refused with "repository HEAD … is no longer the planned base … re-confirm the manifest and re-plan", and re-confirming could not help because the next store write moved HEAD again. A `lu tickets sync` (or `memory sync`, `prompts sync`) commit had the same effect.
+2. **Argument errors on grouped verbs named the hidden flat commands.** `lu memory forget x` said `forget needs 3 argument(s). Usage: forget <project> <memory-id> <hash>`, which names a command `lu --help` no longer lists and shows the project as required.
+3. **`lu prompts render` needed a version number.** Beacon's own `render <name>` renders the latest version. The runtime verb that owns the word under ADR 0076 required `<project> <name> <version>`.
+4. **Two filtered listings had no verb.** Missions `list` (filters by status, type, label, priority and assignee) and Beacon `list` (filters by status, tag, extends and mixin) were left out under ADR 0076's overlap rule, so their filters were reachable only through the hidden `lu missions list` and `lu beacon list`. The runtime's `tickets list` and `prompts list` take no filters.
+
+## Decision
+
+1. **Store-only commits keep the base.** Where the runtime checks that a repository is still at its planned base (starting the writer, and starting a task graph), HEAD also counts as at the base when the base is an ancestor of HEAD and every path changed between them is under `.luuna/`, or is `.gitattributes` gaining only `.luuna/` lines (the rule ADR 0068 already uses to decide what Luuna may commit). Any other change, a HEAD that is not a descendant of the base, or a git failure is still a moved HEAD and is refused as before. The candidate is still built from the planned base, so it never contains the store commits. This applies whether or not `LUUNA_STORE_AUTO_COMMIT` is on, because a component `sync` makes the same kind of commit. `GitInspector::store_only_since` is the one implementation, read-only.
+2. **Argument errors name the verb as typed.** A grouped runtime verb with too few or too many words reports `lu <group> <verb> is missing <name>…` or `… got more arguments than it takes`, followed by the grouped usage line (`[project]` optional). The project-inference messages show the grouped usage with the program name too. Flat names keep their old messages.
+3. **`lu prompts render [project] <name> [version]`.** With the version left out, the client reads the project's prompt list and renders the newest version, printing its number and hash as before. The flat `render-prompt` still needs all three arguments.
+4. **`query` is the filtered listing in every group.** `lu tickets query` runs Missions `list` and `lu prompts query` runs Beacon `list`, as `lu memory query` already runs Atlas `query`. The runtime keeps `list` in each group. Missions `create` and Beacon `render` stay unmapped, because the runtime verbs do those jobs.
+
+What stays without a verb is unchanged from ADR 0076 decision 6: the components' `upgrade`, `completions` and `migrate-from-beads`, and the hook handlers Missions `guard` and Atlas `hook`. The hooks are called by the installed program names `luuna-missions` and `luuna-atlas`, which is why those names must stay installed.
+
+## Consequences
+
+The normal path (enable components, create a ticket, plan, approve, implement) works in repository mode without re-confirming the manifest. A developer commit that touches anything outside `.luuna/` still forces a new plan. A store commit can change ticket text the plan was made from, but ticket revisions are already checked separately (an edited ticket makes its plans stale), so the base check does not need to cover it.
+
+Beacon's plain-text output stays as the faithful port prints it (`list` and `query` print a count, `show` prints the name). `--json` prints the full records. Improving the plain output is a separate change.
+
+## Evidence
+
+- `crates/luuna-git/tests/store_only.rs`: store commits after the base (including a `.gitattributes` union line) keep it current. A source change between store commits, a non-store `.gitattributes` rule, a path that only starts with `.luuna`, a HEAD on another history and a HEAD behind the base all move it.
+- `crates/luuna-runtime/tests/writer.rs` `store_only_commits_after_the_base_do_not_move_it`: after a store-only commit an approved plan's writer is accepted, and the candidate's parent is the planned base. The existing test that a developer commit is refused still passes.
+- `crates/luuna-tui/tests/command_groups.rs`: a short `lu memory forget` names `luuna-tui memory forget is missing <hash>` and the grouped usage, never the flat form. The outside-every-project message shows the grouped usage with the program name.
+- `crates/luuna-tui/src/map.rs` unit tests: `query` is a component verb and `list` a runtime verb in tickets, memory and prompts. Snapshots in `crates/luuna-tui/tests/snapshots/` updated.
+- Manual end-to-end run on a disposable runtime (listed in the pull request): every verb of every group, the installed hooks (`luuna-missions guard`, `luuna-atlas hook`, both `prime` commands) and the hidden names.
