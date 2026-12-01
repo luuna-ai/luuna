@@ -550,22 +550,38 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
             },
             None => None,
         };
-        if installed.is_some() && installed == latest {
+        // A damaged install (no entry point) is reinstalled even when its
+        // manifest names the latest release.
+        if installed.is_some() && installed == latest && entry.is_file() {
             let _ = fs::write(tools.join(PI_CHECKED), "");
         } else {
-            if installed.is_some() {
-                // A running runtime launches Pi from this folder: stop it so
-                // no session starts during the swap. Init starts it again,
-                // and the new runtime records the new version.
-                restart_owned_runtime(vars).await?;
-            }
-            eprintln!("Installing the latest Pi in Luuna's private tools folder…");
-            let _lock = PiInstallLock::acquire(&tools, Duration::from_secs(330))
+            // Held first, so a launch in another terminal waits for the
+            // install instead of starting a runtime against the old Pi.
+            let lock = PiInstallLock::acquire(&tools, Duration::from_secs(330))
                 .await?
                 .ok_or_else(|| {
                     io::Error::other("Another Luuna process is installing Pi; try again")
                 })?;
-            install_latest_pi(&tools, vars, Duration::from_secs(300), None).await?;
+            // A running runtime launches Pi from this folder: stop it so no
+            // session starts during the swap. Init starts it again, and the
+            // new runtime records the new version.
+            let stopped = installed.is_some();
+            if stopped {
+                restart_owned_runtime(vars).await?;
+            }
+            eprintln!("Installing the latest Pi in Luuna's private tools folder…");
+            if let Err(error) =
+                install_latest_pi(&tools, vars, Duration::from_secs(300), None).await
+            {
+                // The previous Pi is intact: bring back the runtime init
+                // stopped, without another attempt at the update today.
+                let _ = fs::write(tools.join(PI_CHECKED), "");
+                drop(lock);
+                if stopped {
+                    let _ = start_runtime(vars).await;
+                }
+                return Err(error);
+            }
         }
         // An absolute path, so a runtime started from the desktop (whose
         // PATH may lack Homebrew or a version manager) still finds Node.
@@ -635,45 +651,31 @@ fn owns_pi(vars: &BTreeMap<String, String>, entry: &Path) -> bool {
 }
 
 /// Held while Luuna's own Pi is installed or replaced, so two processes never
-/// share the staging folders. A lock left by a process that died is taken
-/// over once it is older than any install may run.
-struct PiInstallLock(PathBuf);
+/// share the staging folders and no runtime starts against a Pi being
+/// replaced. An operating-system file lock: it ends with its process, so a
+/// crashed installer never leaves it held.
+struct PiInstallLock(#[allow(dead_code)] fs::File);
 impl PiInstallLock {
     /// Waits up to `wait` for the lock; `None` when another process still
     /// holds it.
     async fn acquire(tools: &Path, wait: Duration) -> io::Result<Option<PiInstallLock>> {
-        let path = tools.join(".pi-install.lock");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(tools.join(".pi-install.lock"))?;
         let deadline = tokio::time::Instant::now() + wait;
         loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Some(PiInstallLock(path))),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    let stale = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > Duration::from_secs(400));
-                    if stale {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                }
-                Err(error) => return Err(error),
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(PiInstallLock(file))),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(error)) => return Err(error),
             }
             if tokio::time::Instant::now() >= deadline {
                 return Ok(None);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-    }
-}
-impl Drop for PiInstallLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -788,16 +790,32 @@ pub async fn update_owned_pi(vars: &BTreeMap<String, String>, path: Option<&std:
     let Ok(private) = directory() else { return };
     let tools = private.join("tools");
     let pi = tools.join("pi");
-    if !owns_pi(vars, &pi_entry(&pi)) || !pi_entry(&pi).is_file() {
+    if !owns_pi(vars, &pi_entry(&pi)) || !tools.is_dir() {
         return;
     }
+    // Wait for an install another process (such as `lu init`) is running, so
+    // the runtime never starts against a Pi being replaced.
+    let _lock = match PiInstallLock::acquire(&tools, PI_UPDATE_LIMIT).await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!(
+                "Another Luuna process is still installing Pi; starting with the installed one."
+            );
+            return;
+        }
+        Err(error) => {
+            eprintln!("Luuna could not check its Pi ({error}); using the installed one.");
+            return;
+        }
+    };
+    let damaged = !pi_entry(&pi).is_file();
     let checked = tools.join(PI_CHECKED);
     let recent = fs::metadata(&checked)
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|time| time.elapsed().ok())
         .is_some_and(|age| age < PI_CHECK_INTERVAL);
-    if recent {
+    if recent && !damaged {
         return;
     }
     let _ = fs::write(&checked, "");
@@ -808,14 +826,7 @@ pub async fn update_owned_pi(vars: &BTreeMap<String, String>, path: Option<&std:
             return;
         }
     };
-    if installed_pi_version(&pi).as_deref() == Some(latest.as_str()) {
-        return;
-    }
-    // Another Luuna process is installing Pi: leave it to that one.
-    let Ok(Some(_lock)) = PiInstallLock::acquire(&tools, Duration::ZERO).await else {
-        return;
-    };
-    if installed_pi_version(&pi).as_deref() == Some(latest.as_str()) {
+    if !damaged && installed_pi_version(&pi).as_deref() == Some(latest.as_str()) {
         return;
     }
     eprintln!("Updating Luuna's Pi to {latest}…");
