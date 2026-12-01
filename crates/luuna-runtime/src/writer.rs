@@ -552,6 +552,87 @@ pub async fn reconcile_ticket(
     ))
 }
 
+/// The body of `POST /api/v1/tickets/{id}/close` and `/reopen` (ADR 0082).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeTicketStatus {
+    /// The ticket revision this client read; anything else is refused.
+    pub expected_revision: u64,
+    /// Why; validated by the Missions adapter, kept in the project's events
+    /// (and, for a close, in the Missions record).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+async fn change_ticket_status(
+    state: AppState,
+    id: String,
+    request: ChangeTicketStatus,
+    change: crate::missions::StatusChange,
+) -> Result<Json<Ticket>, ApiError> {
+    if !valid_id(&id) {
+        return Err(ticket_not_found());
+    }
+    let _components = state.component_locks.lock().await;
+    let ticket = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_ticket(&id)
+        .map_err(internal)?
+        .ok_or_else(ticket_not_found)?;
+    Ok(Json(
+        crate::missions::change_status(
+            &state,
+            &ticket,
+            request.expected_revision,
+            change,
+            request.reason.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/v1/tickets/{id}/close`: close an enabled project's ticket
+/// through its Missions record and reconcile it (ADR 0082).
+pub async fn close_ticket(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<ChangeTicketStatus>,
+) -> Result<Json<Ticket>, ApiError> {
+    change_ticket_status(state, id, request, crate::missions::StatusChange::Close).await
+}
+
+/// `POST /api/v1/tickets/{id}/reopen`: reopen a closed ticket through its
+/// Missions record and reconcile it (ADR 0082).
+pub async fn reopen_ticket(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<ChangeTicketStatus>,
+) -> Result<Json<Ticket>, ApiError> {
+    change_ticket_status(state, id, request, crate::missions::StatusChange::Reopen).await
+}
+
+/// `POST /api/v1/projects/{id}/tickets/reconcile`: reconcile every ticket of
+/// a project whose store was edited outside Luuna (ADR 0082).
+pub async fn reconcile_tickets(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !valid_project_id(&id) {
+        return Err(project_not_found());
+    }
+    let _components = state.component_locks.lock().await;
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_project(&id)
+        .map_err(internal)?
+        .ok_or_else(project_not_found)?;
+    Ok(Json(crate::missions::reconcile_all(&state, &id).await?))
+}
+
 pub async fn list_plans(
     State(state): State<AppState>,
     Path(id): Path<String>,
