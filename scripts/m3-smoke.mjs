@@ -1426,11 +1426,11 @@ function piProvenance() {
     result.npm = { node: process.execPath, cli: realpathSync(npmCli), version: execFileSync(process.execPath, [npmCli, "--version"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000, killSignal: "SIGKILL" }).trim() };
     const work = realpathSync(mkdtempSync(path.join(tmpdir(), "luuna-pi-provenance-")));
     try {
-      const manifest = JSON.parse(readFileSync(path.join(repository, "tools", "pi", "package.json"), "utf8"));
-      manifest.dependencies = { "@earendil-works/pi-coding-agent": installed.version };
-      writeFileSync(path.join(work, "package.json"), JSON.stringify(manifest));
+      // The same manifest and npm options as Luuna's setup (`--no-save` changes the metadata npm
+      // writes into node_modules), with the installed release named exactly instead of `latest`.
+      writeFileSync(path.join(work, "package.json"), readFileSync(path.join(repository, "tools", "pi", "package.json")));
       // Bounded: a stalled registry, proxy or cache leaves provenance unverified instead of hanging.
-      execFileSync(process.execPath, [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"], timeout: NPM_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL" });
+      execFileSync(process.execPath, [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save", "--loglevel=error", `@earendil-works/pi-coding-agent@${installed.version}`], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"], timeout: NPM_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL" });
       const expected = treeDigest(path.join(work, "node_modules"));
       const actual = treeDigest(result.package.node_modules);
       result.package.tree_entries = actual.entries.length;
