@@ -104,11 +104,11 @@ pub enum PortStatus {
 /// Says how to recover from a Pi problem, which a bare version mismatch does not.
 fn pi_remedy(detail: String) -> String {
     format!(
-        "{detail}. Run `lu init`: it installs Luuna's own Pi {} in its private tools folder and \
-         leaves any Pi you installed yourself untouched. If LUUNA_PI_COMMAND or a saved Pi \
+        "{detail}. Run `lu init`: it installs the latest Pi release (at least {}) in Luuna's private \
+         tools folder and leaves any Pi you installed yourself untouched. If LUUNA_PI_COMMAND or a saved Pi \
          command selects this Pi, correct or remove it first, because init keeps an explicit \
          choice",
-        luuna_engine_pi::PI_VERSION
+        luuna_engine_pi::PI_MIN_VERSION
     )
 }
 
@@ -367,10 +367,10 @@ pub fn probe_pi(program: &Path, launcher_args: &[String]) -> Result<String, Stri
     .join()
     .map_err(|_| "the Pi probe panicked".to_owned());
     let _ = std::fs::remove_dir_all(&scratch);
-    probe??;
+    let version = probe??;
     Ok(format!(
         "pi {} at {}{}",
-        luuna_engine_pi::PI_VERSION,
+        version,
         resolved.display(),
         if args.is_empty() {
             String::new()
@@ -617,7 +617,7 @@ mod tests {
         assert!(pi
             .detail
             .starts_with("unsupported Pi version. Run `lu init`"));
-        assert!(pi.detail.contains(luuna_engine_pi::PI_VERSION));
+        assert!(pi.detail.contains(luuna_engine_pi::PI_MIN_VERSION));
         let unwritable = doctor_report(&probes(Ok("pi".into()), Err("read-only".into())));
         assert!(!unwritable.ok);
     }

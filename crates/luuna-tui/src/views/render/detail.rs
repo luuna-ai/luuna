@@ -10,7 +10,7 @@ pub(super) fn detail_lines(screen: Screen, record: &Value, theme: Theme) -> Vec<
     }
     let mut lines = Vec::new();
     match screen {
-        Screen::Projects | Screen::Project => {
+        Screen::Project => {
             let project = record.get("project").unwrap_or(record);
             lines.push(heading(&text(project, "name"), theme));
             append_fields(

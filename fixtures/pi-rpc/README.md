@@ -1,6 +1,7 @@
 # Pi protocol corpus
 
-The supported adapter baseline is `@earendil-works/pi-coding-agent@1.3.0`.
+The adapter's minimum is `@earendil-works/pi-coding-agent@1.3.0`; Luuna installs
+and runs the latest release (ADR 0074).
 Read that installed package's `docs/rpc.md`, `docs/rpc-commands.md`, and
 `docs/json.md` when changing the adapter. `agent_end` ends one low-level run;
 `agent_settled` finishes all automatic retries and follow-up work. A prompt

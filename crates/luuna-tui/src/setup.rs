@@ -11,7 +11,18 @@ use std::{
 use tokio::process::Command;
 
 const PI_PACKAGE: &[u8] = include_bytes!("../../../tools/pi/package.json");
-const PI_LOCK: &[u8] = include_bytes!("../../../tools/pi/package-lock.json");
+/// Luuna always runs the latest Pi release (ADR 0074).
+const PI_NAME: &str = "@earendil-works/pi-coding-agent";
+/// A launch looks for a newer Pi release at most this often.
+const PI_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Written in Luuna's tools folder after each look for a newer release,
+/// whether or not it succeeded, so an offline launch is not slowed every time.
+const PI_CHECKED: &str = ".pi-latest-checked";
+/// How long a launch may spend asking npm for the latest release, and then
+/// installing it. Together with the runtime's own start they stay well inside
+/// the desktop's two-minute connection deadline.
+const PI_QUERY_LIMIT: Duration = Duration::from_secs(15);
+const PI_UPDATE_LIMIT: Duration = Duration::from_secs(75);
 
 const PROVIDER_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -130,18 +141,51 @@ fn save(path: &Path, vars: &BTreeMap<String, String>) -> io::Result<()> {
     result
 }
 
-async fn run(
+/// A command for `program` with the saved settings in its environment. With
+/// `path`, the program is looked up there and the command gets it as PATH,
+/// as a desktop launch does (its inherited PATH may lack Homebrew).
+fn tool_command(
     program: &str,
-    args: &[&str],
-    cwd: &Path,
     vars: &BTreeMap<String, String>,
-) -> io::Result<()> {
-    let mut command = Command::new(program);
+    path: Option<&std::ffi::OsStr>,
+) -> Command {
+    let resolved = path
+        .and_then(|path| {
+            std::env::split_paths(path)
+                .flat_map(|directory| {
+                    let names: &[&str] = if cfg!(windows) {
+                        &[".cmd", ".exe", ""]
+                    } else {
+                        &[""]
+                    };
+                    names
+                        .iter()
+                        .map(move |suffix| directory.join(format!("{program}{suffix}")))
+                })
+                .find(|candidate| candidate.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from(program));
+    let mut command = Command::new(resolved);
     for (name, value) in vars {
         if std::env::var_os(name).is_none() {
             command.env(name, value);
         }
     }
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    command
+}
+
+async fn run(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    vars: &BTreeMap<String, String>,
+    limit: Duration,
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<()> {
+    let mut command = tool_command(program, vars, path);
     let mut child = command
         .args(args)
         .current_dir(cwd)
@@ -150,7 +194,7 @@ async fn run(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
-    match tokio::time::timeout(Duration::from_secs(300), child.wait()).await {
+    match tokio::time::timeout(limit, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
         _ => {
             let _ = child.kill().await;
@@ -486,33 +530,13 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
     vars.entry("LUUNA_DATA_DIR".into())
         .or_insert_with(|| private.join("data").to_string_lossy().into_owned());
     let pi = tools.join("pi");
-    let entry = pi.join("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+    let entry = pi_entry(&pi);
     // Never replace a user's Pi installation or its OAuth/configuration stores.
-    let owned_pi_missing = std::env::var_os("LUUNA_PI_COMMAND").is_none()
-        && vars.get("LUUNA_PI_COMMAND").is_some_and(|program| {
-            Path::new(program)
-                .file_stem()
-                .is_some_and(|stem| stem == "node")
-        })
-        && vars.get("LUUNA_PI_ARGS_JSON").is_some_and(|args| {
-            serde_json::from_str::<Vec<PathBuf>>(args)
-                .is_ok_and(|args| args.as_slice() == std::slice::from_ref(&entry))
-        })
-        && !entry.is_file();
-    if current("LUUNA_PI_COMMAND", vars).is_none() || owned_pi_missing {
-        eprintln!("Preparing Luuna's pinned Pi 1.3.0 in its private tools folder…");
-        fs::create_dir_all(&pi)?;
-        // The release contains binaries only. Embed the reviewed lockfile so
-        // setup also works after installation without a source checkout.
-        fs::write(pi.join("package.json"), PI_PACKAGE)?;
-        fs::write(pi.join("package-lock.json"), PI_LOCK)?;
-        run(
-            "npm",
-            &["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-            &pi,
-            vars,
-        )
-        .await?;
+    let owned = owns_pi(vars, &entry);
+    if current("LUUNA_PI_COMMAND", vars).is_none() || owned {
+        // Init installs Luuna's own Pi, or brings it up to the latest release.
+        eprintln!("Installing the latest Pi in Luuna's private tools folder…");
+        install_latest_pi(&tools, vars, Duration::from_secs(300), None).await?;
         // An absolute path, so a runtime started from the desktop (whose
         // PATH may lack Homebrew or a version manager) still finds Node.
         let node = find_program("node").unwrap_or_else(|| PathBuf::from("node"));
@@ -555,6 +579,168 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
         crate::credentials::store("OPENROUTER_API_KEY", &key, vars, keychain.as_deref())?;
     }
     save_changes(&private, &before, vars).await
+}
+
+/// The entry point of Luuna's own Pi inside its tools folder `pi`.
+fn pi_entry(pi: &Path) -> PathBuf {
+    pi.join("node_modules")
+        .join(PI_NAME)
+        .join("dist/bundle/cli.js")
+}
+
+/// Whether the saved settings run Luuna's own Pi from its private tools
+/// folder, rather than a Pi the user chose. Only that one is ever updated.
+fn owns_pi(vars: &BTreeMap<String, String>, entry: &Path) -> bool {
+    std::env::var_os("LUUNA_PI_COMMAND").is_none()
+        && std::env::var_os("LUUNA_PI_ARGS_JSON").is_none()
+        && vars.get("LUUNA_PI_COMMAND").is_some_and(|program| {
+            Path::new(program)
+                .file_stem()
+                .is_some_and(|stem| stem == "node")
+        })
+        && vars.get("LUUNA_PI_ARGS_JSON").is_some_and(|args| {
+            serde_json::from_str::<Vec<PathBuf>>(args)
+                .is_ok_and(|args| args.len() == 1 && args[0] == entry)
+        })
+}
+
+/// Installs the latest Pi release as `tools/pi`, replacing an older one.
+/// Install scripts never run. The release is installed into a staging folder
+/// first and swapped in only once complete, so a failed or timed-out install
+/// leaves the previous Pi as it was.
+async fn install_latest_pi(
+    tools: &Path,
+    vars: &BTreeMap<String, String>,
+    limit: Duration,
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<()> {
+    let pi = tools.join("pi");
+    let next = tools.join("pi.next");
+    let old = tools.join("pi.old");
+    remove_tree(&next)?;
+    remove_tree(&old)?;
+    secure_dir(&next)?;
+    // The release contains binaries only, so the manifest is embedded and
+    // setup works without a source checkout.
+    fs::write(next.join("package.json"), PI_PACKAGE)?;
+    let latest = format!("{PI_NAME}@latest");
+    let installed = run(
+        "npm",
+        &[
+            "install",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--no-save",
+            &latest,
+        ],
+        &next,
+        vars,
+        limit,
+        path,
+    )
+    .await
+    .and_then(|()| {
+        if pi_entry(&next).is_file() {
+            Ok(())
+        } else {
+            Err(io::Error::other("npm finished without installing Pi"))
+        }
+    });
+    if let Err(error) = installed {
+        let _ = remove_tree(&next);
+        return Err(error);
+    }
+    if pi.exists() {
+        fs::rename(&pi, &old)?;
+    }
+    if let Err(error) = fs::rename(&next, &pi) {
+        if old.exists() {
+            let _ = fs::rename(&old, &pi);
+        }
+        let _ = remove_tree(&next);
+        return Err(error);
+    }
+    let _ = remove_tree(&old);
+    let _ = fs::write(tools.join(PI_CHECKED), "");
+    Ok(())
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The version of the Pi installed in Luuna's tools folder `pi`.
+fn installed_pi_version(pi: &Path) -> Option<String> {
+    let manifest = fs::read(pi.join("node_modules").join(PI_NAME).join("package.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).ok()?;
+    manifest["version"].as_str().map(str::to_owned)
+}
+
+/// The latest Pi release on the npm registry.
+async fn latest_pi_version(
+    vars: &BTreeMap<String, String>,
+    cwd: &Path,
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<String> {
+    let mut command = tool_command("npm", vars, path);
+    command
+        .args(["view", PI_NAME, "version"])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(PI_QUERY_LIMIT, command.output())
+        .await
+        .map_err(|_| io::Error::other("npm did not answer in time"))??;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || version.is_empty() {
+        return Err(io::Error::other(
+            "npm could not report the latest Pi release",
+        ));
+    }
+    Ok(version)
+}
+
+/// Keeps Luuna's own Pi on the latest release between inits. Called only
+/// before the local runtime starts, so no session is using the files being
+/// replaced. Looks at the registry at most once a day, counting failed
+/// looks too; a failure keeps the installed Pi and is reported, never fatal.
+/// `path` is the search path a desktop launch uses.
+pub async fn update_owned_pi(vars: &BTreeMap<String, String>, path: Option<&std::ffi::OsStr>) {
+    let Ok(private) = directory() else { return };
+    let tools = private.join("tools");
+    let pi = tools.join("pi");
+    if !owns_pi(vars, &pi_entry(&pi)) || !pi_entry(&pi).is_file() {
+        return;
+    }
+    let checked = tools.join(PI_CHECKED);
+    let recent = fs::metadata(&checked)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age < PI_CHECK_INTERVAL);
+    if recent {
+        return;
+    }
+    let _ = fs::write(&checked, "");
+    let latest = match latest_pi_version(vars, &tools, path).await {
+        Ok(latest) => latest,
+        Err(error) => {
+            eprintln!("Luuna could not check for a newer Pi ({error}); using the installed one.");
+            return;
+        }
+    };
+    if installed_pi_version(&pi).as_deref() == Some(latest.as_str()) {
+        return;
+    }
+    eprintln!("Updating Luuna's Pi to {latest}…");
+    if let Err(error) = install_latest_pi(&tools, vars, PI_UPDATE_LIMIT, path).await {
+        eprintln!("Luuna could not update Pi ({error}); using the installed one.");
+    }
 }
 
 /// Saves only what `vars` changed since `before`, merged under the settings
@@ -627,6 +813,8 @@ async fn start_runtime_with_path(
         .is_ok_and(|r| r.is_ok())
     };
     if !health().await {
+        // Nothing runs Pi while the runtime is stopped: bring it up to date.
+        update_owned_pi(vars, path.as_deref()).await;
         let executable = std::env::current_exe()?
             .parent()
             .ok_or_else(|| io::Error::other("Missing executable directory"))?

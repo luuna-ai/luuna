@@ -5,8 +5,8 @@
       "id": "S01",
       "url": "https://github.com/earendil-works/pi",
       "checked_date": "2026-10-15",
-      "pinned_version": "@earendil-works/pi-coding-agent@1.3.0",
-      "note": "Canonical npm distribution pinned for the M1 protocol baseline; provider execution requires separate credentials and validation."
+      "pinned_version": null,
+      "note": "Canonical npm distribution. Luuna installs and runs the latest release, 1.3.0 or newer (ADR 0074); 1.3.0 was the M1 protocol baseline. Provider execution requires separate credentials and validation."
     },
     {
       "id": "S02",

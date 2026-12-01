@@ -15,7 +15,7 @@ export function AtlasMemory({ state }: { state: ComponentsState }) {
   // The starter set is offered while the project has no memory, and a review once begun stays
   // open until the developer finishes it, though keeping the first fact gives the project memory.
   const [reviewingStarter, setReviewingStarter] = useState(false);
-  return <Section id="memory-heading" level={4} variant="plain" title="Atlas memory">
+  return <Section id="memory-heading" level={4} variant="plain" title="Expert memory">
     <Checkbox className="checkbox" label="Include private user memory" checked={state.includeUser} disabled={busy} onChange={(event) => state.toggleUserMemory(event.target.checked)} />
     <Form onSubmit={submitted(() => state.setAppliedQuery(state.query.trim()))} className="component-search">
       <Inline gap={2} align="end" wrap>

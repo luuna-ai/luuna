@@ -1,12 +1,12 @@
- 1 Home  2 Projects  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
- LUUNA  ▸ demo (2 switch)  connected
-╔ LUUNA ══════════════════════╗╔ > Missions ═══════════════════════════════════════════════════════════════════════════╗
+ 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ LUUNA  ▸ demo  connected
+╔ LUUNA ══════════════════════╗╔ > Tickets ════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Columns 1-3 of 8 · ←→ moves                                                            ║
-║   2 Projects                ║║                                                                                       ║
-║   3 Orbit                   ║║╔ > Backlog (1) ════════════╗╔ Testing prerequisite (0) ═╗╔ Discovery / plan (0) ═════╗║
-║   4 Missions *              ║║║>Greeting ticket           ║║                           ║║                           ║║
-║   5 Atlas                   ║║║ Ticket: ticket-1          ║║ No cards                  ║║ No cards                  ║║
-║   6 Beacon                  ║║║ Revision: 3               ║║                           ║║                           ║║
+║   2 Project                 ║║                                                                                       ║
+║   3 Repositories            ║║╔ > Backlog (1) ════════════╗╔ Testing prerequisite (0) ═╗╔ Discovery / plan (0) ═════╗║
+║   4 Tickets *               ║║║>Greeting ticket           ║║                           ║║                           ║║
+║   5 Expert memory           ║║║ Ticket: ticket-1          ║║ No cards                  ║║ No cards                  ║║
+║   6 Prompts                 ║║║ Revision: 3               ║║                           ║║                           ║║
 ║   7 Runs                    ║║║ ? plan_ready              ║║                           ║║                           ║║
 ║     Set up a project        ║║║ Run: run-1                ║║                           ║║                           ║║
 ║   : Commands                ║║║ Next: approve plan (g)    ║║                           ║║                           ║║

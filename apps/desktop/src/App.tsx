@@ -54,11 +54,11 @@ export function App() {
       {error && <Alert tone="danger" onDismiss={() => setError("")}>{error}</Alert>}
       <NoticeRegion />
       {gated && <ConnectPage runtime={runtime} />}
-      <ViewSlot hidden={gated || view !== "home"} entering={entering === "home"}><Home client={client} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onOpen={open} onNavigate={navigate} /></ViewSlot>
-      <ViewSlot hidden={gated || view !== "board"} entering={entering === "board"}><Board client={client} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onOpen={open} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "home"} entering={entering === "home"}><Home client={client} projectId={switcher.selected} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onOpen={open} onNavigate={navigate} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "board"} entering={entering === "board"}><Board client={client} projectId={switcher.selected} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onOpen={open} onNavigate={navigate} /></ViewSlot>
       <ViewSlot hidden={gated || view !== "projects"} entering={entering === "projects"}><ProjectPanel client={client} connectionEpoch={connectionEpoch} requested={requested} onSelection={onSelection} /></ViewSlot>
-      <ViewSlot hidden={gated || view !== "orbit"} entering={entering === "orbit"}><Orbit client={client} connectionEpoch={connectionEpoch} refreshEpoch={refresh} /></ViewSlot>
-      <ViewSlot hidden={gated || view !== "sessions"} entering={entering === "sessions"}><Sessions runtime={runtime} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "orbit"} entering={entering === "orbit"}><Orbit client={client} projectId={switcher.selected} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onNavigate={navigate} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "sessions"} entering={entering === "sessions"}><Sessions runtime={runtime} projectId={switcher.selected} /></ViewSlot>
       <ViewSlot hidden={gated || view !== "settings"} entering={entering === "settings"}><Settings client={client} connectionEpoch={connectionEpoch} refreshEpoch={refresh}><RuntimeCard runtime={runtime} /></Settings></ViewSlot>
       <ViewSlot hidden={view !== "help"} entering={entering === "help"}><Help /></ViewSlot>
       <CommandPalette open={palette} commands={finder.commands} loading={finder.loading} onClose={() => setPalette(false)} />

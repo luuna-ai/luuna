@@ -29,6 +29,9 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         app.workbench.cursor = app.workbench.cursor.min(rows(app).len().saturating_sub(1));
     }
     let v = event.fields.get("value").cloned().unwrap_or(Value::Null);
+    if command == "home" && settle_scope(app, &v) {
+        return;
+    }
     adopt_identity(app, command, &v);
     // A successful authoritative run read is the only link used by its Plan action.
     if command == "run" && text(&v, "id") == app.context.get("run").cloned().unwrap_or_default() {
@@ -45,13 +48,15 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         return;
     }
     match command {
-        "register" | "import" => open(app, Screen::Projects),
-        // The removed project is no longer listed, so nothing points at it.
+        "register" | "import" => open(app, Screen::Home),
+        // The removed project is no longer listed, so nothing points at it, and the folder is
+        // looked up again: it may now belong to no project.
         "remove-project" => {
             for key in ["project", "ticket", "plan", "run"] {
                 app.context.remove(key);
             }
-            open(app, Screen::Projects);
+            rescope(app);
+            open(app, Screen::Home);
         }
         "confirm" | "enable-components" | "rebind" => open(app, Screen::Project),
         "plan" => {

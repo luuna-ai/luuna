@@ -6,7 +6,7 @@ mod detail;
 mod help;
 mod home;
 mod orbit;
-use super::{orbit_tone, rows, selected, snapshot, Screen, EVIDENCE, NAV};
+use super::{orbit_tone, rows, scoped_home, selected, snapshot, Screen, EVIDENCE, NAV};
 use crate::{
     app::AppState,
     protocol::safe_text,
@@ -56,14 +56,13 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
     let screen = app.workbench.screen;
     let title = match screen {
         Screen::Home => "Home",
-        Screen::Projects => "Projects",
         Screen::Project => "Project",
-        Screen::Orbit => "Orbit",
-        Screen::Missions => "Missions",
+        Screen::Orbit => "Repositories",
+        Screen::Missions => "Tickets",
         Screen::Ticket => "Ticket",
-        Screen::Memory => "Atlas",
+        Screen::Memory => "Expert memory",
         Screen::MemoryDetail => "Memory",
-        Screen::Prompts => "Beacon",
+        Screen::Prompts => "Prompts",
         Screen::PromptDetail => "Prompt",
         Screen::Runs => "Runs",
         Screen::RunDetail => "Run",
@@ -82,7 +81,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
     match screen {
         Screen::Missions => render_board(frame, app, body, theme),
         Screen::Home => render_home(frame, app, body, theme),
-        Screen::Projects | Screen::Memory | Screen::Prompts | Screen::Runs => {
+        Screen::Memory | Screen::Prompts | Screen::Runs => {
             render_collection(frame, app, body, theme)
         }
         Screen::RunDetail => render_run(frame, app, body, theme),
@@ -174,7 +173,6 @@ fn render_navigation(frame: &mut Frame, app: &AppState, area: Rect, theme: Theme
         .map(|(label, screen, action)| {
             let active = *screen == app.workbench.screen
                 || match screen {
-                    Screen::Projects => app.workbench.screen == Screen::Project,
                     Screen::Missions => {
                         matches!(app.workbench.screen, Screen::Ticket | Screen::Plan)
                     }
@@ -216,7 +214,11 @@ fn render_navigation(frame: &mut Frame, app: &AppState, area: Rect, theme: Theme
                 app.context
                     .get("project")
                     .map(String::as_str)
-                    .unwrap_or("Choose a project"),
+                    .unwrap_or(if app.scope.is_some() {
+                        "None in this folder"
+                    } else {
+                        "None open"
+                    }),
             )),
             Line::raw(""),
             heading("NEXT PLAN USES", theme),

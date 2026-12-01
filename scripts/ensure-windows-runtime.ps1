@@ -7,7 +7,7 @@ Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsof
 $paths = Get-LuunaWindowsPaths
 $root = Split-Path -Parent $PSScriptRoot
 # A packaged installation (scripts/package-windows.ps1) places the runtime and the
-# pinned Pi tree beside this helper; a development checkout uses its build outputs.
+# Pi tree beside this helper; a development checkout uses its build outputs.
 $installed = Test-Path -LiteralPath (Join-Path $root 'luuna-runtime.exe')
 $runtime = if ($installed) { Join-Path $root 'luuna-runtime.exe' } else { Join-Path $root 'target\debug\luuna-runtime.exe' }
 $connectionFile = Join-Path $paths.Credentials 'connection.json'
@@ -76,7 +76,7 @@ try {
         if ($record.provider -notin @('openrouter','openai','anthropic')) { throw 'Unsupported saved provider.' }
         $node = (Get-Command node.exe -ErrorAction Stop).Source
         $pi = if ($installed) { Join-Path $root 'pi\node_modules\@earendil-works\pi-coding-agent\dist\cli.js' } else { Join-Path $root 'tools\pi\node_modules\@earendil-works\pi-coding-agent\dist\cli.js' }
-        if (!(Test-Path -LiteralPath $pi)) { throw 'Install the pinned tools/pi dependencies first.' }
+        if (!(Test-Path -LiteralPath $pi)) { throw 'Install the latest Pi in tools/pi first (npm install --ignore-scripts --no-save @earendil-works/pi-coding-agent@latest).' }
         $keyName = 'LUUNA_PI_' + $record.provider.ToUpperInvariant() + '_API_KEY'
         $settings = @{}
         $names = @($keyName,'LUUNA_API_TOKEN','LUUNA_DATA_DIR','LUUNA_PORT','LUUNA_PI_COMMAND','LUUNA_PI_ARGS_JSON','LUUNA_PI_PROVIDER','LUUNA_PI_MODEL')

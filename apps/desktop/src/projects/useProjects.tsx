@@ -9,6 +9,22 @@ import type { ProjectRequest } from "./project-model";
 
 const EVENT_PAGE = 1000;
 
+/** Where the window remembers the chosen project between launches: a per-viewer convenience only. */
+const CHOSEN_PROJECT = "luuna.chosen-project";
+
+/** The project opened on launch: the one chosen last time while it is still registered, else the first. */
+export function initialProject(list: Pick<ProjectRecord, "id">[], remembered: string | null): string | null {
+  return list.find((project) => project.id === remembered)?.id ?? list[0]?.id ?? null;
+}
+
+function remembered(): string | null {
+  try { return globalThis.localStorage?.getItem(CHOSEN_PROJECT) ?? null; } catch { return null; }
+}
+
+function remember(id: string | null) {
+  try { if (id) globalThis.localStorage?.setItem(CHOSEN_PROJECT, id); } catch { /* storage refused: nothing to keep */ }
+}
+
 /**
  * The Projects panel's authoritative state: the project list, the selected project's view, its
  * event record and baselines, and the action guard. The runtime inspects and validates; this
@@ -106,10 +122,12 @@ export function useProjects(client: LuunaClient | null, connectionEpoch: number,
     client.listProjects(controller.signal).then((list) => {
       if (controller.signal.aborted) return;
       setProjects(list);
-      setSelected((id) => id ?? list[0]?.id ?? null);
+      setSelected((id) => id ?? initialProject(list, remembered()));
     }).catch((failure) => { if (!controller.signal.aborted) setError(describeFailure(failure)); });
     return () => controller.abort();
   }, [client]);
+
+  useEffect(() => { remember(selected); }, [selected]);
 
   useEffect(() => {
     setView(null);

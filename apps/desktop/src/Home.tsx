@@ -11,17 +11,18 @@ import type { View } from "./content/views";
 export interface OpenRequest { projectId: string; ticketId?: string; ticketForm?: boolean }
 
 /**
- * One read of everything the Home summary projects (docs/09-experience.md): every project's view
- * (with its testing-setup offers), its recorded baselines and tickets, and the run listing. The
- * runtime's records are projected by `homeSummary`, the same projection `luuna-tui home` prints.
+ * One read of everything the Home summary projects (docs/09-experience.md) for the chosen project
+ * (ADR 0074): its view (with its testing-setup offers), its recorded baselines and tickets, and its
+ * runs. The runtime's records are projected by `homeSummary`, the same projection `lu home` prints.
  */
-export async function readHome(client: Pick<LuunaClient, "listProjects" | "project" | "listBaselines" | "listTickets" | "listRuns"> & Partial<Pick<LuunaClient, "eventPage">>, signal: AbortSignal): Promise<HomeSummary> {
-  const [projects, runs] = await Promise.all([client.listProjects(signal), client.listRuns(signal)]);
+export async function readHome(client: Pick<LuunaClient, "listProjects" | "project" | "listBaselines" | "listTickets" | "listRuns"> & Partial<Pick<LuunaClient, "eventPage">>, projectId: string, signal: AbortSignal): Promise<HomeSummary> {
+  const [listed, runs] = await Promise.all([client.listProjects(signal), client.listRuns(signal)]);
+  const projects = listed.filter((project) => project.id === projectId);
   const details = await boundedMap(projects, (project) => Promise.all([client.project(project.id, signal), client.listBaselines(project.id, signal), client.listTickets(project.id, signal)]));
   const views: ProjectView[] = details.map(([view]) => view);
   const baselines: Record<string, BaselineEvidence[]> = Object.fromEntries(details.map(([view, recorded]) => [view.project.id, recorded]));
   const tickets: Record<string, Ticket[]> = Object.fromEntries(details.map(([view, , listed]) => [view.project.id, listed]));
-  const summary = homeSummary({ projects: views, baselines, tickets, runs: runs as RunRecord[] });
+  const summary = homeSummary({ projects: views, baselines, tickets, runs: (runs as RunRecord[]).filter((run) => run.project_id === projectId) });
   return explainBlockers(client, summary, signal);
 }
 
@@ -42,6 +43,11 @@ async function explainBlockers(client: Partial<Pick<LuunaClient, "eventPage">>, 
     }
   }));
   return { ...summary, blockers };
+}
+
+/** Shown until a project is chosen: every view shows one project's records, never all of them. */
+export function ChooseProject({ onAddProject }: { onAddProject?: () => void }) {
+  return <EmptyState boxed title="Choose a project" action={onAddProject && <Button variant="primary" onClick={onAddProject}>Open Projects</Button>}>Pick a project with the Project switcher at the top. Luuna then shows only that project's tickets, memory, prompts and runs.</EmptyState>;
 }
 
 function blockerTone(blocker: HomeBlocker) {
@@ -73,10 +79,10 @@ function Blockers({ summary, busy, onOpen, onDismiss }: Summary) {
   </Section>;
 }
 
-/** One record per project with its validation health: the latest baseline per repository. */
+/** The chosen project with its validation health: the latest baseline per repository. */
 function ProjectHealth({ summary, busy, onOpen }: Summary) {
   const notify = useNotify();
-  return <Section id="home-projects-heading" variant="plain" title="Projects">
+  return <Section id="home-projects-heading" variant="plain" title="Validation health">
     <ListGroup className="home-projects" aria-label="Projects and validation health">{summary.projects.map((project) => <ListRow key={project.id} className="home-project"
       title={project.name}
       meta={<><StatusBadge tone={manifestTone(project.revision)}>{project.revision > 0 ? `manifest r${project.revision}` : "unconfirmed"}</StatusBadge> <Id>{project.id}</Id> · {project.tickets} ticket(s) · {project.active_workflows} active workflow(s)</>}
@@ -110,8 +116,7 @@ export function HomeSummaryView({ summary, busy, onOpen, onDismiss, onAddProject
   const sum = (pick: (project: HomeSummary["projects"][number]) => number) => summary.projects.reduce((total, project) => total + pick(project), 0);
   return <>
     <Surface level="muted" padded className="home-metrics">
-      <Grid cols={{ base: 4, compact: 2 }} gap={4} role="group" aria-label="Home summary counts">
-        <MetricCard label="Projects" value={summary.projects.length} />
+      <Grid cols={{ base: 3, compact: 2 }} gap={4} role="group" aria-label="Home summary counts">
         <MetricCard label="Waiting on you" value={summary.blockers.length} />
         <MetricCard label="Tickets" value={sum((project) => project.tickets)} />
         <MetricCard label="Active workflows" value={sum((project) => project.active_workflows)} />
@@ -128,7 +133,7 @@ export function HomeSummaryView({ summary, busy, onOpen, onDismiss, onAddProject
  * on the developer) and the create-ticket shortcut. A projection only: every control opens the
  * existing Projects panel, where the cataloged actions live.
  */
-export function Home({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen, onNavigate }: { client: LuunaClient | null; connectionEpoch?: number; refreshEpoch?: number; onOpen: (request: OpenRequest) => void; onNavigate?: (view: View) => void }) {
+export function Home({ client, projectId, connectionEpoch = 0, refreshEpoch = 0, onOpen, onNavigate }: { client: LuunaClient | null; projectId: string | null; connectionEpoch?: number; refreshEpoch?: number; onOpen: (request: OpenRequest) => void; onNavigate?: (view: View) => void }) {
   const [summary, setSummary] = useState<HomeSummary | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -138,10 +143,10 @@ export function Home({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen, on
   useEffect(() => {
     setSummary(null);
     setError("");
-    if (!client) return;
+    if (!client || !projectId) return;
     const controller = new AbortController();
     setBusy(true);
-    readHome(client, controller.signal).then((next) => {
+    readHome(client, projectId, controller.signal).then((next) => {
       if (controller.signal.aborted) return;
       setSummary(next);
       setError("");
@@ -149,7 +154,7 @@ export function Home({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen, on
       if (!controller.signal.aborted) setError(describeFailure(failure));
     }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [client, connectionEpoch, refreshEpoch, tick]);
+  }, [client, projectId, connectionEpoch, refreshEpoch, tick]);
 
   // A stopped workflow is set aside, never deleted: its records stay and it can still be repaired (ADR 0075).
   const dismiss = (runId: string) => {
@@ -160,10 +165,11 @@ export function Home({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen, on
       setBusy(false);
     });
   };
-  const refresh = <Button variant="text" disabled={!client || busy} onClick={() => setTick((value) => value + 1)}>Refresh<VisuallyHidden> Home</VisuallyHidden></Button>;
+  const refresh = <Button variant="text" disabled={!client || !projectId || busy} onClick={() => setTick((value) => value + 1)}>Refresh<VisuallyHidden> Home</VisuallyHidden></Button>;
   return <Page id="home" title={info.label} description={info.description} actions={refresh} className="home-panel" data-surface="home">
     {error && <ErrorBanner message={error} onDismiss={() => setError("")} />}
-    {client ? summary ? <HomeSummaryView summary={summary} busy={busy} onOpen={onOpen} onDismiss={dismiss} onAddProject={onNavigate && (() => onNavigate("projects"))} />
+    {client && !projectId ? <ChooseProject onAddProject={onNavigate && (() => onNavigate("projects"))} />
+      : client ? summary ? <HomeSummaryView summary={summary} busy={busy} onOpen={onOpen} onDismiss={dismiss} onAddProject={onNavigate && (() => onNavigate("projects"))} />
       : !error && <Loading label="Reading the runtime's projects, baselines and workflows…" />
       : <EmptyState boxed>Connect to the runtime to see your projects, their validation health and blockers.</EmptyState>}
   </Page>;

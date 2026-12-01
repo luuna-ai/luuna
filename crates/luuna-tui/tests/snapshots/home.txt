@@ -1,12 +1,12 @@
- 1 Home  2 Projects  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
- LUUNA  ▸ demo (2 switch)  connected
+ 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Home ═══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home *                  ║║> Demo workspace                                                                       ║
-║   2 Projects                ║║                                                                                       ║
-║   3 Orbit                   ║║Project: demo                                                                          ║
-║   4 Missions                ║║Manifest revision: 2                                                                   ║
-║   5 Atlas                   ║║Work: 1 ticket, 1 active run                                                           ║
-║   6 Beacon                  ║║Repository: api                                                                        ║
+║   2 Project                 ║║                                                                                       ║
+║   3 Repositories            ║║Project: demo                                                                          ║
+║   4 Tickets                 ║║Manifest revision: 2                                                                   ║
+║   5 Expert memory           ║║Work: 1 ticket, 1 active run                                                           ║
+║   6 Prompts                 ║║Repository: api                                                                        ║
 ║   7 Runs                    ║║Checkout: /fixture/api                                                                 ║
 ║     Set up a project        ║║+ passed                                                                               ║
 ║   : Commands                ║║Baseline run: baseline-1                                                               ║

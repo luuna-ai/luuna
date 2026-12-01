@@ -2,16 +2,19 @@ import { useEffect, useState } from "react";
 import type { BoardCard, BoardProjection, LuunaClient, RunRecord } from "@luuna/api-client";
 import { boardProjection } from "@luuna/api-client";
 import type { OpenRequest } from "./Home";
+import { ChooseProject } from "./Home";
+import type { View } from "./content/views";
 import { boundedMap } from "./Workflows";
 import { describeFailure } from "./failures";
 import { runTone, BoardColumn, Button, copyText, EmptyState, ErrorBanner, Id, ListRow, Loading, Meta, Page, SimpleGrid, StatusBadge, useNotify, VisuallyHidden, shortId } from "@luuna/ui";
 import { viewInfo } from "./content/views";
 
-/** One read of what the board projects: every project view (with its offers), its tickets, and the run listing. */
-export async function readBoard(client: Pick<LuunaClient, "listProjects" | "project" | "listTickets" | "listRuns">, signal: AbortSignal): Promise<BoardProjection> {
-  const [projects, runs] = await Promise.all([client.listProjects(signal), client.listRuns(signal)]);
+/** One read of what the board projects for the chosen project (ADR 0074): its view (with its offers), its tickets, and its runs. */
+export async function readBoard(client: Pick<LuunaClient, "listProjects" | "project" | "listTickets" | "listRuns">, projectId: string, signal: AbortSignal): Promise<BoardProjection> {
+  const [listed, runs] = await Promise.all([client.listProjects(signal), client.listRuns(signal)]);
+  const projects = listed.filter((project) => project.id === projectId);
   const details = await boundedMap(projects, (project) => Promise.all([client.project(project.id, signal), client.listTickets(project.id, signal)]));
-  return boardProjection({ projects: details.map(([view]) => view), tickets: details.flatMap(([, tickets]) => tickets), runs: runs as RunRecord[] });
+  return boardProjection({ projects: details.map(([view]) => view), tickets: details.flatMap(([, tickets]) => tickets), runs: (runs as RunRecord[]).filter((run) => run.project_id === projectId) });
 }
 
 function cardLabel(card: BoardCard): string {
@@ -55,7 +58,7 @@ export function BoardView({ projection, busy, onOpen }: { projection: BoardProje
  * the runtime's recorded run states, read-only. A card opens its ticket in the Projects panel;
  * nothing is dragged, because a column can only be entered through the runtime's gates.
  */
-export function Board({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen }: { client: LuunaClient | null; connectionEpoch?: number; refreshEpoch?: number; onOpen: (request: OpenRequest) => void }) {
+export function Board({ client, projectId, connectionEpoch = 0, refreshEpoch = 0, onOpen, onNavigate }: { client: LuunaClient | null; projectId: string | null; connectionEpoch?: number; refreshEpoch?: number; onOpen: (request: OpenRequest) => void; onNavigate?: (view: View) => void }) {
   const [projection, setProjection] = useState<BoardProjection | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,10 +68,10 @@ export function Board({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen }:
   useEffect(() => {
     setProjection(null);
     setError("");
-    if (!client) return;
+    if (!client || !projectId) return;
     const controller = new AbortController();
     setBusy(true);
-    readBoard(client, controller.signal).then((next) => {
+    readBoard(client, projectId, controller.signal).then((next) => {
       if (controller.signal.aborted) return;
       setProjection(next);
       setError("");
@@ -76,12 +79,13 @@ export function Board({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen }:
       if (!controller.signal.aborted) setError(describeFailure(failure));
     }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [client, connectionEpoch, refreshEpoch, tick]);
+  }, [client, projectId, connectionEpoch, refreshEpoch, tick]);
 
-  const refresh = <Button variant="text" disabled={!client || busy} onClick={() => setTick((value) => value + 1)}>Refresh<VisuallyHidden> Board</VisuallyHidden></Button>;
+  const refresh = <Button variant="text" disabled={!client || !projectId || busy} onClick={() => setTick((value) => value + 1)}>Refresh<VisuallyHidden> Board</VisuallyHidden></Button>;
   return <Page id="board" title={info.label} description={info.description} actions={refresh} className="board-panel" data-surface="board">
     {error && <ErrorBanner message={error} onDismiss={() => setError("")} />}
-    {client ? projection ? <BoardView projection={projection} busy={busy} onOpen={onOpen} />
+    {client && !projectId ? <ChooseProject onAddProject={onNavigate && (() => onNavigate("projects"))} />
+      : client ? projection ? <BoardView projection={projection} busy={busy} onOpen={onOpen} />
       : !error && <Loading label="Reading the runtime's tickets and workflows…" rows={4} />
       : <EmptyState boxed>Connect to the runtime to see the board.</EmptyState>}
   </Page>;

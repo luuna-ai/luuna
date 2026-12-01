@@ -34,10 +34,23 @@ export function fixtureClient() {
   return { client, calls };
 }
 
+test("Home reads and shows only the chosen project: its tickets, baselines, runs and blockers, never another project's (ADR 0074)", async () => {
+  const { client, calls } = fixtureClient();
+  const scoped = await readHome(client, "one", new AbortController().signal);
+  expect(scoped).toEqual(homeSummary({ projects: [views[0]], baselines, tickets, runs: runs.filter((run) => run.project_id === "one") }));
+  expect(scoped.projects.map((project) => project.id)).toEqual(["one"]);
+  expect(scoped.blockers.every((blocker) => blocker.project_id === "one")).toBe(true);
+  expect(calls.filter((call) => call.includes("/projects/two"))).toEqual([]);
+  const html = renderToStaticMarkup(<HomeSummaryView summary={scoped} busy={false} onOpen={() => {}} />);
+  expect(html).not.toContain("Two");
+  expect(html).not.toContain("Testing setup needed for lib");
+  expect(await readHome(client, "missing", new AbortController().signal)).toEqual({ projects: [], blockers: [], dismissed: 0 });
+});
+
 test("the Home summary projects validation health per repository and the blockers waiting on the developer, the same projection the TUI prints", async () => {
   const { client, calls } = fixtureClient();
-  const summary = await readHome(client, new AbortController().signal);
-  expect(summary).toEqual(homeSummary({ projects: views, baselines, tickets, runs }));
+  const summary = homeSummary({ projects: views, baselines, tickets, runs });
+  await readHome(client, "one", new AbortController().signal);
   expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
   expect(summary.projects.map((project) => [project.id, project.repositories[0].baseline?.status, project.repositories[0].baseline?.manifest_revision, project.repositories[0].prerequisite !== null, project.tickets, project.active_workflows])).toEqual([["one", "passed", 2, false, 2, 1], ["two", "blocked", 1, true, 1, 1]]);
   expect(summary.blockers.map((blocker) => [blocker.kind, blocker.project_id, blocker.run_id ?? blocker.repository_id, blocker.state])).toEqual([["workflow", "one", "run-1", "paused"], ["prerequisite", "two", "lib", undefined]]);
@@ -63,14 +76,13 @@ test("the Home summary projects validation health per repository and the blocker
   expect(renderToStaticMarkup(<HomeSummaryView summary={{ ...summary, blockers: [] }} busy={false} onOpen={() => {}} />)).toContain("Nothing is waiting on you.");
 });
 
-test("Home shows four untoned metric cards derived from the summary, with the final numbers in the markup", async () => {
-  const { client } = fixtureClient();
-  const summary = await readHome(client, new AbortController().signal);
+test("Home shows three untoned metric cards derived from the summary, with the final numbers in the markup", async () => {
+  const summary = homeSummary({ projects: views, baselines, tickets, runs });
   const html = renderToStaticMarkup(<HomeSummaryView summary={summary} busy={false} onOpen={() => {}} />);
   const sum = (pick: (project: (typeof summary.projects)[number]) => number) => summary.projects.reduce((total, project) => total + pick(project), 0);
-  expect(html).toMatch(/<div role="group" aria-label="Home summary counts" data-cols="4" data-cols-compact="2" class="prim-grid/);
+  expect(html).toMatch(/<div role="group" aria-label="Home summary counts" data-cols="3" data-cols-compact="2" class="prim-grid/);
   const values = [...html.matchAll(/<dl class="metric-card"><dt>([^<]+)<\/dt><dd class="metric-value">(\d+)<\/dd>/g)].map((match) => [match[1], Number(match[2])]);
-  expect(values).toEqual([["Projects", summary.projects.length], ["Waiting on you", summary.blockers.length], ["Tickets", sum((project) => project.tickets)], ["Active workflows", sum((project) => project.active_workflows)]]);
+  expect(values).toEqual([["Waiting on you", summary.blockers.length], ["Tickets", sum((project) => project.tickets)], ["Active workflows", sum((project) => project.active_workflows)]]);
   expect(sum((project) => project.tickets)).toBe(3);
   expect(html.match(/class="metric-card"[^>]*data-tone/)).toBeNull();
   expect(html).toContain('aria-label="Blockers waiting on you"');
@@ -83,14 +95,14 @@ test("Home shows four untoned metric cards derived from the summary, with the fi
 test("a stopped workflow says why it stopped and can be dismissed; a dismissed stop is hidden and a broken event read never fails Home (ADR 0075)", async () => {
   const { client } = fixtureClient();
   const withReasons = { ...client, eventPage: vi.fn(async () => [{ sequence: 4, type: "run.failed", payload: { reason: "an older failure" } }, { sequence: 9, type: "run.paused", payload: { reason: "review deadline exceeded" } }, { sequence: 10, type: "run.dismissed", payload: {} }] as never) };
-  const summary = await readHome(withReasons, new AbortController().signal);
+  const summary = await readHome(withReasons, "one", new AbortController().signal);
   expect(summary.blockers[0]).toMatchObject({ run_id: "run-1", reason: "review deadline exceeded" });
   expect(summary.blockers[0].next).toContain("dismiss it");
   const dismissed: string[] = [];
   const html = renderToStaticMarkup(<HomeSummaryView summary={summary} busy={false} onOpen={() => {}} onDismiss={(id) => dismissed.push(id)} />);
   expect(html).toContain("workflow run-1 (plan r2) is paused: review deadline exceeded");
   expect(html).toContain('data-capability="runs.dismiss"');
-  const broken = await readHome({ ...client, eventPage: vi.fn(async () => { throw new Error("unreadable"); }) }, new AbortController().signal);
+  const broken = await readHome({ ...client, eventPage: vi.fn(async () => { throw new Error("unreadable"); }) }, "one", new AbortController().signal);
   expect(broken.blockers[0].reason).toBeUndefined();
   const hidden = homeSummary({ projects: views, baselines, tickets, runs: runs.map((run) => run.id === "run-1" ? { ...run, metadata: { ...run.metadata, dismissed: { state: "paused", revision: 5, at: "" } } } : run) });
   expect(hidden.blockers.map((blocker) => blocker.kind)).toEqual(["prerequisite"]);

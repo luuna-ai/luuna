@@ -23,7 +23,6 @@ use std::collections::BTreeSet;
 pub enum Screen {
     #[default]
     Home,
-    Projects,
     Project,
     Orbit,
     Missions,
@@ -44,11 +43,11 @@ pub enum Screen {
 /// The number keys follow this order, so the menu shows the key that opens each row.
 pub const NAV: &[(&str, Screen, &str)] = &[
     ("Home", Screen::Home, "home"),
-    ("Projects", Screen::Projects, "projects"),
-    ("Orbit", Screen::Orbit, "orbit"),
-    ("Missions", Screen::Missions, "missions"),
-    ("Atlas", Screen::Memory, "memory"),
-    ("Beacon", Screen::Prompts, "prompts"),
+    ("Project", Screen::Project, "projects"),
+    ("Repositories", Screen::Orbit, "orbit"),
+    ("Tickets", Screen::Missions, "missions"),
+    ("Expert memory", Screen::Memory, "memory"),
+    ("Prompts", Screen::Prompts, "prompts"),
     ("Runs", Screen::Runs, "runs"),
     ("Set up a project", Screen::Setup, ""),
     ("Commands", Screen::Commands, "commands"),
@@ -92,12 +91,6 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
         Screen::Home => &[
             ("open", "open"),
             ("select", "set up a project"),
-            ("reload", "refresh"),
-        ],
-        Screen::Projects => &[
-            ("open", "open"),
-            ("new", "add project"),
-            ("select", "guided setup"),
             ("reload", "refresh"),
         ],
         Screen::Orbit => &[

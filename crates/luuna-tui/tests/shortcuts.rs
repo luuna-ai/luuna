@@ -126,7 +126,7 @@ fn reads(app: &AppState) -> Vec<String> {
 
 const TOP: [Screen; 8] = [
     Screen::Home,
-    Screen::Projects,
+    Screen::Project,
     Screen::Orbit,
     Screen::Missions,
     Screen::Memory,
@@ -145,7 +145,7 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
             (["f1", "?"], Screen::Help),
             (["f2", ":"], Screen::Commands),
             (["1", "1"], Screen::Home),
-            (["f3", "2"], Screen::Projects),
+            (["f3", "2"], Screen::Project),
             (["3", "3"], Screen::Orbit),
             (["f4", "4"], Screen::Missions),
             (["f6", "5"], Screen::Memory),
@@ -320,7 +320,6 @@ fn board_and_evidence_tabs_move_with_left_and_right() {
 #[test]
 fn every_screen_action_opens_its_command() {
     for (screen, spec, command) in [
-        (Screen::Projects, "n", "register"),
         (Screen::Project, "b", "baseline"),
         (Screen::Project, "d", "discover"),
         (Screen::Project, "c", "confirm"),
@@ -362,7 +361,6 @@ fn every_screen_action_opens_its_command() {
 fn every_screen_navigation_key_goes_where_it_says() {
     for (screen, spec, to, read) in [
         (Screen::Home, "enter", Screen::Project, "project"),
-        (Screen::Projects, "enter", Screen::Project, "project"),
         (Screen::Missions, "enter", Screen::Ticket, "show-ticket"),
         (Screen::Missions, "g", Screen::RunDetail, "run"),
         (Screen::Ticket, "g", Screen::RunDetail, "run"),
@@ -376,7 +374,6 @@ fn every_screen_navigation_key_goes_where_it_says() {
         ),
         (Screen::Runs, "enter", Screen::RunDetail, "run"),
         (Screen::RunDetail, "p", Screen::Plan, "show-plan"),
-        (Screen::Project, "esc", Screen::Projects, "projects"),
         (Screen::Ticket, "esc", Screen::Missions, "board"),
         (Screen::Plan, "esc", Screen::Ticket, "show-ticket"),
         (Screen::RunDetail, "esc", Screen::Runs, "runs"),

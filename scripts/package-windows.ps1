@@ -1,8 +1,8 @@
 # Builds a Windows development distribution of Luuna: an NSIS installer that
 # carries the Tauri desktop, the release runtime, the Windows helper scripts,
-# the pinned Pi tree (ADR 0018) and the Rust terminal client (luuna-tui.exe, one
+# the latest Pi tree (ADR 0018, ADR 0074) and the Rust terminal client (luuna-tui.exe, one
 # self-contained executable that carries Missions, Atlas and Beacon natively, ADR 0066).
-# Node.js (for the pinned Pi engine), Git and Python stay host prerequisites that
+# Node.js (for the Pi engine), Git and Python stay host prerequisites that
 # `luuna-runtime doctor` reports. The installer is unsigned unless a
 # certificate thumbprint is supplied; an unsigned installer is a development
 # distribution, never release evidence. See docs/PACKAGING.md for the layout
@@ -59,16 +59,18 @@ if (!(Test-Path -LiteralPath $sandboxLauncher)) { throw ('Sandbox launcher execu
 
 $piSource = Join-Path $root 'tools\pi'
 if (!$SkipPi) {
-    Step 'Pinned Pi tree (npm ci --ignore-scripts --omit=dev in tools/pi)'
+    Step 'Latest Pi tree (npm install --ignore-scripts --omit=dev of the latest release in tools/pi)'
     Push-Location $piSource
     try {
-        & npm.cmd ci --ignore-scripts --omit=dev
-        if ($LASTEXITCODE -ne 0) { throw 'Installing the pinned Pi package failed.' }
+        # Luuna ships the latest Pi release (ADR 0074); a stale lockfile would hold an older one.
+        if (Test-Path -LiteralPath 'package-lock.json') { Remove-Item -LiteralPath 'package-lock.json' -Force }
+        & npm.cmd install --ignore-scripts --omit=dev --no-audit --no-fund --no-save '@earendil-works/pi-coding-agent@latest'
+        if ($LASTEXITCODE -ne 0) { throw 'Installing the latest Pi package failed.' }
     } finally { Pop-Location }
     $cli = Join-Path $piSource 'node_modules\@earendil-works\pi-coding-agent\dist\cli.js'
-    if (!(Test-Path -LiteralPath $cli)) { throw 'The pinned Pi CLI was not installed.' }
+    if (!(Test-Path -LiteralPath $cli)) { throw 'The Pi CLI was not installed.' }
     $piVersion = (& node.exe $cli --version)
-    if ($LASTEXITCODE -ne 0) { throw 'The pinned Pi CLI does not answer --version.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The Pi CLI does not answer --version.' }
 } else { $piVersion = 'skipped' }
 
 Step ('Staging resources in ' + $stage)
@@ -86,10 +88,10 @@ foreach ($launcher in @('Configure Luuna.cmd', 'Stop Luuna.cmd')) {
 }
 if (!$SkipPi) {
     New-Item -ItemType Directory -Force -Path (Join-Path $stage 'pi') | Out-Null
-    foreach ($file in @('package.json', 'package-lock.json')) { Copy-Item -LiteralPath (Join-Path $piSource $file) -Destination (Join-Path $stage ('pi\' + $file)) }
+    foreach ($file in @('package.json')) { Copy-Item -LiteralPath (Join-Path $piSource $file) -Destination (Join-Path $stage ('pi\' + $file)) }
     # robocopy returns 0-7 for success.
     & robocopy (Join-Path $piSource 'node_modules') (Join-Path $stage 'pi\node_modules') /E /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -gt 7) { throw 'Copying the pinned Pi tree failed.' }
+    if ($LASTEXITCODE -gt 7) { throw 'Copying the Pi tree failed.' }
 }
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE')
 Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.md')
@@ -163,7 +165,7 @@ $report = [ordered]@{
     host = [ordered]@{ os = [Environment]::OSVersion.VersionString; architecture = $env:PROCESSOR_ARCHITECTURE; rust = $rustVersion; node = $nodeVersion; pi = $piVersion }
     signed = $signed
     webview_install_mode = 'downloadBootstrapper'
-    prerequisites_on_target = @('WebView2 Runtime (bootstrapped by the installer when absent)', 'Node.js 24.19 or newer on PATH for the pinned Pi engine', 'Git 2.43 or newer on PATH', 'Python 3 for Python check recipes', 'a provider key saved with Configure Luuna.cmd')
+    prerequisites_on_target = @('WebView2 Runtime (bootstrapped by the installer when absent)', 'Node.js 24.19 or newer on PATH for the Pi engine', 'Git 2.43 or newer on PATH', 'Python 3 for Python check recipes', 'a provider key saved with Configure Luuna.cmd')
     components = 'native in luuna-tui.exe and luuna-runtime.exe (ADR 0066)'
     terminal_client = 'Luuna Terminal.cmd (the Rust terminal client, one executable; ADR 0037)'
     terminal_executable = [ordered]@{ path = (Join-Path $copied 'luuna-tui.exe'); sha256 = (Sha256 (Join-Path $copied 'luuna-tui.exe')) }

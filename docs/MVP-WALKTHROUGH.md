@@ -6,7 +6,7 @@ What the walkthrough does not cover is listed in [MVP-EVIDENCE.md](MVP-EVIDENCE.
 
 ## 0. Prerequisites
 
-- Rust 1.90.0, Node 24.19.0 with npm 11.9.0, Python 3, Git, and the pinned Pi 1.3.0 installed from `tools/pi` (`bash scripts/setup-cloud.sh` on the cloud image; [CONTRIBUTING.md](../CONTRIBUTING.md) elsewhere). `npm ci --ignore-scripts` at the root.
+- Rust 1.90.0, Node 24.19.0 with npm 11.9.0, Python 3, Git, and the latest Pi release (1.3.0 or newer, ADR 0074) installed into `tools/pi` (`bash scripts/setup-cloud.sh` on the cloud image; [CONTRIBUTING.md](../CONTRIBUTING.md) elsewhere). `npm ci --ignore-scripts` at the root.
 - A provider credential for a real run, exported as `LUUNA_PI_<PROVIDER>_API_KEY` (for example `LUUNA_PI_OPENROUTER_API_KEY`) in the shell that starts the runtime. Never type it into the client. Without a credential, rehearse with the synthetic fixture as described in [the credential-free rehearsal](#credential-free-rehearsal-with-the-synthetic-fixture); its runs are protocol evidence only.
 - A repository to import with a test command that can pass on this host. The fixture used below is a small Python package with `python -m unittest -v`.
 
