@@ -236,6 +236,7 @@ pub fn home_summary(
         |list: &[(String, J)], id: &str| list.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone());
     let mut out_projects = Vec::new();
     let mut blockers = Vec::new();
+    let mut dismissed = 0usize;
     for view in projects {
         let project = field(view, "project")?;
         let id = field(project, "id")?.clone();
@@ -349,6 +350,10 @@ pub fn home_summary(
             if !BLOCKING.contains(&state.js().as_str()) {
                 continue;
             }
+            if is_dismissed(run) {
+                dismissed += 1;
+                continue;
+            }
             let revision = field(field(run, "metadata")?, "plan_revision")?;
             let revision = if revision.nullish() {
                 "?".to_string()
@@ -370,13 +375,65 @@ pub fn home_summary(
                 ("run_id", field(run, "id")?.clone()),
                 ("state", state.clone()),
                 ("ticket_id", field(ticket, "id")?.clone()),
+                (
+                    "next",
+                    blocker_next(&state.js(), &crate::refs::short_id(&field(run, "id")?.js()))
+                ),
             ]);
         }
     }
     Ok(crate::obj![
         ("projects", J::Arr(out_projects)),
-        ("blockers", J::Arr(blockers))
+        ("blockers", J::Arr(blockers)),
+        ("dismissed", dismissed)
     ])
+}
+
+/// Whether the developer dismissed this run in exactly its current stop (ADR 0075): the
+/// dismissal names the state and revision it covers, so a run that moves on and stops again
+/// is shown again.
+pub fn is_dismissed(run: &J) -> bool {
+    let dismissed = run.get("metadata").get("dismissed");
+    dismissed.truthy()
+        && dismissed.get("state") == run.get("state")
+        && dismissed.get("revision").to_number() == run.get("revision").to_number()
+}
+
+/// What a stopped workflow's developer can do: the way forward, then how to set it aside.
+/// Nothing here waits: every other ticket and project stays usable (ADR 0075).
+pub fn blocker_next(state: &str, run: &str) -> String {
+    let forward = match state {
+        "paused" => "Repair it (g on the ticket) or plan the ticket again (p)",
+        "testing_blocked" => "Fix the check (g on the ticket) or plan the ticket again (p)",
+        _ => "Plan the ticket again (p)",
+    };
+    format!("{forward}, or hide this with: dismiss {run}. Everything else stays usable.")
+}
+
+/// The newest recorded reason in a page of a run's events, skipping the dismissal itself. The
+/// page's order does not matter: the event with the highest sequence wins (a `before` page comes
+/// back in ascending order). Used to say why a workflow stopped; empty when none was recorded.
+pub fn stop_reason(events: &J) -> String {
+    let Some(events) = events.as_arr() else {
+        return String::new();
+    };
+    let mut newest: Option<(f64, String)> = None;
+    for event in events {
+        if event.get("type").as_str() == Some("run.dismissed") {
+            continue;
+        }
+        let Some(reason) = event.get("payload").get("reason").as_str() else {
+            continue;
+        };
+        if reason.trim().is_empty() {
+            continue;
+        }
+        let sequence = event.get("sequence").to_number();
+        if newest.as_ref().is_none_or(|(seen, _)| sequence > *seen) {
+            newest = Some((sequence, reason.trim().to_string()));
+        }
+    }
+    newest.map(|(_, reason)| reason).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -421,6 +478,78 @@ mod tests {
             assert_eq!(chosen.get("run_id").as_str(), Some("new"));
             assert_eq!(chosen.get("status").as_str(), Some(new_status));
         }
+    }
+}
+
+#[cfg(test)]
+mod dismissal_tests {
+    use super::*;
+
+    fn ticket() -> J {
+        crate::js::parse(r#"{"id":"t1","project_id":"p","title":"Approve increment 4"}"#).unwrap()
+    }
+    fn run(state: &str, revision: u64, dismissed: Option<(&str, u64)>) -> J {
+        let dismissed = dismissed
+            .map(|(s, r)| format!(r#","dismissed":{{"state":"{s}","revision":{r},"at":"x"}}"#))
+            .unwrap_or_default();
+        crate::js::parse(&format!(
+            r#"{{"id":"workflow-168dd248-3e11-4931-9007-ad96c6aa29ad","project_id":"p","state":"{state}","revision":{revision},"updated_at":"1","metadata":{{"kind":"workflow","ticket_id":"t1","plan_revision":4{dismissed}}}}}"#
+        ))
+        .unwrap()
+    }
+    fn summary(runs: &[J]) -> J {
+        let project = crate::js::parse(
+            r#"{"project":{"id":"p","name":"P","revision":1},"repositories":[],"manifest":null}"#,
+        )
+        .unwrap();
+        home_summary(
+            std::slice::from_ref(&project),
+            &[("p".into(), J::Arr(vec![]))],
+            &[("p".into(), J::Arr(vec![ticket()]))],
+            runs,
+        )
+        .unwrap()
+    }
+
+    /// ADR 0075: a stopped workflow names the way forward and how to set it aside.
+    #[test]
+    fn a_failed_workflow_says_what_to_do_next() {
+        let home = summary(&[run("failed", 7, None)]);
+        let blocker = home.get("blockers").at(0);
+        assert_eq!(blocker.get("state").as_str(), Some("failed"));
+        let next = blocker.get("next").js();
+        assert!(next.contains("Plan the ticket again (p)"), "{next}");
+        assert!(next.contains("dismiss 168dd248"), "{next}");
+        assert_eq!(home.get("dismissed").to_number(), 0.0);
+    }
+
+    /// A dismissal covers exactly the stop it was made in: the same state and revision.
+    #[test]
+    fn a_dismissed_stop_is_hidden_until_the_run_stops_again() {
+        let home = summary(&[run("failed", 7, Some(("failed", 7)))]);
+        assert_eq!(home.get("blockers").as_arr().unwrap().len(), 0);
+        assert_eq!(home.get("dismissed").to_number(), 1.0);
+        for moved_on in [
+            run("failed", 9, Some(("failed", 7))),
+            run("paused", 7, Some(("failed", 7))),
+        ] {
+            let home = summary(&[moved_on]);
+            assert_eq!(home.get("blockers").as_arr().unwrap().len(), 1);
+            assert_eq!(home.get("dismissed").to_number(), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_stop_reason_is_the_newest_recorded_one() {
+        // A `before` page comes back in ascending sequence order.
+        let events = crate::js::parse(r#"[{"sequence":3,"type":"run.paused","payload":{"reason":"review deadline exceeded"}},{"sequence":7,"type":"run.failed","payload":{"reason":" writer settled without changing any file "}},{"sequence":8,"type":"run.dismissed","payload":{"state":"failed"}}]"#).unwrap();
+        assert_eq!(
+            stop_reason(&events),
+            "writer settled without changing any file"
+        );
+        assert_eq!(stop_reason(&J::Null), "");
+        assert!(crate::failures::next_step(&stop_reason(&events), None)
+            .contains("paths the change needs"));
     }
 }
 

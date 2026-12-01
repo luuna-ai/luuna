@@ -44,7 +44,7 @@ test("Home reads and shows only the chosen project: its tickets, baselines, runs
   const html = renderToStaticMarkup(<HomeSummaryView summary={scoped} busy={false} onOpen={() => {}} />);
   expect(html).not.toContain("Two");
   expect(html).not.toContain("Testing setup needed for lib");
-  expect(await readHome(client, "missing", new AbortController().signal)).toEqual({ projects: [], blockers: [] });
+  expect(await readHome(client, "missing", new AbortController().signal)).toEqual({ projects: [], blockers: [], dismissed: 0 });
 });
 
 test("the Home summary projects validation health per repository and the blockers waiting on the developer, the same projection the TUI prints", async () => {
@@ -90,4 +90,22 @@ test("Home shows three untoned metric cards derived from the summary, with the f
   expect(empty).not.toContain("metric-card");
   expect(empty).toContain("No projects yet");
   expect(empty.match(/<button/g)).toHaveLength(1);
+});
+
+test("a stopped workflow says why it stopped and can be dismissed; a dismissed stop is hidden and a broken event read never fails Home (ADR 0075)", async () => {
+  const { client } = fixtureClient();
+  const withReasons = { ...client, eventPage: vi.fn(async () => [{ sequence: 4, type: "run.failed", payload: { reason: "an older failure" } }, { sequence: 9, type: "run.paused", payload: { reason: "review deadline exceeded" } }, { sequence: 10, type: "run.dismissed", payload: {} }] as never) };
+  const summary = await readHome(withReasons, "one", new AbortController().signal);
+  expect(summary.blockers[0]).toMatchObject({ run_id: "run-1", reason: "review deadline exceeded" });
+  expect(summary.blockers[0].next).toContain("dismiss it");
+  const dismissed: string[] = [];
+  const html = renderToStaticMarkup(<HomeSummaryView summary={summary} busy={false} onOpen={() => {}} onDismiss={(id) => dismissed.push(id)} />);
+  expect(html).toContain("workflow run-1 (plan r2) is paused: review deadline exceeded");
+  expect(html).toContain('data-capability="runs.dismiss"');
+  const broken = await readHome({ ...client, eventPage: vi.fn(async () => { throw new Error("unreadable"); }) }, "one", new AbortController().signal);
+  expect(broken.blockers[0].reason).toBeUndefined();
+  const hidden = homeSummary({ projects: views, baselines, tickets, runs: runs.map((run) => run.id === "run-1" ? { ...run, metadata: { ...run.metadata, dismissed: { state: "paused", revision: 5, at: "" } } } : run) });
+  expect(hidden.blockers.map((blocker) => blocker.kind)).toEqual(["prerequisite"]);
+  expect(hidden.dismissed).toBe(1);
+  expect(renderToStaticMarkup(<HomeSummaryView summary={hidden} busy={false} onOpen={() => {}} />)).toContain("1 dismissed workflow(s) hidden");
 });

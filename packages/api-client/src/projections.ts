@@ -142,6 +142,10 @@ export interface HomeBlocker {
   run_id?: string;
   state?: RunState;
   ticket_id?: string;
+  /** Why the workflow stopped, from its newest events (filled by the reader, best effort). */
+  reason?: string;
+  /** The way forward, and how to set the blocker aside (ADR 0075). */
+  next?: string;
 }
 
 export interface HomeInput {
@@ -156,6 +160,33 @@ export interface HomeInput {
 export interface HomeSummary {
   projects: HomeProject[];
   blockers: HomeBlocker[];
+  /** Stopped workflows the developer dismissed: hidden here, still listed with the runs. */
+  dismissed?: number;
+}
+
+/** Whether the developer dismissed this run in exactly its current stop (ADR 0075). */
+export function isDismissed(run: RunRecord): boolean {
+  const dismissed = run.metadata.dismissed as { state?: unknown; revision?: unknown } | undefined;
+  return !!dismissed && dismissed.state === run.state && dismissed.revision === run.revision;
+}
+
+/** What the developer can do about a stopped workflow; nothing else waits on it (ADR 0075). */
+export function blockerNext(state: RunState): string {
+  const forward = state === "paused" ? "Repair it or plan the ticket again" : state === "testing_blocked" ? "Fix the check or plan the ticket again" : "Plan the ticket again";
+  return `${forward}, or dismiss it. Everything else stays usable.`;
+}
+
+/** The newest recorded reason in a page of a run's events, skipping the dismissal itself. Order does not matter: the highest sequence wins (a `before` page comes back ascending). */
+export function stopReason(events: readonly { type: string; sequence?: number; payload: unknown }[]): string {
+  let newest: { sequence: number; reason: string } | undefined;
+  for (const event of events) {
+    if (event.type === "run.dismissed") continue;
+    const reason = (event.payload as { reason?: unknown } | null)?.reason;
+    if (typeof reason !== "string" || !reason.trim()) continue;
+    const sequence = event.sequence ?? 0;
+    if (!newest || sequence > newest.sequence) newest = { sequence, reason: reason.trim() };
+  }
+  return newest?.reason ?? "";
 }
 
 /** Workflow states that wait on the developer before anything can continue. */
@@ -171,6 +202,7 @@ export function latestBaselinePerRepository(baselines: BaselineEvidence[], repos
 export function homeSummary(input: HomeInput): HomeSummary {
   const projects: HomeProject[] = [];
   const blockers: HomeBlocker[] = [];
+  let dismissed = 0;
   for (const view of input.projects) {
     const id = view.project.id;
     const repositoryIds = view.repositories.map((repository) => repository.repository_id);
@@ -201,8 +233,9 @@ export function homeSummary(input: HomeInput): HomeSummary {
     for (const ticket of tickets) {
       const run = latestWorkflow(ticket, workflows);
       if (!run || !BLOCKING_RUN_STATES.includes(run.state)) continue;
-      blockers.push({ kind: "workflow", project_id: id, title: ticket.title, detail: `workflow ${run.id} (plan r${String(run.metadata.plan_revision ?? "?")}) is ${run.state.replace(/_/g, " ")}`, run_id: run.id, state: run.state, ticket_id: ticket.id });
+      if (isDismissed(run)) { dismissed += 1; continue; }
+      blockers.push({ kind: "workflow", project_id: id, title: ticket.title, detail: `workflow ${run.id} (plan r${String(run.metadata.plan_revision ?? "?")}) is ${run.state.replace(/_/g, " ")}`, run_id: run.id, state: run.state, ticket_id: ticket.id, next: blockerNext(run.state) });
     }
   }
-  return { projects, blockers };
+  return { projects, blockers, dismissed };
 }

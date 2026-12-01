@@ -885,3 +885,63 @@ async fn a_demo_run_past_its_deadline_fails_after_its_child_is_reaped() {
         assert!(!alive, "the child is reaped before run.failed persists");
     }
 }
+
+/// ADR 0075: a stopped workflow is dismissed through the API without changing
+/// its state; a running run and an unknown run are refused.
+#[tokio::test]
+async fn a_stopped_workflow_can_be_dismissed_and_a_working_one_cannot() {
+    let harness = Harness::new();
+    let mut store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let run = store
+        .create_workflow_run("stopped", "demo", json!({"kind":"workflow"}))
+        .unwrap();
+    let run = store
+        .transition_run(
+            &run.id,
+            run.revision,
+            RunState::Exploring,
+            "run.exploring",
+            json!({}),
+        )
+        .unwrap();
+    store
+        .transition_run(
+            &run.id,
+            run.revision,
+            RunState::Failed,
+            "run.failed",
+            json!({"reason":"writer settled without changing any file"}),
+        )
+        .unwrap();
+    let working = store
+        .create_workflow_run("working", "demo", json!({"kind":"workflow"}))
+        .unwrap();
+    store
+        .transition_run(
+            &working.id,
+            working.revision,
+            RunState::Exploring,
+            "run.exploring",
+            json!({}),
+        )
+        .unwrap();
+    drop(store);
+    let (status, body) = harness
+        .request("POST", "/api/v1/runs/stopped/dismiss", None, true)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "failed");
+    assert_eq!(body["metadata"]["dismissed"]["state"], "failed");
+    let (status, body) = harness
+        .request("POST", "/api/v1/runs/working/dismiss", None, true)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, _) = harness
+        .request("POST", "/api/v1/runs/missing/dismiss", None, true)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = harness
+        .request("POST", "/api/v1/runs/stopped/dismiss", None, false)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

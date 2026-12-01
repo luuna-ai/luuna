@@ -364,6 +364,63 @@ impl Store {
         Ok(event)
     }
 
+    /// Take a stopped workflow off the developer's attention list (ADR 0075).
+    /// Only a run that waits on the developer (`failed`, `interrupted`,
+    /// `paused`, `testing_blocked`) or one already `cancelled` can be
+    /// dismissed. Nothing is deleted and the state and revision are
+    /// unchanged, so repair, re-validation and planning again still work: the
+    /// dismissal names the exact state and revision it covers in
+    /// `metadata.dismissed`, and a run that moves on and stops again is shown
+    /// again. A `run.dismissed` event records it. Repeating it is a no-op.
+    pub fn dismiss_run(&mut self, run_id: &str) -> Result<RunRecord> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run = get_run(&tx, run_id)?.ok_or_else(|| StorageError::NotFound(run_id.into()))?;
+        if !matches!(
+            run.state,
+            RunState::Failed
+                | RunState::Interrupted
+                | RunState::Paused
+                | RunState::TestingBlocked
+                | RunState::Cancelled
+        ) {
+            return Err(StorageError::Invalid(format!(
+                "only a failed, interrupted, paused, testing-blocked or cancelled run can be dismissed; this run is {}",
+                state_json(run.state)?.trim_matches('"').replace('_', " ")
+            )));
+        }
+        let state = serde_json::to_value(run.state)?;
+        let already = run.metadata.get("dismissed").is_some_and(|d| {
+            d.get("state") == Some(&state)
+                && d.get("revision").and_then(Value::as_u64) == Some(run.revision)
+        });
+        if already {
+            return Ok(run);
+        }
+        let mut metadata = run
+            .metadata
+            .as_object()
+            .cloned()
+            .ok_or_else(|| StorageError::Invalid("run metadata is not an object".into()))?;
+        let at = now();
+        let dismissed = serde_json::json!({"state": state, "revision": run.revision, "at": at});
+        metadata.insert("dismissed".into(), dismissed.clone());
+        tx.execute(
+            "UPDATE runs SET metadata=?1 WHERE id=?2 AND revision=?3",
+            params![serde_json::to_string(&metadata)?, run_id, run.revision],
+        )?;
+        append(&tx, run_id, "run.dismissed", dismissed)?;
+        tx.commit()?;
+        project_log::mirror(
+            &mut self.connection,
+            self.data_dir.as_deref(),
+            &[run.project_id.as_str()],
+        );
+        self.get_run(run_id)?
+            .ok_or_else(|| StorageError::NotFound(run_id.into()))
+    }
+
     pub fn events_after(&self, run_id: &str, cursor: u64) -> Result<Vec<EventEnvelope>> {
         if self.get_run(run_id)?.is_none() {
             return Err(StorageError::NotFound(run_id.into()));

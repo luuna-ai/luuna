@@ -661,3 +661,72 @@ fn orphan_evidence_survives_damaged_metadata_and_an_unrelated_bad_event() {
     assert_eq!(events[0].0, "orphan");
     assert_eq!(store.interrupt_active_runs().unwrap(), 1);
 }
+
+/// ADR 0075: a stopped workflow can be taken off the attention list without
+/// deleting anything or changing its state, and a later stop shows it again.
+#[test]
+fn dismissing_a_stopped_workflow_keeps_its_records_and_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let failed_revision;
+    {
+        let mut store = Store::open(&path).unwrap();
+        let run = store
+            .create_workflow_run("workflow", "project", json!({"kind":"workflow"}))
+            .unwrap();
+        let run = store
+            .transition_run(
+                &run.id,
+                run.revision,
+                RunState::Exploring,
+                "run.exploring",
+                json!({}),
+            )
+            .unwrap();
+        // A run that is still working cannot be dismissed.
+        let refused = store.dismiss_run(&run.id).unwrap_err();
+        assert!(
+            matches!(&refused, StorageError::Invalid(detail) if detail.contains("this run is exploring")),
+            "{refused:?}"
+        );
+        let run = store
+            .transition_run(
+                &run.id,
+                run.revision,
+                RunState::Failed,
+                "run.failed",
+                json!({"reason":"writer settled without changing any file"}),
+            )
+            .unwrap();
+        failed_revision = run.revision;
+        let events_before = store.events_after(&run.id, 0).unwrap().len();
+        let dismissed = store.dismiss_run(&run.id).unwrap();
+        assert_eq!(dismissed.state, RunState::Failed);
+        assert_eq!(dismissed.revision, failed_revision);
+        assert_eq!(dismissed.metadata["kind"], "workflow");
+        assert_eq!(dismissed.metadata["dismissed"]["state"], "failed");
+        assert_eq!(dismissed.metadata["dismissed"]["revision"], failed_revision);
+        let events = store.events_after(&run.id, 0).unwrap();
+        assert_eq!(events.len(), events_before + 1);
+        assert_eq!(events.last().unwrap().event_type, "run.dismissed");
+        // Repeating it changes nothing.
+        store.dismiss_run(&run.id).unwrap();
+        assert_eq!(
+            store.events_after(&run.id, 0).unwrap().len(),
+            events_before + 1
+        );
+        assert!(matches!(
+            store.dismiss_run("no-such-run"),
+            Err(StorageError::NotFound(_))
+        ));
+    }
+    // Durable across a restart, and the failed run can still move on.
+    let store = Store::open(&path).unwrap();
+    let run = store.get_run("workflow").unwrap().unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.metadata["dismissed"]["revision"], failed_revision);
+    assert_eq!(
+        store.events_after("workflow", 0).unwrap()[0].event_type,
+        "run.created"
+    );
+}
