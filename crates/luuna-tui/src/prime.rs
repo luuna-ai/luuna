@@ -675,9 +675,9 @@ struct Guide<'a> {
 }
 
 impl Guide<'_> {
-    /// Records something `init --yes` could not carry out.
+    /// Records something `init --yes` could not carry out, as plain text.
     fn problem(&self, text: &str) {
-        self.problems.lock().unwrap().push(unmarked(text));
+        self.problems.lock().unwrap().push(plain(text));
     }
     /// A warning that is also a problem of `init --yes`.
     fn trouble(&self, text: &str) {
