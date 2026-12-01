@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 pub struct Component {
     pub name: &'static str,
     pub brand: &'static str,
-    pub directory: &'static str,
-    pub entry: &'static str,
     pub store: &'static str,
     pub what: &'static str,
     pub prime: &'static [&'static str],
@@ -19,8 +17,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "missions",
         brand: "Missions",
-        directory: "luuna-missions",
-        entry: "src/index.ts",
         store: ".luuna/missions",
         what: "tickets and plans",
         prime: &["prime", "--compact"],
@@ -29,8 +25,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "atlas",
         brand: "Atlas",
-        directory: "luuna-atlas",
-        entry: "src/cli.ts",
         store: ".luuna/atlas",
         what: "expertise and memory",
         prime: &["prime"],
@@ -39,8 +33,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "beacon",
         brand: "Beacon",
-        directory: "luuna-beacon",
-        entry: "src/index.ts",
         store: ".luuna/beacon",
         what: "versioned prompts",
         prime: &["prime", "--compact"],
