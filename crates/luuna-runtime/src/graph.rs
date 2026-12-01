@@ -25,7 +25,6 @@ use luuna_domain::{
     dependency_binding_key, CandidateSet, PlanRevision, RunState, TaskRole, TaskState,
     SCHEMA_VERSION,
 };
-use luuna_engine_pi::PI_VERSION;
 use luuna_storage::{RepositoryRegistration, RunRecord, StorageError, TaskRecord};
 use serde_json::json;
 use std::{
@@ -622,7 +621,7 @@ impl Scheduler {
                         "provider": self.provider,
                         "model": self.model,
                         "environment_fingerprint": self.fingerprints.get(&task.repository_id),
-                        "pi_version": PI_VERSION,
+                        "pi_version": luuna_engine_pi::last_version(),
                         "trigger": "implement",
                         "task_id": task.task_id,
                         "repository_id": task.repository_id,

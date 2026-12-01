@@ -1,8 +1,9 @@
-// Parity between the scope guard and the pinned Pi 1.3.0's own tool path
+// Parity between the scope guard and the installed Pi's own tool path
 // resolution (resolveToCwd, used by read, write, edit, ls, grep and find):
 // whatever the guard allows must land, as Pi resolves it, inside the worktree,
-// outside repository metadata and, for writes, inside the task paths. Skipped
-// when the pinned Pi package is not installed.
+// outside repository metadata and, for writes, inside the task paths. Luuna
+// runs the latest Pi release (ADR 0074), so this runs against whatever release
+// is installed. Skipped when no supported Pi package is installed.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +11,9 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide, isRepositoryMetadata, realize } from "../../../crates/luuna-engine-pi/assets/luuna-scope-guard.js";
+import { supportedVersion } from "../oauth-launch.mjs";
 
-function pinnedPathUtils() {
+function installedPathUtils() {
   const command = process.env.LUUNA_PI_COMMAND;
   const candidates = [
     process.env.LUUNA_PI_PACKAGE,
@@ -21,15 +23,15 @@ function pinnedPathUtils() {
   for (const dir of candidates) {
     const file = join(dir, "dist", "core", "tools", "path-utils.js");
     if (!existsSync(file)) continue;
-    if (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version !== "1.3.0") continue;
+    if (!supportedVersion(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version)) continue;
     return pathToFileURL(file).href;
   }
   return null;
 }
 
-const utils = pinnedPathUtils();
+const utils = installedPathUtils();
 
-test("every path the guard allows resolves inside scope as pinned Pi resolves it", { skip: utils ? false : "pinned Pi 1.3.0 is not installed; set LUUNA_PI_PACKAGE or LUUNA_PI_COMMAND" }, async () => {
+test("every path the guard allows resolves inside scope as the installed Pi resolves it", { skip: utils ? false : "no supported Pi is installed; set LUUNA_PI_PACKAGE or LUUNA_PI_COMMAND" }, async () => {
   const { resolveToCwd } = await import(utils);
   const base = mkdtempSync(join(tmpdir(), "luuna-pi-resolution-"));
   const root = join(base, "worktree");

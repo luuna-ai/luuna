@@ -2,8 +2,9 @@
 
 The independent runtime is authenticated and loopback-only. It owns repository import, baseline checks, immutable approval, scoped writers, candidate-bound validation, fresh read-only review and bounded repair. The tool-free connectivity demo remains available as a separate profile: those sessions use a private empty cwd/config with repository tools disabled. Writer and reviewer scope guards are runtime policy, not an OS sandbox. Genuine-provider M3 acceptance remains separate from fixture coverage.
 
-Install the supported `@earendil-works/pi-coding-agent@1.3.0` distribution.
-The launcher verifies `--version` before each run. Configure these environment
+Install the latest `@earendil-works/pi-coding-agent` release (1.3.0 or newer,
+[ADR 0074](../../docs/decisions/0074-always-the-latest-pi.md)).
+The launcher verifies `--version` before each run and refuses anything older. Configure these environment
 variables locally; keep credentials out of repository files:
 
 | Variable | Purpose |
@@ -183,7 +184,7 @@ failed, never with payloads or credentials.
   baseline, host fingerprint, repository HEAD, lease exclusivity and attempt budget; any refusal
   is 409/422 with the reason and leaves the run `approved`. One writer per repository is
   re-checked in the transaction that admits the writer, so a concurrent second workflow gets
-  409 rather than a 202 whose writer then fails. The writer runs the pinned Pi inside a
+  409 rather than a 202 whose writer then fails. The writer runs Pi inside a
   Luuna-owned detached worktree under the data directory with file tools only and the scope
   guard loaded; in-scope changes become a candidate commit and the run enters `validating`.
 - `GET /api/v1/runs/{id}/worktrees`, `GET /api/v1/runs/{id}/attempts`: the run's worktree
@@ -282,4 +283,4 @@ Startup recovery skips a record it cannot decode instead of refusing to start. I
 
 ## Diagnostics
 
-`luuna-runtime doctor [--data-dir <dir>] [--json]` reports the host prerequisites (Git, Python, Node, the pinned Pi probe without a model call), the data directory and database, `LUUNA_API_TOKEN` and `LUUNA_GITHUB_TOKEN` presence, configured provider credential names, the service port and the component toolchain. It exits 1 when Git, Pi or a writable data directory is missing or an existing database is unusable, and never prints a credential value (ADR 0018).
+`luuna-runtime doctor [--data-dir <dir>] [--json]` reports the host prerequisites (Git, Python, Node, the Pi version probe without a model call), the data directory and database, `LUUNA_API_TOKEN` and `LUUNA_GITHUB_TOKEN` presence, configured provider credential names, the service port and the component toolchain. It exits 1 when Git, Pi or a writable data directory is missing or an existing database is unusable, and never prints a credential value (ADR 0018).

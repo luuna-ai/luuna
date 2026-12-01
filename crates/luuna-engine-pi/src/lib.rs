@@ -19,7 +19,65 @@ use tokio::{
 };
 
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
-pub const PI_VERSION: &str = "1.3.0";
+/// Oldest Pi release whose RPC protocol Luuna speaks. Luuna installs and runs
+/// the latest Pi release (ADR 0074); a launcher reporting an older version, or
+/// no version, is refused before any provider request.
+pub const PI_MIN_VERSION: &str = "1.3.0";
+
+/// The version the most recent successful probe reported, for health reports
+/// and provenance recorded before a session starts.
+static LAST_VERSION: Mutex<Option<String>> = Mutex::new(None);
+
+/// The Pi version this process last launched or verified, if any.
+pub fn last_version() -> Option<String> {
+    LAST_VERSION.lock().ok().and_then(|v| v.clone())
+}
+
+/// The Pi version `program` reports: the last one this process verified, or
+/// else a fresh `--version` probe in a private scratch folder, for provenance
+/// recorded before a session starts. `None` when the probe fails; the session
+/// itself then refuses to start.
+pub async fn known_version(program: &Path, launcher_args: &[String]) -> Option<String> {
+    if let Some(version) = last_version() {
+        return Some(version);
+    }
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scratch =
+        std::env::temp_dir().join(format!("luuna-pi-version-{}-{probe}", std::process::id()));
+    let config = PiConfig {
+        sandbox: None,
+        program: program.to_path_buf(),
+        launcher_args: launcher_args.to_vec(),
+        cwd: scratch.join("cwd"),
+        config_dir: scratch.join("config"),
+        provider: None,
+        model: None,
+        profile: SessionProfile::ToolFree,
+    };
+    let version = verify_version(&config).await.ok();
+    let _ = std::fs::remove_dir_all(&scratch);
+    version
+}
+
+/// `major.minor.patch` of a reported version; a pre-release or build suffix
+/// is ignored.
+fn release(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version.trim().trim_start_matches('v');
+    let core = core.split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let triple = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(triple)
+}
+
+/// Whether Luuna supports a launcher reporting `version`: any release at or
+/// after [`PI_MIN_VERSION`].
+pub fn supported_version(version: &str) -> bool {
+    match (release(version), release(PI_MIN_VERSION)) {
+        (Some(found), Some(minimum)) => found >= minimum,
+        _ => false,
+    }
+}
 /// Largest record buffered and returned verbatim, including its LF.
 pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 /// Largest oversized session event read as a summary (see [`PiProcess::next`]).
@@ -1102,6 +1160,7 @@ pub struct PiProcess {
     stderr_tail: Arc<Mutex<Vec<u8>>>,
     tools: ToolSelection,
     pending: HashMap<String, String>,
+    version: String,
 }
 
 impl PiProcess {
@@ -1110,7 +1169,7 @@ impl PiProcess {
     /// gives every assignment a separate private configuration directory.
     pub async fn spawn(config: &PiConfig) -> Result<Self, EngineError> {
         let (program, launcher_args) = resolve_launcher(&config.program, &config.launcher_args)?;
-        probe_version(config, &program, &launcher_args).await?;
+        let version = probe_version(config, &program, &launcher_args).await?;
         write_private_file(&system_prompt_path(config), system_prompt(&config.profile))?;
         let tools = session_tools(config);
         let mut arguments = launcher_args.clone();
@@ -1237,7 +1296,13 @@ impl PiProcess {
             stderr_tail,
             tools,
             pending: HashMap::new(),
+            version,
         })
+    }
+
+    /// The Pi version this session's launcher reported.
+    pub fn version(&self) -> &str {
+        &self.version
     }
 
     /// Operating-system process ID of the owned child while it has not been reaped.
@@ -1576,9 +1641,10 @@ fn write_private_file(path: &Path, contents: &str) -> Result<(), std::io::Error>
     std::io::Write::write_all(&mut options.open(path)?, contents.as_bytes())
 }
 
-/// Reject unsupported launchers before any provider request. The configured
-/// launcher is trusted local configuration, never an API request parameter.
-pub async fn verify_version(config: &PiConfig) -> Result<(), EngineError> {
+/// Reject unsupported launchers before any provider request, and return the
+/// version the launcher reported. The configured launcher is trusted local
+/// configuration, never an API request parameter.
+pub async fn verify_version(config: &PiConfig) -> Result<String, EngineError> {
     let (program, launcher_args) = resolve_launcher(&config.program, &config.launcher_args)?;
     probe_version(config, &program, &launcher_args).await
 }
@@ -1591,7 +1657,7 @@ async fn probe_version(
     config: &PiConfig,
     program: &Path,
     launcher_args: &[String],
-) -> Result<(), EngineError> {
+) -> Result<String, EngineError> {
     private_directory(&config.cwd)?;
     private_directory(&config.config_dir)?;
     let mut command = Command::new(program);
@@ -1614,7 +1680,7 @@ async fn probe_version(
         .await
         .map_err(|_| EngineError::Timeout)??;
     let reported = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || reported.trim() != PI_VERSION {
+    if !output.status.success() || !supported_version(&reported) {
         let known = credential_values();
         let mut detail = format!("launcher exited with {}", output.status);
         let reported = diagnostic_tail(reported.trim().as_bytes(), &known);
@@ -1626,15 +1692,45 @@ async fn probe_version(
             detail.push_str(&format!("; stderr (redacted tail): {stderr}"));
         }
         return Err(EngineError::Protocol(format!(
-            "unsupported Pi version; expected {PI_VERSION} ({detail})"
+            "unsupported Pi version; expected {PI_MIN_VERSION} or newer ({detail})"
         )));
     }
-    Ok(())
+    let version = reported.trim().to_owned();
+    if let Ok(mut last) = LAST_VERSION.lock() {
+        *last = Some(version.clone());
+    }
+    Ok(version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_release_from_the_minimum_on_is_supported() {
+        for version in [
+            "1.3.0",
+            "1.3.1",
+            "1.7.0",
+            "1.10.0",
+            "2.0.0",
+            "v1.7.0\n",
+            "1.8.0-beta.1",
+        ] {
+            assert!(supported_version(version), "{version}");
+        }
+        for version in [
+            "1.2.9",
+            "0.99.2",
+            "",
+            "unisolated",
+            "1.7",
+            "1.7.0.1",
+            "x.y.z",
+        ] {
+            assert!(!supported_version(version), "{version}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]

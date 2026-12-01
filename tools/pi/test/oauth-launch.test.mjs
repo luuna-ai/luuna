@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { argumentsFor, credentialStore, validOpenaiOAuth } from "../oauth-launch.mjs";
+import { argumentsFor, credentialStore, supportedVersion, validOpenaiOAuth } from "../oauth-launch.mjs";
 
 const oauth = { type: "oauth", access: "fixture-access", refresh: "fixture-refresh", expires: 1000,
   clientId: "fixture-client", scopes: ["chatgpt.tokens.use.direct"] };
@@ -43,4 +43,9 @@ test("missing shared OAuth cannot fall back to a session API key", async () => {
   const store = credentialStore(memory({}), memory({ openai: { type: "api_key", key: "fixture-local" } }));
   await assert.rejects(store.read("openai"));
   assert.deepEqual(await store.list(), []);
+});
+
+test("any Pi release from the minimum on is supported", () => {
+  for (const version of ["1.3.0", "1.3.1", "1.7.0", "1.10.0", "2.0.0", "1.8.0-beta.1"]) assert.ok(supportedVersion(version), version);
+  for (const version of ["1.2.9", "0.99.2", "", undefined, "1.7", "1.7.0.1"]) assert.equal(supportedVersion(version), false, String(version));
 });

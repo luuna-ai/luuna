@@ -232,7 +232,7 @@ From this checkout in PowerShell:
 
 ```powershell
 npm ci --ignore-scripts
-npm ci --ignore-scripts --prefix tools/pi
+npm install --ignore-scripts --no-save --prefix tools/pi @earendil-works/pi-coding-agent@latest
 cargo build --locked -p luuna-runtime
 npm run tauri --workspace @luuna/desktop -- build --debug --no-bundle --ci -- --locked
 powershell.exe -NoProfile -STA -File scripts/set-windows-provider.ps1

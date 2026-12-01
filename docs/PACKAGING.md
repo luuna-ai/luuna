@@ -36,7 +36,7 @@ The bundle's `luuna/` folder beside `luuna-desktop.exe` contains:
 | `luuna-runtime.exe` | `cargo build --locked --release -p luuna-runtime` | the service |
 | `luuna-tui.exe` | `cargo build --locked --release -p luuna-tui` | the native terminal workbench |
 | `scripts\*.ps1`, `Configure Luuna.cmd`, `Stop Luuna.cmd` | repository | fixed bootstrap and helpers (ADR 0011) |
-| `pi\` | `npm ci --ignore-scripts --omit=dev` in `tools/pi` | the pinned Pi engine |
+| `pi\` | `npm install --ignore-scripts --omit=dev --no-save @earendil-works/pi-coding-agent@latest` in `tools/pi` | the latest Pi engine at build time (ADR 0074) |
 | `components\manifest.json` | byte copy of the repository manifest | the pins (ADR 0012) |
 | `components\dist-manifest.json` | `scripts/stage-components.mjs` | per-component commit and tree digest, Bun hash |
 | `components\missions`, `components\atlas`, `components\beacon` | frozen, script-free Bun install in the pinned checkouts, copied without `.git` | the component CLIs with their dependencies |

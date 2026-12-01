@@ -276,7 +276,7 @@ After M2, implement candidate-bound independent review and bounded repair (M3), 
 
 ## Commands and pinned tools
 
-Pins: **Rust 1.90.0; Node 24.19.0; npm 11.9.0; Bun 1.4.3; Pi 1.3.0**. Use committed lockfiles. The configured cloud setup is `bash scripts/setup-cloud.sh`; saved environment startup instructions provide tool/cache paths. On other hosts follow [CONTRIBUTING.md](CONTRIBUTING.md).
+Pins: **Rust 1.90.0; Node 24.19.0; npm 11.9.0; Bun 1.4.3**. Pi is not pinned: Luuna always installs and runs the latest release, 1.3.0 or newer ([ADR 0074](docs/decisions/0074-always-the-latest-pi.md)). Use committed lockfiles. The configured cloud setup is `bash scripts/setup-cloud.sh`; saved environment startup instructions provide tool/cache paths. On other hosts follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 From the root:
 

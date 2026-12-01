@@ -134,8 +134,8 @@ fn help_still_works_without_a_home_directory_or_saved_settings() {
 
 #[cfg(unix)]
 #[tokio::test]
-#[ignore = "downloads the pinned Pi dependency graph; run explicitly"]
-async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
+#[ignore = "downloads the latest Pi dependency graph; run explicitly"]
+async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
     const CHILD: &str = "LUUNA_TEST_EMBEDDED_BOOTSTRAP";
     if std::env::var_os(CHILD).is_some() {
         let release = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
@@ -151,7 +151,15 @@ async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
             .output()
             .unwrap();
         assert!(output.status.success(), "Pi version probe failed");
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.3.0");
+        let latest = Command::new("npm")
+            .args(["view", "@earendil-works/pi-coding-agent", "version"])
+            .output()
+            .unwrap();
+        assert!(latest.status.success(), "npm view failed");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&latest.stdout).trim()
+        );
         let saved = luuna_tui::setup::directory()
             .unwrap()
             .join("environment.json");
@@ -167,7 +175,7 @@ async fn installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout() {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args([
-            "installed_setup_uses_the_embedded_pi_lock_without_a_source_checkout",
+            "installed_setup_installs_the_latest_pi_without_a_source_checkout",
             "--exact",
             "--ignored",
             "--nocapture",

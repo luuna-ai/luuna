@@ -183,7 +183,7 @@ Commit only sanitized summaries, synthetic fixtures and useful reproducible test
 
 ## Reproducible starting commands
 
-Pins: Rust **1.90.0**, Node **24.19.0**, npm **11.9.0**, Bun **1.4.3**, Pi **1.3.0**. Root and native Cargo workspaces have separate locks; root npm, Pi and each Bun component also have their own committed locks.
+Pins: Rust **1.90.0**, Node **24.19.0**, npm **11.9.0**, Bun **1.4.3**. Pi is not pinned: Luuna installs and runs its latest release, 1.3.0 or newer ([ADR 0074](decisions/0074-always-the-latest-pi.md)). Root and native Cargo workspaces have separate locks; root npm and each Bun component also have their own committed locks.
 
 For the configured cloud checkout, `bash scripts/setup-cloud.sh` installs frozen dependencies and builds the runtime without component lifecycle hooks. Use the saved environment startup instructions for tool/cache paths. On other hosts follow [CONTRIBUTING.md](../CONTRIBUTING.md) and platform prerequisites rather than assuming `/workspace` exists.
 
