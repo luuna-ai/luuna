@@ -176,14 +176,17 @@ export function blockerNext(state: RunState): string {
   return `${forward}, or dismiss it. Everything else stays usable.`;
 }
 
-/** The newest recorded reason in a run's events (newest first), skipping the dismissal itself. */
-export function stopReason(eventsNewestFirst: readonly { type: string; payload: unknown }[]): string {
-  for (const event of eventsNewestFirst) {
+/** The newest recorded reason in a page of a run's events, skipping the dismissal itself. Order does not matter: the highest sequence wins (a `before` page comes back ascending). */
+export function stopReason(events: readonly { type: string; sequence?: number; payload: unknown }[]): string {
+  let newest: { sequence: number; reason: string } | undefined;
+  for (const event of events) {
     if (event.type === "run.dismissed") continue;
     const reason = (event.payload as { reason?: unknown } | null)?.reason;
-    if (typeof reason === "string" && reason.trim()) return reason.trim();
+    if (typeof reason !== "string" || !reason.trim()) continue;
+    const sequence = event.sequence ?? 0;
+    if (!newest || sequence > newest.sequence) newest = { sequence, reason: reason.trim() };
   }
-  return "";
+  return newest?.reason ?? "";
 }
 
 /** Workflow states that wait on the developer before anything can continue. */

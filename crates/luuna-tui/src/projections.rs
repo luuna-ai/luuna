@@ -410,23 +410,30 @@ pub fn blocker_next(state: &str, run: &str) -> String {
     format!("{forward}, or hide this with: dismiss {run}. Everything else stays usable.")
 }
 
-/// The newest recorded reason in a run's latest events (newest first), skipping the
-/// dismissal itself. Used to say why a workflow stopped; empty when none was recorded.
-pub fn stop_reason(events_newest_first: &J) -> String {
-    let Some(events) = events_newest_first.as_arr() else {
+/// The newest recorded reason in a page of a run's events, skipping the dismissal itself. The
+/// page's order does not matter: the event with the highest sequence wins (a `before` page comes
+/// back in ascending order). Used to say why a workflow stopped; empty when none was recorded.
+pub fn stop_reason(events: &J) -> String {
+    let Some(events) = events.as_arr() else {
         return String::new();
     };
+    let mut newest: Option<(f64, String)> = None;
     for event in events {
         if event.get("type").as_str() == Some("run.dismissed") {
             continue;
         }
-        if let Some(reason) = event.get("payload").get("reason").as_str() {
-            if !reason.trim().is_empty() {
-                return reason.trim().to_string();
-            }
+        let Some(reason) = event.get("payload").get("reason").as_str() else {
+            continue;
+        };
+        if reason.trim().is_empty() {
+            continue;
+        }
+        let sequence = event.get("sequence").to_number();
+        if newest.as_ref().is_none_or(|(seen, _)| sequence > *seen) {
+            newest = Some((sequence, reason.trim().to_string()));
         }
     }
-    String::new()
+    newest.map(|(_, reason)| reason).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -534,7 +541,8 @@ mod dismissal_tests {
 
     #[test]
     fn the_stop_reason_is_the_newest_recorded_one() {
-        let events = crate::js::parse(r#"[{"type":"run.dismissed","payload":{"state":"failed"}},{"type":"run.failed","payload":{"reason":" writer settled without changing any file "}},{"type":"writer.started","payload":{"reason":"older"}}]"#).unwrap();
+        // A `before` page comes back in ascending sequence order.
+        let events = crate::js::parse(r#"[{"sequence":3,"type":"run.paused","payload":{"reason":"review deadline exceeded"}},{"sequence":7,"type":"run.failed","payload":{"reason":" writer settled without changing any file "}},{"sequence":8,"type":"run.dismissed","payload":{"state":"failed"}}]"#).unwrap();
         assert_eq!(
             stop_reason(&events),
             "writer settled without changing any file"

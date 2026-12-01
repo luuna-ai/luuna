@@ -82,7 +82,7 @@ test("Home shows four untoned metric cards derived from the summary, with the fi
 
 test("a stopped workflow says why it stopped and can be dismissed; a dismissed stop is hidden and a broken event read never fails Home (ADR 0075)", async () => {
   const { client } = fixtureClient();
-  const withReasons = { ...client, eventPage: vi.fn(async () => [{ type: "run.paused", payload: { reason: "review deadline exceeded" } }] as never) };
+  const withReasons = { ...client, eventPage: vi.fn(async () => [{ sequence: 4, type: "run.failed", payload: { reason: "an older failure" } }, { sequence: 9, type: "run.paused", payload: { reason: "review deadline exceeded" } }, { sequence: 10, type: "run.dismissed", payload: {} }] as never) };
   const summary = await readHome(withReasons, new AbortController().signal);
   expect(summary.blockers[0]).toMatchObject({ run_id: "run-1", reason: "review deadline exceeded" });
   expect(summary.blockers[0].next).toContain("dismiss it");
