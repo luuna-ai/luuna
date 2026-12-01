@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentContext, LuunaClient, PlanRevision, TaskRecord, TestingPrerequisite } from "@luuna/api-client";
 import { retryIdentity } from "../ProjectComponents";
-import { Alert, Button, EmptyState, ListGroup, Section } from "@luuna/ui";
+import { Alert, Button, EmptyState, Inline, ListGroup, Section } from "@luuna/ui";
 import { advisoryTasksForTicket, rowsFromProposal, setupTicketDraft, ticketTextSizes, tooLong, triageFields } from "./model";
 import { DEFAULT_RUN_SETTINGS, emptyTicketForm, usePatchState } from "./settings";
 import { useWorkflowData } from "./useWorkflowData";
@@ -114,9 +114,22 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
   const shownError = work.error || data.loadError;
   const detail = data.tickets.list.find((ticket) => ticket.id === selected);
   const refresh = <Button variant="text" disabled={!client || work.busy} data-capability="tickets.list tickets.show tickets.source plans.list runs.candidate runs.worktrees" onClick={data.reload}>Refresh workflows</Button>;
+  /** Every ticket of the project at once, after its Missions store was edited outside Luuna (ADR 0082); the list reloads when it settles. */
+  function reconcileAll() {
+    work.guarded("Ticket reconciliation", async (signal) => {
+      if (!client) return;
+      const result = await client.reconcileTickets(projectId, signal);
+      if (signal.aborted) return;
+      if (result.failed.length > 0) work.setError(`${result.reconciled.length} ticket(s) reconciled; ${result.failed.length} could not be: ${result.failed.map((failure) => `${failure.ticket_id}: ${failure.reason}`).join("; ")}`);
+      data.reload();
+    });
+  }
+  const accessory = componentsEnabled
+    ? <Inline gap={2}><Button variant="text" disabled={!client || work.busy} data-capability="tickets.reconcile.all" onClick={reconcileAll}>Reconcile all tickets</Button>{refresh}</Inline>
+    : refresh;
   const description = `${componentsEnabled ? "Tickets live in Missions; reconcile outside edits before planning again." : "Tickets are stored locally until project components are enabled."} ${SCOPE_TAIL}`;
 
-  return <Section id="workflows-heading" title="Tickets" variant="subpanel" className="workflows" accessory={refresh} description={description}>
+  return <Section id="workflows-heading" title="Tickets" variant="subpanel" className="workflows" accessory={accessory} description={description}>
     {shownError && <Alert tone="danger" onDismiss={() => { work.setError(""); data.clearLoadError(); }}>{shownError}</Alert>}
     <PrerequisiteOffers offers={offers} disabled={!client || work.busy || !manifestConfirmed} prefillSetupTicket={prefillSetupTicket} />
     {data.tickets.list.length > 0
