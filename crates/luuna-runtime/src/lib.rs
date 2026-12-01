@@ -270,6 +270,7 @@ mod candidates;
 pub mod data_dir;
 mod dispatch;
 pub mod doctor;
+mod explore_schema;
 mod graph;
 mod integrations;
 mod memory_starter;
