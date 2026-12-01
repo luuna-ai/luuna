@@ -350,6 +350,7 @@ impl AppState {
         let mut store = Store::open(config.data_dir.join("luuna.sqlite3"))?;
         baselines::reap_orphaned_checks(&mut store)?;
         store.interrupt_active_runs()?;
+        baselines::remove_stale_baseline_worktrees(&config.data_dir, &mut store);
         let git = GitInspector {
             program: config.git_program.clone(),
             ..GitInspector::default()
