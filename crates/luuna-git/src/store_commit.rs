@@ -254,6 +254,7 @@ impl GitInspector {
                 &[
                     "diff",
                     "--no-renames",
+                    "--ignore-submodules=none",
                     "--name-only",
                     "-z",
                     base,
