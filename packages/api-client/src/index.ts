@@ -1531,6 +1531,86 @@ export interface IntentRejectRequest extends IntentHumanRequest { reason?: strin
 export interface IntentAcceptRequest extends IntentRejectRequest { rel?: string; keep?: string }
 export interface IntentDecision { id: string; action: string; proposals: IntentProposal[]; edge: IntentEdge | null; statusChanges: { node: string; from: string; to: string }[]; think: { node: string; guidance: string } | null }
 
+/** The fixed exploration areas, in the order the runtime schedules them (ADR 0088). */
+export const EXPLORATION_AREAS = ["architecture", "dependencies", "testing", "apis", "config", "implicit"] as const;
+export type ExplorationArea = (typeof EXPLORATION_AREAS)[number];
+export interface ExplorationBudgetsRequest { max_explorers?: number; timeout_seconds?: number; cost_usd_micros?: number; max_tokens?: number }
+export interface StartExplorationRequest { idempotency_key?: string; areas?: ExplorationArea[]; repositories?: string[]; budgets?: ExplorationBudgetsRequest; provider?: string; model?: string }
+/** What a form or a command line collects; `explorationRequest` turns it into the request both clients send. */
+export interface ExplorationForm { areas?: string[]; repositories?: string[]; maxExplorers?: number | string; timeoutSeconds?: number | string; costUsdMicros?: number | string; maxTokens?: number | string; provider?: string; model?: string; idempotencyKey?: string }
+export interface ExplorationEvidence { path: string; line?: number; key?: string }
+export interface ExplorationDecision { decision: "accepted" | "rejected"; by: string; at: string; reason?: string; result?: { discovery_id?: string; memory_id?: string; hash?: string; ticket_id?: string } }
+export interface ExplorationProposal {
+  id: string;
+  kind: "check" | "memory" | "ticket";
+  repository_id: string;
+  areas: string[];
+  explorers: string[];
+  status: "open" | "accepted" | "rejected";
+  evidence: ExplorationEvidence[];
+  check?: { id: string; executable: string; args: string[]; cwd: string; required: boolean; timeout_seconds: number; capabilities: string[]; profile: string; rationale: string };
+  memory?: { type: "convention" | "pattern" | "reference" | "guide" | "decision"; classification: "foundational" | "tactical" | "observational"; content: string; files: string[] };
+  ticket?: { title: string; intent: string; acceptance_criteria: string[] };
+  decision?: ExplorationDecision;
+}
+export interface ExplorationUsage { elapsed_seconds: number; cost_usd_micros: number; tokens: number; cost_unreported?: boolean }
+export interface ExplorerRecord { id: string; repository_id: string; area: string; outcome: string; reason?: string; budget?: string; usage: ExplorationUsage; findings: string[]; offered: { checks: number; memory: number; tickets: number }; rejected_output?: { artifact: string; digest: string }; sandbox?: Record<string, unknown>; tools: string[]; started_at?: string; finished_at?: string }
+export interface ExplorationView {
+  id: string;
+  run_id: string;
+  project_id: string;
+  /** queued, running, completed, failed, cancelled or interrupted. */
+  state: string;
+  reason?: string;
+  /** The runtime still owns the exploration's worker. */
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+  provider: string | null;
+  model: string | null;
+  policy: { max_explorers: number; source: string; manifest_revision: number | null };
+  budgets: { max_explorers: number; timeout_seconds: number; cost_usd_micros: number; max_tokens: number };
+  usage: ExplorationUsage;
+  repositories: { repository_id: string; head_commit: string; dirty: boolean; worktree?: string }[];
+  explorers: ExplorerRecord[];
+  synthesis?: { valid_outputs: number; checks: number; memory: number; tickets: number; merged: number; already_in_manifest: number; truncated: boolean };
+  proposals: ExplorationProposal[];
+}
+export interface ExplorationDecisionRequest extends IntentHumanRequest { reason?: string }
+
+/**
+ * The start request of `lu explore` and the desktop panel (ADR 0088): areas and repositories may
+ * be repeated or comma-separated and are deduplicated in the order given; an unknown area or a
+ * budget that is not a positive whole number is refused before anything is sent. The runtime
+ * validates everything again.
+ */
+export function explorationRequest(form: ExplorationForm): StartExplorationRequest {
+  const list = (values?: string[]) => [...new Set((values ?? []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean))];
+  const areas = list(form.areas);
+  const unknown = areas.find((area) => !(EXPLORATION_AREAS as readonly string[]).includes(area));
+  if (unknown !== undefined) throw new Error(`Unknown area ${unknown}; the areas are ${EXPLORATION_AREAS.join(", ")}.`);
+  const repositories = list(form.repositories);
+  const budgets: ExplorationBudgetsRequest = {};
+  for (const [field, name, value] of [["max_explorers", "max explorers", form.maxExplorers], ["timeout_seconds", "timeout", form.timeoutSeconds], ["cost_usd_micros", "cost", form.costUsdMicros], ["max_tokens", "max tokens", form.maxTokens]] as const) {
+    if (value === undefined || (typeof value === "string" && value.trim() === "")) continue;
+    const number = typeof value === "number" ? value : Number(value.trim());
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error(`The ${name} must be a positive whole number.`);
+    budgets[field] = number;
+  }
+  const request: StartExplorationRequest = {};
+  const key = form.idempotencyKey?.trim();
+  if (key) request.idempotency_key = key;
+  if (areas.length) request.areas = areas as ExplorationArea[];
+  if (repositories.length) request.repositories = repositories;
+  if (Object.keys(budgets).length) request.budgets = budgets;
+  const provider = form.provider?.trim();
+  if (provider) request.provider = provider;
+  const model = form.model?.trim();
+  if (model) request.model = model;
+  return request;
+}
+
 function intentHuman<T extends IntentHumanRequest>(request: T): T {
   const by = request.by.trim();
   if (!by || new TextEncoder().encode(by).length > 200 || by.startsWith("agent:") || by.startsWith("roots:") || by === "roots") throw new Error("Supply your explicit human name, at most 200 UTF-8 bytes; agent and Roots identities are refused.");
@@ -1962,6 +2042,31 @@ export class LuunaClient {
   }
   rejectIntentSprout(projectId: string, sproutId: string, request: IntentRejectRequest, signal?: AbortSignal): Promise<IntentNode> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/intent/sprouts/${encodeURIComponent(sproutId)}/reject`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
+  }
+
+  /** Starts an exploration (ADR 0088): the runtime alone starts its sandboxed, read-only explorers. */
+  startExploration(projectId: string, request: StartExplorationRequest, signal?: AbortSignal): Promise<ExplorationView> {
+    if (request.idempotency_key !== undefined && !validIdempotencyKey(request.idempotency_key)) throw new Error("An idempotency key is 1 to 128 visible ASCII characters.");
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+  listExplorations(projectId: string, signal?: AbortSignal): Promise<ExplorationView[]> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations`, { signal });
+  }
+  showExploration(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}`, { signal });
+  }
+  listExplorationProposals(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationProposal[]> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals`, { signal });
+  }
+  cancelExploration(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/cancel`, { method: "POST", signal });
+  }
+  /** Accepts one proposal under an explicit human name: an unconfirmed manifest proposal, a memory or a ticket. */
+  acceptExplorationProposal(projectId: string, explorationId: string, proposalId: string, request: ExplorationDecisionRequest, signal?: AbortSignal): Promise<ExplorationProposal> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals/${encodeURIComponent(proposalId)}/accept`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
+  }
+  rejectExplorationProposal(projectId: string, explorationId: string, proposalId: string, request: ExplorationDecisionRequest, signal?: AbortSignal): Promise<ExplorationProposal> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals/${encodeURIComponent(proposalId)}/reject`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
   }
 
   listPlans(ticketId: string, signal?: AbortSignal): Promise<PlanRevision[]> {
