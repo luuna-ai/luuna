@@ -40,7 +40,7 @@ pub const TOPICS: &[Topic] = &[
             ("--schema <schema>", "validate against a schema"),
             ("--emit-as <path>", "file the prompt emits to"),
             ("--emit-dir <dir>", "directory the prompt emits into"),
-            ("--status <status>", "draft, active or archived"),
+            ("--status <status>", "draft or active (default active)"),
             SECTION,
             ("--fm <key>=<value>", "frontmatter entry (repeatable)"),
         ],
@@ -90,13 +90,13 @@ pub const TOPICS: &[Topic] = &[
     },
     Topic {
         name: "show",
-        args: " <name>",
+        args: " <name>[@version]",
         summary: "Show a prompt's latest version",
         options: &[],
     },
     Topic {
         name: "render",
-        args: " <name>",
+        args: " <name>[@version]",
         summary: "Render a prompt with inheritance and mixins resolved",
         options: &[("--format json", "print the resolved prompt as JSON")],
     },
@@ -120,8 +120,8 @@ pub const TOPICS: &[Topic] = &[
     },
     Topic {
         name: "pin",
-        args: " <name>",
-        summary: "Pin a prompt to its current version",
+        args: " <name>@<version>",
+        summary: "Pin a prompt to the version given",
         options: &[],
     },
     Topic {
@@ -140,7 +140,7 @@ pub const TOPICS: &[Topic] = &[
         name: "validate",
         args: " <name>",
         summary: "Validate a prompt against its schema",
-        options: &[("--all", "validate every prompt")],
+        options: &[("--all", "validate every prompt that names a schema")],
     },
     Topic {
         name: "schema",
@@ -149,7 +149,10 @@ pub const TOPICS: &[Topic] = &[
         options: &[
             ("create --name <name>", "create a schema"),
             ("  --required <a,b>", "sections the schema requires"),
-            ("  --optional <a,b>", "sections the schema allows"),
+            (
+                "  --optional <a,b>",
+                "sections the schema lists as optional",
+            ),
             ("list", "list schemas"),
             ("show <schema>", "show one schema"),
             ("rule add <schema>", "add a rule"),
@@ -163,13 +166,16 @@ pub const TOPICS: &[Topic] = &[
         args: " [name]",
         summary: "Write rendered prompts to their emit files",
         options: &[
-            ("--all", "emit every prompt that has an emit target"),
+            ("--all", "emit every active prompt"),
             (
                 "--check",
                 "report emit files that are out of date (implies --all)",
             ),
             ("--dry-run", "show what would be written"),
-            ("--force", "overwrite files that changed by hand"),
+            (
+                "--force",
+                "rewrite files even when they are already up to date",
+            ),
             ("--out <path>", "write this prompt to a different file"),
             ("--out-dir <dir>", "write into a different directory"),
         ],
@@ -177,9 +183,9 @@ pub const TOPICS: &[Topic] = &[
     Topic {
         name: "import",
         args: " <markdown-file>",
-        summary: "Import a Markdown file as a prompt, one section per heading",
+        summary: "Import a Markdown file as a prompt, one section per `## ` heading",
         options: &[
-            ("--name <name>", "prompt name (default: the file name)"),
+            ("--name <name>", "prompt name (required)"),
             ("--tag <tag>", "tag (repeatable)"),
             ("--no-split", "keep the whole file as one section"),
         ],
@@ -219,10 +225,10 @@ pub const TOPICS: &[Topic] = &[
     Topic {
         name: "prime",
         args: "",
-        summary: "Print agent context for this project's prompts",
+        summary: "Print Beacon workflow context (or .luuna/beacon/PRIME.md)",
         options: &[
             ("--compact", "a shorter summary"),
-            ("--export", "include the full prompt bodies"),
+            ("--export", "print the built-in context, ignoring PRIME.md"),
         ],
     },
     Topic {
@@ -238,7 +244,7 @@ pub const TOPICS: &[Topic] = &[
         name: "doctor",
         args: "",
         summary: "Check the prompt store's health",
-        options: &[("--fix", "repair what can be repaired")],
+        options: &[("--fix", "remove stale lock files")],
     },
     Topic {
         name: "sync",
@@ -262,7 +268,7 @@ pub const TOPICS: &[Topic] = &[
 
 const ARTIFACT_OPTIONS: &[(&str, &str)] = &[
     (
-        "import <path> [--name <name>]",
+        "import <path> --name <name>",
         "store a new artifact from a file or folder",
     ),
     ("update <ref> <path>", "store a new version"),
@@ -270,10 +276,19 @@ const ARTIFACT_OPTIONS: &[(&str, &str)] = &[
     ("show <ref>", "show one artifact"),
     ("verify [ref]", "check stored content against its digests"),
     ("history <ref>", "list an artifact's versions"),
-    ("read <ref> [file]", "print a stored file"),
-    ("export <ref> --target <dir>", "write an artifact out"),
-    ("  --out <path>", "write to this path instead"),
-    ("  --force", "overwrite existing files"),
+    ("read <ref> <file>", "print a stored file"),
+    (
+        "export <ref> --target claude|codex",
+        "write an artifact where that agent reads it",
+    ),
+    (
+        "  --out <path>",
+        "write here instead (required for bundles)",
+    ),
+    (
+        "  --force",
+        "replace an existing export (a folder only if Beacon wrote it)",
+    ),
 ];
 
 const GLOBAL: &[(&str, &str)] = &[
