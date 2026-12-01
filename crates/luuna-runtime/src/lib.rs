@@ -815,6 +815,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runs/{id}/events", get(events))
         .route("/api/v1/runs/{id}/stream", get(stream))
         .route("/api/v1/runs/{id}/cancel", post(cancel))
+        .route("/api/v1/runs/{id}/dismiss", post(dismiss))
         .route("/api/v1/runs/{id}/implement", post(writer::implement))
         .route("/api/v1/runs/{id}/candidate", get(candidates::candidate))
         .route("/api/v1/runs/{id}/diff", get(candidates::diff))
@@ -1485,6 +1486,29 @@ async fn cancel(
         StatusCode::CONFLICT,
         "run has no active local process".into(),
     ))
+}
+
+/// Take a stopped workflow off the attention list without deleting it or
+/// changing its state (ADR 0075). A run that still has an owned worker is
+/// refused: cancel it first.
+async fn dismiss(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RunRecord>, ApiError> {
+    if recover(&state.active).contains_key(&id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the run is still working; cancel it before dismissing it".into(),
+        ));
+    }
+    let mut store = state.store.lock().map_err(internal)?;
+    store
+        .dismiss_run(&id)
+        .map(Json)
+        .map_err(|error| match error {
+            luuna_storage::StorageError::NotFound(_) => not_found(),
+            error => crate::projects::storage_error(error),
+        })
 }
 
 async fn run_worker(

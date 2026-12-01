@@ -1680,6 +1680,25 @@
       }
     },
     {
+      "id": "runs.dismiss",
+      "name": "dismiss",
+      "action": "Dismissal",
+      "context": "run",
+      "args": [
+        {
+          "name": "run",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "run-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "runs.implement",
       "name": "implement",
       "action": "Implementation",
@@ -2165,7 +2184,8 @@
         "projects.show",
         "baselines.list",
         "tickets.list",
-        "runs.list"
+        "runs.list",
+        "runs.events"
       ],
       "args": [],
       "flags": {

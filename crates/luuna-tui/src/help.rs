@@ -81,6 +81,7 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
             "worktrees",
             "artifact",
             "cancel",
+            "dismiss",
         ],
     ),
     (
@@ -181,6 +182,7 @@ pub const COMMAND_GROUPS: [CommandGroup; 5] = [
             ("worktrees", "worktrees"),
             ("artifact", "artifact"),
             ("cancel", "cancel"),
+            ("dismiss", "dismiss"),
         ],
     ),
     (

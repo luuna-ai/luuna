@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BaselineEvidence, HomeBlocker, HomeSummary, LuunaClient, ProjectView, RunRecord, Ticket } from "@luuna/api-client";
-import { homeSummary } from "@luuna/api-client";
+import { homeSummary, stopReason } from "@luuna/api-client";
 import { boundedMap } from "./Workflows";
 import { describeFailure } from "./failures";
 import { baselineTone, manifestTone, runTone, Actions, Button, copyText, EmptyState, ErrorBanner, Grid, Id, ListGroup, ListRow, Loading, Meta, MetricCard, Page, ReasonNote, Section, Stack, StatusBadge, Surface, useNotify, VisuallyHidden, ShortId } from "@luuna/ui";
@@ -15,23 +15,43 @@ export interface OpenRequest { projectId: string; ticketId?: string; ticketForm?
  * (with its testing-setup offers), its recorded baselines and tickets, and the run listing. The
  * runtime's records are projected by `homeSummary`, the same projection `luuna-tui home` prints.
  */
-export async function readHome(client: Pick<LuunaClient, "listProjects" | "project" | "listBaselines" | "listTickets" | "listRuns">, signal: AbortSignal): Promise<HomeSummary> {
+export async function readHome(client: Pick<LuunaClient, "listProjects" | "project" | "listBaselines" | "listTickets" | "listRuns"> & Partial<Pick<LuunaClient, "eventPage">>, signal: AbortSignal): Promise<HomeSummary> {
   const [projects, runs] = await Promise.all([client.listProjects(signal), client.listRuns(signal)]);
   const details = await boundedMap(projects, (project) => Promise.all([client.project(project.id, signal), client.listBaselines(project.id, signal), client.listTickets(project.id, signal)]));
   const views: ProjectView[] = details.map(([view]) => view);
   const baselines: Record<string, BaselineEvidence[]> = Object.fromEntries(details.map(([view, recorded]) => [view.project.id, recorded]));
   const tickets: Record<string, Ticket[]> = Object.fromEntries(details.map(([view, , listed]) => [view.project.id, listed]));
-  return homeSummary({ projects: views, baselines, tickets, runs: runs as RunRecord[] });
+  const summary = homeSummary({ projects: views, baselines, tickets, runs: runs as RunRecord[] });
+  return explainBlockers(client, summary, signal);
+}
+
+/**
+ * Why each stopped workflow stopped, from its newest events (ADR 0075). Best effort: a blocker
+ * whose events cannot be read keeps its summary line, so Home never fails on one broken record.
+ */
+async function explainBlockers(client: Partial<Pick<LuunaClient, "eventPage">>, summary: HomeSummary, signal: AbortSignal): Promise<HomeSummary> {
+  const eventPage = client.eventPage?.bind(client);
+  if (!eventPage) return summary;
+  const blockers = await Promise.all(summary.blockers.map(async (blocker, index) => {
+    if (!blocker.run_id || index >= 12) return blocker;
+    try {
+      const reason = stopReason(await eventPage(blocker.run_id, 0, Number.MAX_SAFE_INTEGER, signal));
+      return reason ? { ...blocker, reason } : blocker;
+    } catch {
+      return blocker;
+    }
+  }));
+  return { ...summary, blockers };
 }
 
 function blockerTone(blocker: HomeBlocker) {
   return blocker.kind === "prerequisite" || !blocker.state ? "attention" : runTone[blocker.state];
 }
 
-type Summary = { summary: HomeSummary; busy: boolean; onOpen: (request: OpenRequest) => void };
+type Summary = { summary: HomeSummary; busy: boolean; onOpen: (request: OpenRequest) => void; onDismiss?: (runId: string) => void };
 
 /** What waits on the developer: testing-setup offers and workflows that stopped. */
-function Blockers({ summary, busy, onOpen }: Summary) {
+function Blockers({ summary, busy, onOpen, onDismiss }: Summary) {
   const count = summary.blockers.length;
   return <Section id="home-waiting" variant="plain" title={<>Waiting on you{count > 0 && <Meta> {count}</Meta>}</>}>
     {count > 0 ? <ListGroup className="home-blockers" aria-label="Blockers waiting on you">{summary.blockers.map((blocker, index) => {
@@ -40,9 +60,16 @@ function Blockers({ summary, busy, onOpen }: Summary) {
         leading={<StatusBadge tone={tone}>{blocker.state ? blocker.state.replace(/_/g, " ") : "testing setup"}</StatusBadge>}
         title={blocker.title}
         meta={<>{blocker.project_id}{blocker.run_id && <> · workflow <ShortId value={blocker.run_id} kind="workflow" /></>}{blocker.repository_id && <> · repository <Id>{blocker.repository_id}</Id></>}</>}
-        detail={<ReasonNote tone={tone} reason={blocker.detail} />}
-        trailing={<Button variant="text" disabled={busy} aria-label={`Open ${blocker.title}`} onClick={() => onOpen({ projectId: blocker.project_id, ticketId: blocker.ticket_id })}>Open</Button>} />;
+        detail={<Stack gap={1}>
+          <ReasonNote tone={tone} reason={blocker.reason ? `${blocker.detail}: ${blocker.reason}` : blocker.detail} />
+          {blocker.next && <Meta>{blocker.next}</Meta>}
+        </Stack>}
+        trailing={<>
+          <Button variant="text" disabled={busy} aria-label={`Open ${blocker.title}`} onClick={() => onOpen({ projectId: blocker.project_id, ticketId: blocker.ticket_id })}>Open</Button>
+          {blocker.run_id && onDismiss && <Button variant="text" disabled={busy} data-capability="runs.dismiss" aria-label={`Dismiss ${blocker.title}`} onClick={() => onDismiss(blocker.run_id!)}>Dismiss</Button>}
+        </>} />;
     })}</ListGroup> : <EmptyState>Nothing is waiting on you.</EmptyState>}
+    {(summary.dismissed ?? 0) > 0 && <Meta>{summary.dismissed} dismissed workflow(s) hidden; Workflows still lists them.</Meta>}
   </Section>;
 }
 
@@ -76,7 +103,7 @@ function ProjectHealth({ summary, busy, onOpen }: Summary) {
 }
 
 /** The summary as rendered; pure, so a fixture summary renders without a runtime. */
-export function HomeSummaryView({ summary, busy, onOpen, onAddProject }: Summary & { onAddProject?: () => void }) {
+export function HomeSummaryView({ summary, busy, onOpen, onDismiss, onAddProject }: Summary & { onAddProject?: () => void }) {
   if (summary.projects.length === 0) {
     return <EmptyState boxed title="No projects yet" action={onAddProject && <Button variant="primary" onClick={onAddProject}>Add a project…</Button>}>Add a repository in Projects to get started.</EmptyState>;
   }
@@ -90,7 +117,7 @@ export function HomeSummaryView({ summary, busy, onOpen, onAddProject }: Summary
         <MetricCard label="Active workflows" value={sum((project) => project.active_workflows)} />
       </Grid>
     </Surface>
-    <Blockers summary={summary} busy={busy} onOpen={onOpen} />
+    <Blockers summary={summary} busy={busy} onOpen={onOpen} onDismiss={onDismiss} />
     <ProjectHealth summary={summary} busy={busy} onOpen={onOpen} />
   </>;
 }
@@ -124,10 +151,19 @@ export function Home({ client, connectionEpoch = 0, refreshEpoch = 0, onOpen, on
     return () => controller.abort();
   }, [client, connectionEpoch, refreshEpoch, tick]);
 
+  // A stopped workflow is set aside, never deleted: its records stay and it can still be repaired (ADR 0075).
+  const dismiss = (runId: string) => {
+    if (!client) return;
+    setBusy(true);
+    client.dismissRun(runId).then(() => setTick((value) => value + 1)).catch((failure) => {
+      setError(describeFailure(failure));
+      setBusy(false);
+    });
+  };
   const refresh = <Button variant="text" disabled={!client || busy} onClick={() => setTick((value) => value + 1)}>Refresh<VisuallyHidden> Home</VisuallyHidden></Button>;
   return <Page id="home" title={info.label} description={info.description} actions={refresh} className="home-panel" data-surface="home">
     {error && <ErrorBanner message={error} onDismiss={() => setError("")} />}
-    {client ? summary ? <HomeSummaryView summary={summary} busy={busy} onOpen={onOpen} onAddProject={onNavigate && (() => onNavigate("projects"))} />
+    {client ? summary ? <HomeSummaryView summary={summary} busy={busy} onOpen={onOpen} onDismiss={dismiss} onAddProject={onNavigate && (() => onNavigate("projects"))} />
       : !error && <Loading label="Reading the runtime's projects, baselines and workflows…" />
       : <EmptyState boxed>Connect to the runtime to see your projects, their validation health and blockers.</EmptyState>}
   </Page>;

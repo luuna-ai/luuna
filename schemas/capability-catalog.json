@@ -1328,6 +1328,27 @@
       ]
     },
     {
+      "id": "runs.dismiss",
+      "title": "Dismiss a stopped workflow from the attention list",
+      "method": "POST",
+      "route": "/api/v1/runs/{id}/dismiss",
+      "client_method": "dismissRun",
+      "desktop": "runs.dismiss",
+      "tui": "dismiss",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "internal"
+      ],
+      "required_by": [
+        "docs/09-experience.md#views",
+        "docs/decisions/0075-stopped-workflows-never-block.md"
+      ]
+    },
+    {
       "id": "runs.implement",
       "title": "Start the approved workflow's scoped writer",
       "method": "POST",

@@ -1655,6 +1655,11 @@ export class LuunaClient {
     return this.request(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", signal });
   }
 
+  /** Take a stopped workflow off the attention list; nothing is deleted (ADR 0075). */
+  dismissRun(id: string, signal?: AbortSignal): Promise<RunRecord> {
+    return this.request(`/runs/${encodeURIComponent(id)}/dismiss`, { method: "POST", signal });
+  }
+
   events(id: string, after = 0, signal?: AbortSignal, page: PageOptions = {}): Promise<EventEnvelope[]> {
     if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor.");
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}${pageQuery(page, "&")}`, { signal });

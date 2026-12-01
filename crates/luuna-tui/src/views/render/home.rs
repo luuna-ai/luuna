@@ -77,7 +77,19 @@ pub(super) fn render_home(frame: &mut Frame, app: &mut AppState, area: Rect, the
             lines.push(status(&state, theme));
         }
         lines.push(Line::raw(text(blocker, "detail")));
+        for (key, label) in [("reason", "Why"), ("hint", "Fix"), ("next", "Next")] {
+            if !text(blocker, key).is_empty() {
+                lines.push(field(label, text(blocker, key), theme));
+            }
+        }
         lines.push(Line::raw(""));
+    }
+    let dismissed = home.get("dismissed").and_then(Value::as_u64).unwrap_or(0);
+    if dismissed > 0 {
+        lines.push(Line::styled(
+            format!("{dismissed} dismissed workflow(s) hidden. Runs (7) still lists them."),
+            theme.muted(),
+        ));
     }
     paragraph(frame, lines, area, &mut app.scroll, theme);
 }

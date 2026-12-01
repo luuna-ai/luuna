@@ -246,7 +246,7 @@ fn all_catalog_actions_have_reachable_forms_and_hash_is_never_prefilled() {
         .iter()
         .map(|c| c.name.clone())
         .collect::<Vec<_>>();
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 62);
     for name in names {
         a.active_request = None;
         a.begin(&name);

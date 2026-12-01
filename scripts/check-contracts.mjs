@@ -132,6 +132,7 @@ const REQUIRED_ACTIONS = {
   'task resume by task_id (A20, ADR 0017)': ['runs.implement', 'runs.tasks'],
   'publication reconcile (R11, R12, ADR 0018)': ['runs.publication.reconcile'],
   'cancel (docs/09-experience.md#views)': ['runs.cancel'],
+  'dismiss a stopped workflow so it never blocks the attention list (docs/09-experience.md#views, ADR 0075)': ['runs.dismiss'],
   'recovery and reconnect (R15, A20, docs/09-experience.md#lifecycle-and-portability)': ['health', 'runs.stream', 'runs.events'],
   'testing-setup prerequisite: the offer, a testing_setup ticket, a setup plan with recipes and the handoff (R08, A06, ADR 0022)': ['baselines.list', 'projects.show', 'tickets.create', 'plans.create', 'runs.candidate'],
   'delegated roles, assignment traces, dependency overrides and advisory results (R06, P42, P44, ADR 0023)': ['plans.create', 'runs.tasks', 'runs.candidate'],
@@ -141,7 +142,7 @@ const REQUIRED_ACTIONS = {
 // projects (both clients wired), to a desktop panel carrying `data-surface="<name>"` and to a TUI
 // projection command (`projections` in crates/luuna-tui/commands.json) reading only those entries. ----
 const REQUIRED_SURFACES = {
-  'home summary: projects, validation health, blockers, create ticket (docs/09-experience.md#views, ADR 0027 point 4)': { projects: ['projects.list', 'projects.show', 'baselines.list', 'tickets.list', 'runs.list', 'tickets.create'], desktop: 'home', tui: 'home' },
+  'home summary: projects, validation health, blockers, create ticket (docs/09-experience.md#views, ADR 0027 point 4)': { projects: ['projects.list', 'projects.show', 'baselines.list', 'tickets.list', 'runs.list', 'runs.events', 'tickets.create'], desktop: 'home', tui: 'home' },
   'kanban projection of authoritative run state (docs/09-experience.md#views, ADR 0027 point 4)': { projects: ['projects.list', 'projects.show', 'tickets.list', 'runs.list'], desktop: 'board', tui: 'board' },
   'help: onboarding, states, evidence, documentation (docs/09-experience.md#views, ADR 0027 point 4)': { projects: ['health'], desktop: 'help', tui: null },
   'external-editor handoff: the candidate worktree path with a copy control (docs/09-experience.md#views, ADR 0027 point 4)': { projects: ['runs.worktrees', 'runs.candidate'], desktop: 'editor-handoff', tui: null },

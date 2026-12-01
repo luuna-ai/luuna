@@ -926,6 +926,19 @@ pub fn format_home(summary: &J, colour: bool) -> R<String> {
                 String::new()
             }
         ));
+        for (key, label) in [("reason", "why"), ("hint", "fix"), ("next", "next")] {
+            let value = blocker.get(key);
+            if value.truthy() {
+                lines.push(format!("    {label}: {}", s(value)));
+            }
+        }
+    }
+    let dismissed = summary.get("dismissed");
+    if positive(dismissed) {
+        lines.push(format!(
+            "  {} dismissed workflow(s) hidden; runs lists them",
+            s(dismissed)
+        ));
     }
     lines.push("create a ticket: create-ticket <project> --title … --intent … --criterion … [--purpose testing_setup]".into());
     Ok(lines.join("\n"))
@@ -1436,7 +1449,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "projects.show" | "projects.register" | "projects.manifest.confirm" | "projects.repositories.rebind" => format_project(v)?,
         "projects.discover" => format_discovery(v)?,
         "projects.events" | "runs.events" => listed(v, "No events.", event_line)?,
-        "baselines.start" | "runs.start" | "runs.show" | "runs.cancel" | "runs.implement" | "runs.validate" | "runs.repair" => run_line(v, colour)?,
+        "baselines.start" | "runs.start" | "runs.show" | "runs.cancel" | "runs.dismiss" | "runs.implement" | "runs.validate" | "runs.repair" => run_line(v, colour)?,
         "baselines.list" => listed(v, "No baselines recorded.", |b| format_baseline(b, colour))?,
         "runs.list" => listed(v, "No runs.", |run| run_line(run, colour))?,
         "components.status" | "components.enable" => {

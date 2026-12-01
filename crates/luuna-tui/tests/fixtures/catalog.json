@@ -939,6 +939,19 @@
     "flags": {}
   },
   {
+    "id": "runs.dismiss",
+    "name": "dismiss",
+    "action": "Dismissal",
+    "context": "run",
+    "args": [
+      {
+        "name": "run",
+        "context": true
+      }
+    ],
+    "flags": {}
+  },
+  {
     "id": "runs.implement",
     "name": "implement",
     "action": "Implementation",

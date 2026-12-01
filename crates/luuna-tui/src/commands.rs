@@ -1825,6 +1825,11 @@ pub async fn run(
                 .post(&format!("/runs/{}/cancel", e(0)), None, s)
                 .await
         }
+        "runs.dismiss" => {
+            client
+                .post(&format!("/runs/{}/dismiss", e(0)), None, s)
+                .await
+        }
         "runs.implement" => {
             let mut body = J::obj();
             if let Some(task) = input.text_if("task") {
@@ -1998,7 +2003,10 @@ pub async fn run(
             let runs = runs?;
             let runs = runs.as_arr().ok_or_else(Failure::type_error)?.clone();
             if command.id == "projection.home" {
-                crate::projections::home_summary(&views, &baselines, &tickets, &runs)
+                let mut summary =
+                    crate::projections::home_summary(&views, &baselines, &tickets, &runs)?;
+                explain_blockers(client, &mut summary, s).await;
+                Ok(summary)
             } else {
                 let mut all = Vec::new();
                 for (_, listed) in &tickets {
@@ -2012,6 +2020,38 @@ pub async fn run(
         }
         _ => Err(Failure::error(format!("Unknown command {}.", command.name))),
     }
+}
+
+/// Why each stopped workflow on Home stopped, read from its newest events (ADR 0075). Best
+/// effort: a blocker whose events cannot be read keeps its summary line, so Home never fails or
+/// waits on one broken record.
+async fn explain_blockers(client: &Client, summary: &mut J, s: &Signal) {
+    let J::Arr(blockers) = summary.get("blockers").clone() else {
+        return;
+    };
+    let mut explained = Vec::with_capacity(blockers.len());
+    for (index, mut blocker) in blockers.into_iter().enumerate() {
+        let run = blocker.get("run_id").js_or_empty();
+        if index < 12 && !run.is_empty() {
+            let path = format!(
+                "/runs/{}/events?limit=8&before={}",
+                encode_component(&run),
+                i64::MAX
+            );
+            if let Ok(events) = client.get(&path, s).await {
+                let reason = crate::projections::stop_reason(&events);
+                if !reason.is_empty() {
+                    let hint = crate::failures::next_step(&reason, None);
+                    blocker.set("reason", J::str(reason));
+                    if !hint.is_empty() {
+                        blocker.set("hint", J::str(hint));
+                    }
+                }
+            }
+        }
+        explained.push(blocker);
+    }
+    summary.set("blockers", J::Arr(explained));
 }
 
 /// The interactive approval question. What to type and how to cancel lead, so the workbench's
@@ -2489,7 +2529,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 79);
+        assert_eq!(table.commands.len(), 80);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

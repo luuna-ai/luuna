@@ -22,7 +22,7 @@ Register the repositories with stable identities. Preserve uncommitted developer
 
 | View | Main actions |
 | --- | --- |
-| Home | Project summary, validation health, blockers, create ticket |
+| Home | Project summary, validation health, blockers (each with why it stopped, the way forward and a dismiss control; ADR 0075), create ticket |
 | Repository map | Confirm relationships, inspect evidence, change host/path mappings |
 | Kanban | Backlog, testing prerequisite, discovery, approval, implementation, checks, review, PRs |
 | Plan | Task graph, contract changes, permission scope, budgets, approve revision |
