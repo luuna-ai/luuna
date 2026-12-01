@@ -55,6 +55,10 @@ pub fn next_step(card: &serde_json::Value) -> &'static str {
     if card["kind"].as_str() == Some("prerequisite") {
         return "Next: set up tests";
     }
+    // A closed ticket is planned again only after it is reopened (ADR 0082).
+    if card["status"].as_str() == Some("closed") {
+        return "Closed: reopen first";
+    }
     match card["state"].as_str() {
         None => "Next: plan it (p)",
         Some("queued" | "running" | "discovered" | "exploring") => "Working: g follows",
@@ -124,8 +128,25 @@ pub fn latest_workflow<'a>(ticket: &J, runs: &'a [J]) -> Result<Option<&'a J>, F
     Ok(latest)
 }
 
-/// Every ticket as a card in the column of its latest workflow's state, plus one card per offer.
+/// Whether a ticket's Missions record is closed (ADR 0082). Home and the board leave these out
+/// unless asked.
+pub fn is_closed_ticket(ticket: &J) -> bool {
+    ticket.get("status").as_str() == Some("closed")
+}
+
+/// Every ticket that is not closed as a card in the column of its latest workflow's state, plus
+/// one card per offer.
 pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, Failure> {
+    board_projection_with(projects, tickets, runs, false)
+}
+
+/// The board, with closed tickets too when `include_closed` (`board --closed`, ADR 0082).
+pub fn board_projection_with(
+    projects: &[J],
+    tickets: &[J],
+    runs: &[J],
+    include_closed: bool,
+) -> Result<J, Failure> {
     let mut cards: Vec<J> = Vec::new();
     for view in projects {
         let prerequisites = field(view, "prerequisites")?;
@@ -150,6 +171,9 @@ pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, 
         }
     }
     for ticket in tickets {
+        if !include_closed && is_closed_ticket(ticket) {
+            continue;
+        }
         let run = latest_workflow(ticket, runs)?;
         let column = match run {
             Some(run) => run_column(field(run, "state")?)
@@ -169,11 +193,13 @@ pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, 
         if purpose.truthy() && purpose.as_str() != Some("feature") {
             card.set("purpose", purpose.clone());
         }
-        // Type, priority and labels appear only when they differ from the
-        // defaults (task, P2, none), as the ticket record itself omits them.
-        for key in ["type", "priority", "labels"] {
+        // Type, priority, labels and status appear only when they differ
+        // from the defaults (task, P2, none, open), as the ticket record
+        // itself omits them.
+        for key in ["type", "priority", "labels", "status"] {
             let value = ticket.get(key);
-            if !value.nullish() {
+            let open = key == "status" && value.as_str() == Some("open");
+            if !value.nullish() && !open {
                 card.set(key, value.clone());
             }
         }
@@ -225,12 +251,25 @@ const SETTLED: [&str; 5] = [
 ];
 
 /// Projects with their validation health and the blockers waiting on the developer.
-/// `baselines` and `tickets` are per project, in the order of `projects`.
+/// `baselines` and `tickets` are per project, in the order of `projects`. Closed tickets are
+/// neither counted nor shown as blockers.
 pub fn home_summary(
     projects: &[J],
     baselines: &[(String, J)],
     tickets: &[(String, J)],
     runs: &[J],
+) -> Result<J, Failure> {
+    home_summary_with(projects, baselines, tickets, runs, false)
+}
+
+/// Home, counting closed tickets and their blockers too when `include_closed` (`home --closed`,
+/// ADR 0082).
+pub fn home_summary_with(
+    projects: &[J],
+    baselines: &[(String, J)],
+    tickets: &[(String, J)],
+    runs: &[J],
+    include_closed: bool,
 ) -> Result<J, Failure> {
     let lookup =
         |list: &[(String, J)], id: &str| list.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone());
@@ -267,7 +306,11 @@ pub fn home_summary(
             items(prerequisites_value)?.to_vec()
         };
         let project_tickets = lookup(tickets, &id_text).unwrap_or(J::Arr(Vec::new()));
-        let project_tickets = items(&project_tickets)?.to_vec();
+        let project_tickets: Vec<J> = items(&project_tickets)?
+            .iter()
+            .filter(|ticket| include_closed || !is_closed_ticket(ticket))
+            .cloned()
+            .collect();
         let mut workflows = Vec::new();
         for run in runs {
             if field(run, "project_id")? == &id
