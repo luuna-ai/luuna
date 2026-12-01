@@ -270,7 +270,9 @@ mod candidates;
 pub mod data_dir;
 mod dispatch;
 pub mod doctor;
+mod explore;
 mod explore_schema;
+mod explore_session;
 mod graph;
 mod integrations;
 mod memory_starter;
@@ -751,6 +753,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{id}/memory/starter",
             get(memory_starter::starter_memory),
+        )
+        .route(
+            "/api/v1/projects/{id}/explorations",
+            get(explore::list).post(explore::start),
+        )
+        .route(
+            "/api/v1/projects/{id}/explorations/{exploration_id}",
+            get(explore::show),
+        )
+        .route(
+            "/api/v1/projects/{id}/explorations/{exploration_id}/proposals",
+            get(explore::proposals),
+        )
+        .route(
+            "/api/v1/projects/{id}/explorations/{exploration_id}/cancel",
+            post(explore::cancel),
         )
         .route(
             "/api/v1/projects/{id}/memory/retention/apply",
