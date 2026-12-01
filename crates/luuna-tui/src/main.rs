@@ -155,6 +155,11 @@ async fn main() -> std::process::ExitCode {
                 Err(_) => std::collections::BTreeMap::new(),
             };
             if init {
+                // One identity (ADR 0080): what this shell supplies is saved
+                // first, so adopting the running runtime's never restarts it.
+                for note in luuna_tui::setup::adopt_identity(&mut vars).await? {
+                    eprintln!("{note}");
+                }
                 let before = vars.clone();
                 luuna_tui::setup::prepare(&luuna_tui::components::install_root(), &mut vars)
                     .await?;
@@ -182,6 +187,13 @@ async fn main() -> std::process::ExitCode {
                 if default_url && vars.contains_key("LUUNA_API_TOKEN") {
                     if let Err(error) = luuna_tui::setup::start_runtime(&vars).await {
                         eprintln!("Luuna runtime: {error}");
+                    }
+                }
+                // Which Pi, and whether the runtime that answers is the one the
+                // saved settings name (ADR 0080): only this block has them.
+                if argv.first().map(String::as_str) == Some("doctor") {
+                    for note in luuna_tui::setup::doctor_notes(&vars).await {
+                        eprintln!("{note}");
                     }
                 }
             }
