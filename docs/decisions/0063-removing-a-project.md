@@ -1,6 +1,6 @@
 # ADR 0063: Removing a project
 
-Date: 2026-11-26. Status: accepted. The owner chose "hide it, keep its records" over deleting Luuna's records. Builds on [ADR 0047](0047-project-files-and-rebuildable-index.md).
+Date: 2026-11-26. Status: accepted. The owner chose "hide it, keep its records" over deleting Luuna's records. Builds on [ADR 0047](0047-project-files-and-rebuildable-index.md). Amended by [ADR 0087](0087-purging-a-project.md): `?purge=true&confirm=<id>` deletes the records for good after a backup.
 
 ## Decision
 
