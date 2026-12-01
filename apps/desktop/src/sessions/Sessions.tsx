@@ -2,15 +2,18 @@ import type { Runtime } from "../shell/useRuntime";
 import { describeFailure } from "../failures";
 import { viewInfo } from "../content/views";
 import { Box, Page } from "@luuna/ui";
+import { HISTORY_LIMIT } from "../shell/runtime";
 import { EventPanel, History, StartSession } from "./SessionParts";
 import { useSessionReplay } from "./useSessionReplay";
 
-/** The runtime records a free-form session (started here from a prompt) under this project id. */
-export const FREE_SESSION_PROJECT = "demo";
+/** A free-form session (started here from a prompt): the runtime marks its metadata `demo_only`. */
+export function isFreeSession(run: { metadata?: { [key: string]: unknown } }): boolean {
+  return run.metadata?.demo_only === true;
+}
 
 /** The runs the Sessions view lists (ADR 0074): the chosen project's, and free-form sessions, never another project's. */
-export function sessionRuns<T extends { project_id: string }>(runs: T[], projectId: string | null): T[] {
-  return runs.filter((run) => run.project_id === FREE_SESSION_PROJECT || (projectId !== null && run.project_id === projectId));
+export function sessionRuns<T extends { project_id: string; metadata?: { [key: string]: unknown } }>(runs: T[], projectId: string | null): T[] {
+  return runs.filter((run) => isFreeSession(run) || (projectId !== null && run.project_id === projectId));
 }
 
 /** The Sessions view: run history beside the start form and the selected session's events. */
@@ -44,7 +47,7 @@ export function Sessions({ runtime, projectId }: { runtime: Runtime; projectId: 
 
   return <Page id="sessions" title={info.label} description={info.description} className="sessions-panel">
     <Box className="workspace">
-      <History runs={runs} selected={selected} connected={client !== null} newer={history.newer} onSelect={setSelected} onRefresh={reload}
+      <History runs={runs} selected={selected} connected={client !== null} newer={history.newer} older={everyRun.length >= HISTORY_LIMIT} onSelect={setSelected} onRefresh={reload}
         onNewer={history.showNewer} onOlder={() => history.showOlder(everyRun[everyRun.length - 1].id)} />
       <Box className="main-column">
         <StartSession disabled={!client || busy} onStart={start} />

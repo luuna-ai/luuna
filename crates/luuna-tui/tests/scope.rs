@@ -162,6 +162,29 @@ fn a_folder_without_a_project_shows_nothing_and_offers_setup() {
         "every project's board was read"
     );
 
+    // Home run from the command list never shows every project's summary as a result.
+    let home = app.commands.iter().position(|c| c.name == "home").unwrap();
+    app.mode = Mode::Catalog;
+    app.filter.clear();
+    app.selected = app
+        .filtered()
+        .iter()
+        .position(|c| c.name == "home")
+        .unwrap_or(home);
+    app.begin("home");
+    if app.form.is_some() {
+        app.submit();
+    }
+    assert!(
+        app.active_request.is_none(),
+        "an unscoped Home was sent from a form"
+    );
+    assert!(
+        app.status.contains("not part of a Luuna project"),
+        "{}",
+        app.status
+    );
+
     // Refreshing Home looks the folder up again.
     views::open(&mut app, Screen::Home);
     assert_eq!(app.scope.as_ref().unwrap().state, ScopeState::Resolving);
