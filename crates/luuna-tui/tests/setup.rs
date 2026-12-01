@@ -173,8 +173,9 @@ async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
             .output()
             .unwrap();
         assert!(downgraded.status.success(), "installing Pi 1.3.0 failed");
+        let pi_command = vars["LUUNA_PI_COMMAND"].clone();
         let version = || {
-            let output = Command::new(&vars["LUUNA_PI_COMMAND"])
+            let output = Command::new(&pi_command)
                 .args(&arguments)
                 .arg("--version")
                 .output()
@@ -185,11 +186,26 @@ async fn installed_setup_installs_the_latest_pi_without_a_source_checkout() {
         // Checked today: a launch leaves it alone until a day has passed.
         luuna_tui::setup::update_owned_pi(&vars, None).await;
         assert_eq!(version(), "1.3.0");
+        // Another process installing Pi: a launch leaves the install to it.
         std::fs::remove_file(tools.join(".pi-latest-checked")).unwrap();
+        std::fs::write(tools.join(".pi-install.lock"), "").unwrap();
         let path = std::env::var_os("PATH");
+        luuna_tui::setup::update_owned_pi(&vars, path.as_deref()).await;
+        assert_eq!(version(), "1.3.0");
+        std::fs::remove_file(tools.join(".pi-install.lock")).unwrap();
+        std::fs::remove_file(tools.join(".pi-latest-checked")).unwrap();
         luuna_tui::setup::update_owned_pi(&vars, path.as_deref()).await;
         assert_eq!(version(), latest);
         assert!(!tools.join("pi.next").exists() && !tools.join("pi.old").exists());
+        assert!(!tools.join(".pi-install.lock").exists());
+        // Init on the latest release keeps the installed tree.
+        let marker = tools.join("pi/kept");
+        std::fs::write(&marker, "").unwrap();
+        luuna_tui::setup::prepare(&release, &mut vars)
+            .await
+            .unwrap();
+        assert!(marker.exists(), "an up-to-date Pi was reinstalled");
+        assert_eq!(version(), latest);
         let saved = luuna_tui::setup::directory()
             .unwrap()
             .join("environment.json");
