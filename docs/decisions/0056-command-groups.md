@@ -1,6 +1,6 @@
 # ADR 0056: command groups in the terminal client
 
-Date: 2026-11-26. Status: accepted under the owner's signed migration charter (step 6).
+Date: 2026-11-26. Status: accepted under the owner's signed migration charter (step 6). Amended by [ADR 0076](0076-one-lu-command-map.md): the groups are now `tickets`, `memory`, `prompts`, `repos`, `plan` and `run` in one command map that also holds the component verbs; `ticket` and `prompt` remain as aliases.
 
 ## Context
 

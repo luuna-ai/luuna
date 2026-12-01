@@ -1,0 +1,67 @@
+EXPERT MEMORY
+  Project knowledge (Atlas): scoped memories with provenance and typed expertise records.
+
+  luuna-tui memory list [project]           List Atlas memory (private user memory only on request)
+  luuna-tui memory add [project] <scope> <content> <provenance>
+                                            Record an Atlas memory with scope and provenance
+  luuna-tui memory correct [project] <memory-id> <hash> <content>
+                                            Correct a memory record in place at its displayed hash;
+                                            it keeps its scope and gains provenance naming the
+                                            correction
+  luuna-tui memory promote [project] <memory-id> <hash> <to-scope>
+                                            Promote an Atlas memory one scope step (process to
+                                            project, project to user) by its exact hash
+  luuna-tui memory forget [project] <memory-id> <hash>
+                                            Delete an Atlas memory by its exact content hash
+  luuna-tui memory retention [project]      Show the project memory retention policy
+  luuna-tui memory set-retention [project]  Set the project memory retention policy (max age per
+                                            scope; deletes nothing by itself)
+  luuna-tui memory apply-retention [project]
+                                            Apply the retention policy: delete expired project and
+                                            process memory through the adapter under the intent
+                                            ledger
+  luuna-tui memory starter [project]        Propose starter project memory from the manifest and
+                                            checkout files, to keep or skip one fact at a time
+  luuna-tui memory export                   Export the private user memory with provenance (the
+                                            personal export the project export refuses to carry)
+  luuna-tui memory record <domain> [content]
+                                            Record a typed expertise record
+  luuna-tui memory edit <domain> <id>       Edit an expertise record
+  luuna-tui memory outcome <domain> <id>    Append an outcome to a record
+  luuna-tui memory query [domain]           List a domain's records with filters
+  luuna-tui memory search [query]           Search records across domains
+  luuna-tui memory show <ids...>            Show full records by id
+  luuna-tui memory prime [domains...]       Print agent context: a budget-capped record index
+  luuna-tui memory recent                   Records added or updated recently
+  luuna-tui memory status                   Domain health and record counts
+  luuna-tui memory stale [domains...]       Records whose anchors changed or that passed their shelf
+                                            life
+  luuna-tui memory rank [domain]            Rank records by confirmation score
+  luuna-tui memory learn                    Changed files and the domains to record learnings in
+  luuna-tui memory diff                     Record changes since a git ref
+  luuna-tui memory audit                    Corpus health: evidence coverage, rule density, domain
+                                            mix
+  luuna-tui memory validate                 Validate records against their schemas
+  luuna-tui memory doctor                   Check record integrity (--fix strips broken anchors)
+  luuna-tui memory compact [domain]         Find and apply record compactions
+  luuna-tui memory prune                    Archive stale records and demote superseded ones
+  luuna-tui memory archive <domain> [id]    Archive live records
+  luuna-tui memory restore <id>             Restore an archived record
+  luuna-tui memory delete <domain> [id]     Delete records
+  luuna-tui memory move <source-domain> <id> <target-domain>
+                                            Move a record to another domain
+  luuna-tui memory add-domain <domain>      Add an expertise domain
+  luuna-tui memory delete-domain <domain>   Delete a domain and its records
+  luuna-tui memory sync                     Validate, stage and commit .luuna/atlas/ changes
+  luuna-tui memory init                     Create .luuna/atlas/ in the current project
+  luuna-tui memory config <subcommand>      Read and write .luuna/atlas/config.yaml
+  luuna-tui memory onboard                  Add the memory section to CLAUDE.md or AGENTS.md
+  luuna-tui memory setup [provider]         Install the integration for an agent provider
+
+luuna-tui memory <verb> --help shows one verb's page. Every verb takes --json.
+Runtime verbs go through the runtime with its approvals and records; the others run on the current
+folder's .luuna/ store and need no runtime.
+[project] defaults to the project of the current folder.
+add, correct, promote and forget work on scoped memories through the runtime, bound to exact hashes.
+record, edit and delete work on every Atlas record type (convention, pattern, failure, decision,
+reference, guide) in .luuna/atlas/.

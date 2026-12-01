@@ -138,7 +138,12 @@ The terminal client is one Rust executable, `crates/luuna-tui` (`luuna-tui`, run
 scriptable command line and the interactive workbench; the workbench's actions run through an
 in-process service that speaks the versioned protocol the Node bridge spoke, and no Node process is
 involved. The command table is data (`crates/luuna-tui/commands.json`) that
-`scripts/check-contracts.mjs` traces against the catalog. The desktop keeps
+`scripts/check-contracts.mjs` traces against the catalog. Every command is reached through one
+command map (`crates/luuna-tui/src/map.rs`, [ADR 0076](decisions/0076-one-lu-command-map.md)):
+`lu tickets`, `lu memory`, `lu prompts`, `lu repos`, `lu plan` and `lu run` each map a verb to
+exactly one runtime command or one Missions, Atlas or Beacon command on the current folder's
+store, the runtime taking any word both could own; the old component and flat names are hidden
+aliases. The desktop keeps
 `@luuna/api-client`; the terminal client carries a Rust port of its client, failure explanations,
 request builders and projections, so parity is held by `check-contracts`, the Rust tests that
 assert request bodies, and the differential evidence ADR 0037 records rather than by one shared

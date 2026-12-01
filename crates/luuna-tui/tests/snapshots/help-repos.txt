@@ -1,0 +1,15 @@
+REPOSITORIES  Every repository of a project at once, and a shell that reaches only them (ADR 0036).
+
+  luuna-tui repos list [project]            Show every registered checkout of a project: branch,
+                                            upstream, dirty state and recipes
+  luuna-tui repos exec [project] <command>  Run one command in each selected repository of a project
+                                            (the developer's command, never evidence)
+  luuna-tui repos run [project] <recipe>    Run a confirmed manifest recipe in each repository that
+                                            defines it
+  luuna-tui repos sync [project]            Clone missing checkouts from their registered remotes
+                                            and fetch present ones
+  luuna-tui repos sandbox [project]         Read the project sandbox plan and open a shell or agent
+                                            that reaches only its repositories
+
+luuna-tui repos <verb> --help shows one verb's page. Every verb takes --json.
+[project] defaults to the project of the current folder.

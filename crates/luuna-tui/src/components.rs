@@ -314,3 +314,26 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
         }
     }
 }
+
+/// The `lu <group> <verb> --help` page of a component verb (ADR 0076): the component's own
+/// options and subcommands under a usage line that names the lu verb. The component's help is
+/// read in a scratch folder, so asking for help never touches a store.
+pub async fn verb_page(
+    program: &str,
+    group: &crate::map::Group,
+    verb: &crate::map::Verb,
+) -> String {
+    let crate::map::Target::Component {
+        component, head, ..
+    } = verb.target
+    else {
+        return String::new();
+    };
+    let mut args: Vec<String> = head.iter().map(|s| s.to_string()).collect();
+    args.push("--help".into());
+    let scratch = std::env::temp_dir();
+    let help = ComponentRunner
+        .run(component, args, &scratch.to_string_lossy())
+        .await;
+    crate::map::component_page(program, group, verb, &help.stdout)
+}

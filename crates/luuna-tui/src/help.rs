@@ -5,12 +5,15 @@
 //! "Other commands", never nowhere). Presentation only: nothing here decides what is allowed.
 use crate::commands::{self, Command};
 use crate::js::{self, J};
+use crate::map::{self, Group, Target};
 use crate::text::{visible_width, wrap};
 
 pub const DEFAULT_NAME: &str = "luuna-tui";
 
-/// Display groups, in workflow order. Each command is listed once.
-pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
+/// The sections of commands that are not in a group of the command map (crate::map), in
+/// workflow order. The map's groups follow them in `lu --help`. Each command is listed once;
+/// a command neither here nor in the map lands in "Other commands", never nowhere.
+pub const HELP_GROUPS: [(&str, &str, &[&str]); 5] = [
     (
         "Start here",
         "Is the runtime up, and what needs attention?",
@@ -29,6 +32,8 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
             "baselines",
             "rebind",
             "remove-project",
+            "components",
+            "enable-components",
             "store-mode",
             "set-store-mode",
             "migrate",
@@ -42,49 +47,6 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
         ],
     ),
     (
-        "Orbit and sandbox",
-        "Every repository of a project at once, and a shell that reaches only them (ADR 0036).",
-        &["orbit", "orbit-exec", "orbit-run", "orbit-sync", "sbx"],
-    ),
-    (
-        "Tickets",
-        "Work items, kept in the project's authoritative source (Missions when enabled).",
-        &[
-            "tickets",
-            "create-ticket",
-            "show-ticket",
-            "edit-ticket",
-            "ticket-source",
-            "reconcile-ticket",
-        ],
-    ),
-    (
-        "Plans and approval",
-        "Immutable plan revisions; approval binds to one exact hash.",
-        &["plan", "plans", "show-plan", "approve"],
-    ),
-    (
-        "Runs and candidates",
-        "Implement, follow, validate and review a candidate.",
-        &[
-            "runs",
-            "run",
-            "events",
-            "follow",
-            "implement",
-            "candidate",
-            "diff",
-            "validate",
-            "repair",
-            "tasks",
-            "attempts",
-            "worktrees",
-            "artifact",
-            "cancel",
-            "dismiss",
-        ],
-    ),
-    (
         "Publication",
         "Push the reviewed commits and open pull requests; merging stays yours.",
         &[
@@ -93,29 +55,6 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
             "reconcile-publication",
             "publication-repair",
         ],
-    ),
-    (
-        "Memory (Atlas)",
-        "Scoped project knowledge with provenance; changes bind to exact hashes.",
-        &[
-            "components",
-            "enable-components",
-            "memory",
-            "remember",
-            "correct-memory",
-            "promote",
-            "forget",
-            "retention",
-            "set-retention",
-            "apply-retention",
-            "memory-starter",
-            "export-user-memory",
-        ],
-    ),
-    (
-        "Prompts (Beacon)",
-        "Versioned prompts selected into plans.",
-        &["prompts", "save-prompt", "render-prompt"],
     ),
     (
         "Intent (Roots)",
@@ -129,123 +68,108 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 11] = [
     ),
 ];
 
-/// Command groups (migration step 6): `<group> <verb>` runs exactly the flat command it
-/// names, with the same arguments, flags and `--json` output; every flat name keeps working.
-/// `plan`, `run` and `memory` are also flat commands, so for those a group verb is recognised
-/// only as the first argument and anything else still reaches the flat command. The intent
-/// group predates this table and is dispatched from its own entry in the CLI.
-/// A group's word, its one-line description, and each verb with the flat command it runs.
-pub type CommandGroup = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
-
-pub const COMMAND_GROUPS: [CommandGroup; 5] = [
-    (
-        "ticket",
-        "Work items in the project's authoritative ticket source.",
-        &[
-            ("list", "tickets"),
-            ("create", "create-ticket"),
-            ("show", "show-ticket"),
-            ("edit", "edit-ticket"),
-            ("source", "ticket-source"),
-            ("reconcile", "reconcile-ticket"),
-        ],
-    ),
-    (
-        "plan",
-        "Immutable plan revisions; approval binds to one exact hash.",
-        &[
-            ("create", "plan"),
-            ("list", "plans"),
-            ("show", "show-plan"),
-            ("approve", "approve"),
-        ],
-    ),
-    (
-        "run",
-        "Implement, follow, validate and review a candidate.",
-        &[
-            ("list", "runs"),
-            ("show", "run"),
-            ("events", "events"),
-            ("follow", "follow"),
-            ("implement", "implement"),
-            ("candidate", "candidate"),
-            ("diff", "diff"),
-            ("validate", "validate"),
-            ("repair", "repair"),
-            ("tasks", "tasks"),
-            ("attempts", "attempts"),
-            ("worktrees", "worktrees"),
-            ("artifact", "artifact"),
-            ("cancel", "cancel"),
-            ("dismiss", "dismiss"),
-        ],
-    ),
-    (
-        "memory",
-        "Scoped project knowledge (Atlas) with provenance.",
-        &[
-            ("list", "memory"),
-            ("add", "remember"),
-            ("correct", "correct-memory"),
-            ("promote", "promote"),
-            ("forget", "forget"),
-            ("retention", "retention"),
-            ("set-retention", "set-retention"),
-            ("apply-retention", "apply-retention"),
-            ("export", "export-user-memory"),
-        ],
-    ),
-    (
-        "prompt",
-        "Versioned prompts (Beacon) selected into plans.",
-        &[
-            ("list", "prompts"),
-            ("save", "save-prompt"),
-            ("render", "render-prompt"),
-        ],
-    ),
-];
-
-/// The group named `word`, if any.
-pub fn command_group(word: &str) -> Option<&'static CommandGroup> {
-    COMMAND_GROUPS.iter().find(|(name, _, _)| *name == word)
-}
-
-/// The flat command that `<group> <verb>` stands for.
-pub fn grouped_command(group: &str, verb: &str) -> Option<&'static str> {
-    command_group(group)?
-        .2
+/// How a runtime verb's arguments read in a group: a leading project is optional, because it
+/// defaults to the project of the current folder.
+fn grouped_positional(command: &Command) -> String {
+    command
+        .args
         .iter()
-        .find(|(name, _)| *name == verb)
-        .map(|(_, flat)| *flat)
-}
-
-/// A group's local page: each verb, the flat name it stands for, and its usage. Needs no runtime.
-pub fn group_page(group: &str, options: &Options) -> Option<String> {
-    let (name, blurb, verbs) = command_group(group)?;
-    let lines = verbs
-        .iter()
-        .filter_map(|(verb, flat)| help_command(flat).map(|command| (verb, flat, command)))
-        .map(|(verb, flat, command)| {
-            let usage = commands::usage(command);
-            let arguments = usage.strip_prefix(flat).unwrap_or_default();
-            format!(
-                "  {} {name} {verb}{arguments}\n      same as {flat}",
-                options.name
-            )
+        .enumerate()
+        .map(|(i, a)| {
+            if i == 0 && a.name == "project" {
+                "[project]".to_string()
+            } else {
+                format!("<{}>", a.name)
+            }
         })
-        .collect::<Vec<_>>();
-    Some(format!(
-        "{name}\n{blurb} {program} {name} <verb> and the flat name are the same command; \
-         {program} help {name} <verb> shows its page.\n\n{}\n",
-        lines.join("\n"),
-        program = options.name
-    ))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Each verb of a group as (`<group> <verb> <args>`, one line on what it does).
+pub fn group_rows(group: &Group) -> Vec<(String, String)> {
+    group
+        .verbs
+        .iter()
+        .filter_map(|verb| match verb.target {
+            Target::Runtime(flat) => help_command(flat).map(|command| {
+                let args = grouped_positional(command);
+                (
+                    format!(
+                        "{} {}{}{args}",
+                        group.word,
+                        verb.word,
+                        if args.is_empty() { "" } else { " " }
+                    ),
+                    title_of(command),
+                )
+            }),
+            Target::Component { .. } => Some((
+                format!("{} {}{}", group.word, verb.word, verb.args),
+                verb.summary.to_string(),
+            )),
+        })
+        .collect()
+}
+
+/// A group's page (`lu tickets`, `lu help tickets`): every verb and what it runs. Needs no runtime.
+pub fn group_page(word: &str, options: &Options) -> Option<String> {
+    let group = map::group(word)?;
+    let width = width_of(options);
+    let program = options.name.as_str();
+    let rows = group_rows(group);
+    let column = 4
+        + program.len()
+        + 1
+        + rows
+            .iter()
+            .map(|(l, _)| visible_width(l))
+            .max()
+            .unwrap_or(0);
+    let column = column.min(44);
+    let mut out = heading(options, &group.title.to_uppercase(), group.blurb, width);
+    out.push(String::new());
+    for (left, right) in rows {
+        out.extend(hanging(
+            &format!("  {}", style(options, &format!("{program} {left}"), "name")),
+            &right,
+            width,
+            column,
+        ));
+    }
+    out.push(String::new());
+    let mut notes = vec![format!(
+        "{program} {} <verb> --help shows one verb's page. Every verb takes --json.",
+        group.word
+    )];
+    if group
+        .verbs
+        .iter()
+        .any(|v| matches!(v.target, Target::Runtime(_)))
+        && group
+            .verbs
+            .iter()
+            .any(|v| matches!(v.target, Target::Component { .. }))
+    {
+        notes.push("Runtime verbs go through the runtime with its approvals and records; the others run on the current folder's .luuna/ store and need no runtime.".into());
+    }
+    if group.verbs.iter().any(|v| {
+        matches!(v.target, Target::Runtime(flat) if help_command(flat).is_some_and(|c| c.args.first().is_some_and(|a| a.name == "project")))
+    }) {
+        notes.push("[project] defaults to the project of the current folder.".into());
+    }
+    if !group.note.is_empty() {
+        notes.push(group.note.to_string());
+    }
+    for note in notes {
+        out.extend(
+            wrap(&note, width)
+                .into_iter()
+                .map(|row| style(options, &row, "dim")),
+        );
+    }
+    out.push(String::new());
+    Some(out.join("\n"))
 }
 
 /// The local intent group page; it needs no runtime or token.
@@ -261,39 +185,6 @@ pub fn intent_group(options: &Options) -> String {
         .collect::<Vec<_>>();
     format!("{title}\n{blurb}\n\n{}\n", lines.join("\n"))
 }
-
-/// The component CLIs the launcher runs directly (scripts/start-terminal.ps1); their own help is authoritative.
-pub const COMPONENT_CLIS: [(&str, &str, &str, &str, &[&str]); 3] = [
-    (
-        "missions",
-        "lms",
-        "Tickets and structured plans",
-        ".luuna/missions/",
-        &[
-            "init", "create", "list", "ready", "show", "update", "close", "dep", "plan", "sync",
-            "doctor",
-        ],
-    ),
-    (
-        "atlas",
-        "lat",
-        "Expertise and project memory",
-        ".luuna/atlas/",
-        &[
-            "init", "add", "record", "query", "search", "prime", "status", "prune", "sync",
-            "doctor",
-        ],
-    ),
-    (
-        "beacon",
-        "lbc",
-        "Composable prompts",
-        ".luuna/beacon/",
-        &[
-            "init", "create", "list", "show", "update", "render", "history", "diff", "pin", "sync",
-        ],
-    ),
-];
 
 fn context_arg(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -363,24 +254,41 @@ fn title_of(command: &Command) -> String {
     format!("{}: reads {}", command.action, command.projects.join(", "))
 }
 
-/// The groups with every command placed; commands no group names are collected last.
+/// The sections with every command placed, in `lu --help` order: Start here and Projects, the
+/// command map's groups (their runtime commands), then Intent and Runtime. Commands no section
+/// names are collected last.
 pub fn grouped_commands() -> Vec<(String, String, Vec<&'static Command>)> {
-    let mut placed = std::collections::HashSet::new();
-    let mut groups: Vec<(String, String, Vec<&'static Command>)> = HELP_GROUPS
-        .iter()
-        .map(|(title, blurb, names)| {
-            (
-                title.to_string(),
-                blurb.to_string(),
-                names.iter().filter_map(|n| help_command(n)).collect(),
-            )
-        })
-        .collect();
-    for (_, _, commands) in &groups {
-        for command in commands {
-            placed.insert(command.name.clone());
-        }
+    let plain = |(title, blurb, names): &(&str, &str, &[&str])| {
+        (
+            title.to_string(),
+            blurb.to_string(),
+            names
+                .iter()
+                .filter_map(|n| help_command(n))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut groups: Vec<(String, String, Vec<&'static Command>)> =
+        HELP_GROUPS[..2].iter().map(plain).collect();
+    for group in map::GROUPS {
+        groups.push((
+            group.title.to_string(),
+            group.blurb.to_string(),
+            group
+                .verbs
+                .iter()
+                .filter_map(|v| match v.target {
+                    Target::Runtime(flat) => help_command(flat),
+                    Target::Component { .. } => None,
+                })
+                .collect(),
+        ));
     }
+    groups.extend(HELP_GROUPS[2..].iter().map(plain));
+    let placed: std::collections::HashSet<String> = groups
+        .iter()
+        .flat_map(|(_, _, commands)| commands.iter().map(|c| c.name.clone()))
+        .collect();
     let rest: Vec<_> = help_commands()
         .into_iter()
         .filter(|c| !placed.contains(&c.name))
@@ -391,11 +299,43 @@ pub fn grouped_commands() -> Vec<(String, String, Vec<&'static Command>)> {
     groups
 }
 
+/// The overview's sections as rows: plain commands by name, a map group by `<group> <verb>`.
+/// A titled section of rows: (title, blurb, rows of (left, right)).
+type Section = (String, String, Vec<(String, String)>);
+
+fn overview_sections() -> Vec<Section> {
+    grouped_commands()
+        .into_iter()
+        .map(
+            |(title, blurb, commands)| match map::GROUPS.iter().find(|g| g.title == title) {
+                Some(group) => (title, blurb, group_rows(group)),
+                None => {
+                    let rows = commands
+                        .into_iter()
+                        .map(|c| {
+                            let args = positional(c);
+                            (
+                                if args.is_empty() {
+                                    c.name.clone()
+                                } else {
+                                    format!("{} {args}", c.name)
+                                },
+                                title_of(c),
+                            )
+                        })
+                        .collect();
+                    (title, blurb, rows)
+                }
+            },
+        )
+        .collect()
+}
+
 /// `text` wrapped to `width` with every row after the first indented by `indent` columns.
 fn hanging(prefix: &str, text: &str, width: usize, indent: usize) -> Vec<String> {
     let room = 20.max(width as isize - indent as isize) as usize;
     let rows = wrap(text, room);
-    if visible_width(prefix) > indent {
+    if visible_width(prefix) >= indent && !prefix.trim().is_empty() {
         let mut out = vec![prefix.to_string()];
         out.extend(
             rows.into_iter()
@@ -558,8 +498,8 @@ pub fn overview(options: &Options) -> String {
             "the complete reference, every flag included",
         ),
         (
-            format!("{name} missions|atlas|beacon …"),
-            "run a component CLI directly (see COMPONENTS)",
+            format!("{name} <group> <verb> [args]"),
+            "tickets, memory, prompts, repos, plan and run (below)",
         ),
     ] {
         out.extend(hanging(
@@ -569,64 +509,37 @@ pub fn overview(options: &Options) -> String {
             38,
         ));
     }
-    let groups = grouped_commands();
-    let widest = groups
+    let sections = overview_sections();
+    let widest = sections
         .iter()
-        .flat_map(|(_, _, commands)| {
-            commands
-                .iter()
-                .map(|c| visible_width(&format!("{} {}", c.name, positional(c))))
-        })
+        .flat_map(|(_, _, rows)| rows.iter().map(|(left, _)| visible_width(left)))
         .max()
         .unwrap_or(0);
-    let column = 34.min(4 + widest);
-    for (title, blurb, commands) in &groups {
+    let column = 36.min(4 + widest);
+    for (title, blurb, rows) in &sections {
         out.push(String::new());
         out.extend(heading(options, &title.to_uppercase(), blurb, width));
-        for command in commands {
-            let args = positional(command);
+        for (left, right) in rows {
             out.extend(hanging(
-                &format!(
-                    "  {}{}",
-                    s(&command.name, "name"),
-                    if args.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {args}")
-                    }
-                ),
-                &title_of(command),
+                &format!("  {}", s(left, "name")),
+                right,
                 width,
                 column,
             ));
         }
     }
     out.push(String::new());
-    out.extend(heading(
-        options,
-        "COMPONENTS",
-        "The pinned CLIs, run directly in the current directory. No runtime, no approval.",
+    out.extend(hanging(
+        "",
+        &format!("Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the current folder's .luuna/ store with no runtime. A leading [project] defaults to the current folder's project. {name} help <group> explains a group."),
         width,
+        2,
     ));
-    for (component, alias, what, store, key) in COMPONENT_CLIS {
-        out.extend(hanging(
-            &format!(
-                "  {} {}",
-                s(&format!("{name} {component}"), "name"),
-                s(&format!("({alias})"), "dim")
-            ),
-            &format!("{what} in {store}"),
-            width,
-            column,
-        ));
-        out.extend(hanging("", &s(&key.join("\u{a0}· "), "dim"), width, column));
-    }
-    out.extend(hanging("", &format!("Each has many more commands: {name} missions --help. Tickets edited outside Luuna are brought back with reconcile-ticket."), width, 2));
     out.push(String::new());
     out.push(s("FLAGS", "heading"));
     out.extend(hanging(
         &format!("  {}", s("--json", "name")),
-        "print the runtime's record unchanged (for scripts)",
+        "machine-readable output: the runtime's record unchanged, or the store's JSON",
         width,
         column,
     ));

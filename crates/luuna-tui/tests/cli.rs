@@ -596,23 +596,35 @@ fn help_lists_every_command_once_and_needs_no_token() {
         .chain(table["guides"].as_array().unwrap())
     {
         let name = command["name"].as_str().unwrap();
+        // A command in the command map (ADR 0076) is listed by its `<group> <verb>`.
+        let listed: Vec<String> = match luuna_tui::map::home_of(name) {
+            Some((group, verb)) => vec![group.word.into(), verb.word.into()],
+            None => vec![name.into()],
+        };
         let rows = overview
             .lines()
             .filter(|l| {
                 // A command row starts at column 2; wrapped descriptions are indented further.
                 l.strip_prefix("  ").is_some_and(|r| {
-                    !r.starts_with(' ') && r.split_whitespace().next() == Some(name)
+                    !r.starts_with(' ')
+                        && r.split_whitespace()
+                            .take(listed.len())
+                            .eq(listed.iter().map(String::as_str))
                 })
             })
             .count();
-        assert_eq!(rows, 1, "{name} is listed once");
-        let (code, page, _) = run_client(&[name, "--help"], dead, None, "", directory.path());
+        assert_eq!(rows, 1, "{name} is listed once as {listed:?}");
+        let mut asked: Vec<&str> = listed.iter().map(String::as_str).collect();
+        asked.push("--help");
+        let (code, page, _) = run_client(&asked, dead, None, "", directory.path());
         assert_eq!(code, 0);
         for flag in command["flags"].as_object().unwrap().keys() {
             assert!(page.contains(&format!("--{flag}")), "{name} --{flag}");
         }
     }
-    assert!(overview.contains("luuna-tui missions"));
+    // The component CLIs are reached through the groups; their own names are not advertised.
+    assert!(!overview.contains("luuna-tui missions"));
+    assert!(overview.contains("  tickets ready "));
     let (code, _, err) = run_client(&["aprove"], dead, None, "", directory.path());
     assert_eq!(code, 2);
     assert!(err.contains("Did you mean approve?"));

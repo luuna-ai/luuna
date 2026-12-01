@@ -1,0 +1,247 @@
+Luuna — terminal client for the Luuna runtime
+
+USAGE
+  luuna-tui                           open the interactive workbench (keyboard driven)
+  luuna-tui <command> [args] [flags]  run one action against the runtime
+  luuna-tui <command> --help          arguments, flags and an example for one command
+  luuna-tui help --all                the complete reference, every flag included
+  luuna-tui <group> <verb> [args]     tickets, memory, prompts, repos, plan and run (below)
+
+START HERE  Is the runtime up, and what needs attention?
+  init                              Set up a project with the Luuna suite, step by step
+  health                            Check the runtime's health and build identity
+  home                              What needs attention: each project's readiness, open tickets and
+                                    active runs
+  board                             Tickets on a board by workflow state, with their runs
+  doctor                            Read the runtime's environment and credential presence (its
+                                    doctor report)
+
+PROJECTS  Register repositories, confirm their manifest and record a baseline.
+  projects                          List registered projects
+  project <project>                 Show a project, its registrations, manifest and discovery
+  register <name> <repository-id> <path>
+                                    Register an existing repository as a project
+  discover <project>                Propose a manifest from read-only discovery
+  confirm <project> <manifest>      Confirm an exact manifest revision
+  baseline <project> <repository>   Run the confirmed required checks as a baseline
+  baselines <project>               List recorded baselines with their evidence
+  rebind <project> <repository>     Rebind a moved or re-identified checkout
+  remove-project <project>          Remove a project from every list, keeping its records
+  components <project>              Show whether project components are enabled
+  enable-components <project>       Enable Missions, Atlas and Beacon for a project
+  store-mode <project>              Show where a project's component data is stored and what it can
+                                    be changed to
+  set-store-mode <project>          Choose the runtime store or a registered repository's own stores
+                                    for a project
+  migrate <project>                 Move a runtime-store project's records into a registered
+                                    repository's .luuna stores
+  repo-config <project>             Show a repository's committed .luuna/config.toml, its trust and
+                                    the settings that apply
+  trust-repo-config <project>       Trust the exact .luuna/config.toml a repository holds now, so
+                                    settings that loosen a protection apply
+  project-events <project>          Replay the project's durable event record
+  propose-scaffold <profile> <name> <parent-dir>
+                                    Propose a new project scaffold for a stack profile
+  scaffold <proposal-hash>          Confirm a scaffold proposal by exact hash: write files, commit,
+                                    run the real baseline, register
+  export <project>                  Export a project without user memory, credentials or host paths
+  import <export> <repository-id> <path>
+                                    Import a project export from another machine with local
+                                    checkouts
+
+TICKETS
+  Work items in the project's ticket source (Missions), with their dependencies and breakdowns.
+  tickets list [project]            List a project's tickets
+  tickets create [project]          Create a ticket through the project's authoritative source
+  tickets show <ticket>             Show one ticket
+  tickets edit <ticket>             Edit a ticket at its expected revision; plans made for the
+                                    earlier revision become stale
+  tickets source <ticket>           Show a ticket's source identity and reconciliation state
+  tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
+  tickets ready                     Open issues with no unresolved blockers
+  tickets blocked                   Issues waiting on a blocker
+  tickets search <query>            Search issue titles and descriptions
+  tickets stats                     Issue counts by status, type and priority
+  tickets claim <issue>             Claim an issue: open to in progress, assigned to you (fails if
+                                    taken)
+  tickets update <issue>            Change an issue's status, assignee, description or extensions in
+                                    the store
+  tickets close <issue> [issues...] Close one or more issues
+  tickets block <issue>             Add a blocker to an issue
+  tickets unblock <issue>           Remove blockers from an issue
+  tickets dep <add|remove|list>     Manage issue dependencies
+  tickets label <add|remove|list|list-all>
+                                    Manage issue labels
+  tickets breakdown <subcommand>    Break an issue into child issues with a template (Missions
+                                    plans)
+  tickets templates <subcommand>    Issue templates you pour into several issues
+  tickets prime                     Print agent context: the workflow and live ready work
+  tickets sync                      Stage and commit .luuna/missions/ changes
+  tickets doctor                    Check the ticket store's health and data integrity
+  tickets init                      Create .luuna/missions/ in the current folder
+  tickets config <subcommand>       Read and write .luuna/missions/config.yaml
+  tickets onboard                   Add the tickets section to CLAUDE.md or AGENTS.md
+  tickets setup <target>            Install agent hooks (prime at session start, guard the store)
+
+EXPERT MEMORY
+  Project knowledge (Atlas): scoped memories with provenance and typed expertise records.
+  memory list [project]             List Atlas memory (private user memory only on request)
+  memory add [project] <scope> <content> <provenance>
+                                    Record an Atlas memory with scope and provenance
+  memory correct [project] <memory-id> <hash> <content>
+                                    Correct a memory record in place at its displayed hash; it keeps
+                                    its scope and gains provenance naming the correction
+  memory promote [project] <memory-id> <hash> <to-scope>
+                                    Promote an Atlas memory one scope step (process to project,
+                                    project to user) by its exact hash
+  memory forget [project] <memory-id> <hash>
+                                    Delete an Atlas memory by its exact content hash
+  memory retention [project]        Show the project memory retention policy
+  memory set-retention [project]    Set the project memory retention policy (max age per scope;
+                                    deletes nothing by itself)
+  memory apply-retention [project]  Apply the retention policy: delete expired project and process
+                                    memory through the adapter under the intent ledger
+  memory starter [project]          Propose starter project memory from the manifest and checkout
+                                    files, to keep or skip one fact at a time
+  memory export                     Export the private user memory with provenance (the personal
+                                    export the project export refuses to carry)
+  memory record <domain> [content]  Record a typed expertise record
+  memory edit <domain> <id>         Edit an expertise record
+  memory outcome <domain> <id>      Append an outcome to a record
+  memory query [domain]             List a domain's records with filters
+  memory search [query]             Search records across domains
+  memory show <ids...>              Show full records by id
+  memory prime [domains...]         Print agent context: a budget-capped record index
+  memory recent                     Records added or updated recently
+  memory status                     Domain health and record counts
+  memory stale [domains...]         Records whose anchors changed or that passed their shelf life
+  memory rank [domain]              Rank records by confirmation score
+  memory learn                      Changed files and the domains to record learnings in
+  memory diff                       Record changes since a git ref
+  memory audit                      Corpus health: evidence coverage, rule density, domain mix
+  memory validate                   Validate records against their schemas
+  memory doctor                     Check record integrity (--fix strips broken anchors)
+  memory compact [domain]           Find and apply record compactions
+  memory prune                      Archive stale records and demote superseded ones
+  memory archive <domain> [id]      Archive live records
+  memory restore <id>               Restore an archived record
+  memory delete <domain> [id]       Delete records
+  memory move <source-domain> <id> <target-domain>
+                                    Move a record to another domain
+  memory add-domain <domain>        Add an expertise domain
+  memory delete-domain <domain>     Delete a domain and its records
+  memory sync                       Validate, stage and commit .luuna/atlas/ changes
+  memory init                       Create .luuna/atlas/ in the current project
+  memory config <subcommand>        Read and write .luuna/atlas/config.yaml
+  memory onboard                    Add the memory section to CLAUDE.md or AGENTS.md
+  memory setup [provider]           Install the integration for an agent provider
+
+PROMPTS  Versioned prompts (Beacon), selected into plans.
+  prompts list [project]            List Beacon prompts and versions
+  prompts save [project] <name> <body>
+                                    Save a Beacon prompt version
+  prompts render [project] <name> <version>
+                                    Render an exact Beacon prompt version
+  prompts create                    Create a structured prompt (sections, inheritance, mixins)
+  prompts update <name>             Change a structured prompt; records a new version
+  prompts show <name>[@version]     Show a prompt
+  prompts history <name>            A prompt's versions, newest first
+  prompts diff <name> <from> <to>   Sections changed between two versions
+  prompts tree <name>               A prompt's ancestors, mixins and children
+  prompts pin <name>@<version>      Pin a prompt to a version
+  prompts unpin <name>              Unpin a prompt
+  prompts archive <name>            Archive a prompt
+  prompts stats                     Prompt counts by status and tag
+  prompts validate <name>           Validate a prompt against its schema
+  prompts schema <create|list|show|rule add>
+                                    Manage validation schemas
+  prompts emit [name]               Write rendered prompts to their emit files
+  prompts import <markdown-file>    Import a Markdown file as a prompt
+  prompts skill <subcommand>        Store and export agent skills
+  prompts agent <subcommand>        Store and export agent definitions
+  prompts bundle <subcommand>       Store and export plugin bundles
+  prompts prime                     Print agent context for prompts
+  prompts sync                      Stage and commit .luuna/beacon/ changes
+  prompts doctor                    Check the prompt store's health
+  prompts init                      Create .luuna/beacon/ in the current folder
+  prompts config <subcommand>       Read and write .luuna/beacon/config.yaml
+  prompts onboard                   Add the prompts section to CLAUDE.md or AGENTS.md
+
+REPOSITORIES  Every repository of a project at once, and a shell that reaches only them (ADR 0036).
+  repos list [project]              Show every registered checkout of a project: branch, upstream,
+                                    dirty state and recipes
+  repos exec [project] <command>    Run one command in each selected repository of a project (the
+                                    developer's command, never evidence)
+  repos run [project] <recipe>      Run a confirmed manifest recipe in each repository that defines
+                                    it
+  repos sync [project]              Clone missing checkouts from their registered remotes and fetch
+                                    present ones
+  repos sandbox [project]           Read the project sandbox plan and open a shell or agent that
+                                    reaches only its repositories
+
+PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
+  plan create <ticket>              Record the next immutable plan revision
+  plan list <ticket>                List a ticket's plan revisions
+  plan show <plan>                  Show one plan revision with its hash
+  plan approve <plan>               Approve exactly one plan revision by its full hash
+
+RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
+  run list                          List runs, newest first
+  run show <run>                    Show one run's authoritative state
+  run events <run>                  Replay a run's durable events after a cursor
+  run follow <run>                  Follow a run's events live, resuming from the last sequence
+  run implement <run>               Start the approved workflow's scoped writer
+  run candidate <run>               Show the candidate, its evidence and the runtime's decisions
+  run diff <run>                    Inspect the candidate diff bound to its hash
+  run validate <run>                Validate (or re-validate) the exact candidate and start an
+                                    independent review
+  run repair <run>                  Request a bounded writer repair under the existing approval
+  run tasks <run>                   List the workflow's task graph: per-task state, attempt and
+                                    exact candidate commit
+  run attempts <run>                List the workflow's writer attempts
+  run worktrees <run>               List the workflow's Luuna-owned worktree leases
+  run artifact <run> <artifact-id>  Read a private check log by record identity
+  run cancel <run>                  Cancel a run or workflow
+  run dismiss <run>                 Dismiss a stopped workflow from the attention list
+
+PUBLICATION  Push the reviewed commits and open pull requests; merging stays yours.
+  publish <run>                     Publish a reviewed candidate: push exact commits and open linked
+                                    pull requests once
+  publication <run>                 Show the publication record with CI and merge observation
+  reconcile-publication <run>       Reconcile a partial publication, retrying only missing steps
+  publication-repair <run>          Repair a published candidate after its pull request failed CI
+
+INTENT (ROOTS)
+  Accepted intent is decided by a person. intent <verb> and intent-<verb> are the same command.
+  intent-show <project>             Show accepted intent
+  intent-init <project>             Initialize intent
+  intent-proposals <project>        List pending intent proposals
+  intent-questions <project>        List intent questions
+  intent-sprouts <project>          List open sprouts
+  intent-accept <project> <proposal>
+                                    Accept an intent proposal
+  intent-reject <project> <proposal>
+                                    Reject an intent proposal
+  intent-reject-sprout <project> <sprout>
+                                    Reject an intent sprout
+
+RUNTIME  Isolated sessions and the service itself.
+  start-session <prompt>            Start an isolated Pi session without repository tools
+  shutdown                          Stop the runtime in an orderly way
+
+  Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the
+  current folder's .luuna/ store with no runtime. A leading [project] defaults to the current
+  folder's project. luuna-tui help <group> explains a group.
+
+FLAGS
+  --json                            machine-readable output: the runtime's record unchanged, or the
+                                    store's JSON
+  -h, --help                        show help; after a command, that command's help
+
+ENVIRONMENT
+  LUUNA_URL                         runtime address, loopback only (default http://127.0.0.1:4242)
+  LUUNA_API_TOKEN                   service token; minted and saved on first launch, never echoed,
+                                    prompted hidden only for a runtime started by hand
+  NO_COLOR                          set to print without colour
+
+Every command is one action of schemas/capability-catalog.json (luuna-tui catalog prints it).

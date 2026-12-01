@@ -34,8 +34,11 @@ luuna-tui catalog                                # the capability catalog, as em
 On Windows, `bin\luuna.cmd` (and `bin/luuna` for Git Bash; the installed `lu.cmd` calls it) run
 the client through `scripts/start-terminal.ps1`, which supplies `LUUNA_URL` and the token in memory
 (ADR 0011) and names the client `lu` in its help (`LUUNA_CLI_NAME`). Every help form needs no
-token and starts no runtime. `lu missions|atlas|beacon …` (and `lu help missions`) run the
-component CLIs themselves. `-DataDirectory <dir>` is accepted only by name.
+token and starts no runtime. Tickets, expert memory, prompts and repositories are groups of one
+command map (`src/map.rs`, ADR 0076): `lu tickets ready`, `lu memory record`, `lu prompts history`,
+`lu repos exec`. A verb runs either a runtime command or a component command on the current
+folder's `.luuna/` store, and a leading project defaults to the current folder's project. The old
+`lu missions|atlas|beacon …` names still work but are not advertised. `-DataDirectory <dir>` is accepted only by name.
 
 Exit codes: 0 done, 1 refused or failed, 2 usage. Transport failures and 5xx responses are plain
 sentences; a server body is never shown.
@@ -45,6 +48,7 @@ sentences; a server body is never shown.
 | Module | What it is |
 | --- | --- |
 | `cli.rs` | The command line: argument parsing, connection, hidden token entry, exit codes |
+| `map.rs` | The command map: every `<group> <verb>` and the one runtime or component command it runs (ADR 0076) |
 | `commands.rs` + `commands.json` | The command table (data, also read by `scripts/check-contracts.mjs`) and each command's behaviour |
 | `client.rs` | Loopback URL check, bearer-token HTTP/1.1, refusal mapping, SSE follower with `Last-Event-ID` |
 | `failures.rs` | The shared failure explanations and next steps |

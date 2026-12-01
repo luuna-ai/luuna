@@ -1,0 +1,39 @@
+PROMPTS  Versioned prompts (Beacon), selected into plans.
+
+  luuna-tui prompts list [project]          List Beacon prompts and versions
+  luuna-tui prompts save [project] <name> <body>
+                                            Save a Beacon prompt version
+  luuna-tui prompts render [project] <name> <version>
+                                            Render an exact Beacon prompt version
+  luuna-tui prompts create                  Create a structured prompt (sections, inheritance,
+                                            mixins)
+  luuna-tui prompts update <name>           Change a structured prompt; records a new version
+  luuna-tui prompts show <name>[@version]   Show a prompt
+  luuna-tui prompts history <name>          A prompt's versions, newest first
+  luuna-tui prompts diff <name> <from> <to> Sections changed between two versions
+  luuna-tui prompts tree <name>             A prompt's ancestors, mixins and children
+  luuna-tui prompts pin <name>@<version>    Pin a prompt to a version
+  luuna-tui prompts unpin <name>            Unpin a prompt
+  luuna-tui prompts archive <name>          Archive a prompt
+  luuna-tui prompts stats                   Prompt counts by status and tag
+  luuna-tui prompts validate <name>         Validate a prompt against its schema
+  luuna-tui prompts schema <create|list|show|rule add>
+                                            Manage validation schemas
+  luuna-tui prompts emit [name]             Write rendered prompts to their emit files
+  luuna-tui prompts import <markdown-file>  Import a Markdown file as a prompt
+  luuna-tui prompts skill <subcommand>      Store and export agent skills
+  luuna-tui prompts agent <subcommand>      Store and export agent definitions
+  luuna-tui prompts bundle <subcommand>     Store and export plugin bundles
+  luuna-tui prompts prime                   Print agent context for prompts
+  luuna-tui prompts sync                    Stage and commit .luuna/beacon/ changes
+  luuna-tui prompts doctor                  Check the prompt store's health
+  luuna-tui prompts init                    Create .luuna/beacon/ in the current folder
+  luuna-tui prompts config <subcommand>     Read and write .luuna/beacon/config.yaml
+  luuna-tui prompts onboard                 Add the prompts section to CLAUDE.md or AGENTS.md
+
+luuna-tui prompts <verb> --help shows one verb's page. Every verb takes --json.
+Runtime verbs go through the runtime with its approvals and records; the others run on the current
+folder's .luuna/ store and need no runtime.
+[project] defaults to the project of the current folder.
+save stores a plain prompt body through the runtime. create and update build structured prompts
+(sections, inheritance, mixins) in .luuna/beacon/.

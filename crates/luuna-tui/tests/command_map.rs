@@ -1,0 +1,285 @@
+//! The command map (ADR 0076): one `lu`, each `<group> <verb>` running exactly one target.
+//! The map and the help are pinned by snapshots (UPDATE_TUI_SNAPSHOTS=1 rewrites them), and the
+//! component verbs are run for real on disposable stores, with no runtime and no private settings.
+use luuna_tui::map::{self, Target};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+/// A run with no runtime, no token and a HOME that must never be created.
+fn run(cwd: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", cwd.join("absent-home"))
+        .env("USERPROFILE", cwd.join("absent-home"))
+        .env("LUUNA_URL", "http://127.0.0.1:1")
+        .env("NO_COLOR", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .env("USER", "tester")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn snapshot(name: &str, actual: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/snapshots")
+        .join(name);
+    if std::env::var_os("UPDATE_TUI_SNAPSHOTS").is_some() {
+        std::fs::write(&path, actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    assert_eq!(
+        actual, expected,
+        "{name} changed; review it and rerun with UPDATE_TUI_SNAPSHOTS=1"
+    );
+}
+
+#[test]
+fn the_map_is_pinned() {
+    let mut lines = Vec::new();
+    for group in map::GROUPS {
+        let aliases = if group.aliases.is_empty() {
+            String::new()
+        } else {
+            format!(" (also {})", group.aliases.join(", "))
+        };
+        lines.push(format!("{}{aliases}", group.word));
+        for verb in group.verbs {
+            let target = match verb.target {
+                Target::Runtime(flat) => format!("runtime {flat}"),
+                Target::Component {
+                    component,
+                    head,
+                    tail,
+                } => {
+                    let mut words = format!("{component} {}", head.join(" "));
+                    if !tail.is_empty() {
+                        words.push_str(&format!(" <args> {}", tail.join(" ")));
+                    }
+                    words
+                }
+            };
+            lines.push(format!("  {} {:<16} -> {target}", group.word, verb.word));
+        }
+    }
+    snapshot("command-map.txt", &(lines.join("\n") + "\n"));
+}
+
+#[test]
+fn help_is_pinned_and_needs_no_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let overview = run(dir.path(), &["--help"]);
+    assert!(overview.status.success());
+    snapshot("help-overview.txt", &text(&overview));
+    for group in map::GROUPS {
+        let page = run(dir.path(), &[group.word, "--help"]);
+        assert!(page.status.success(), "{}", group.word);
+        snapshot(&format!("help-{}.txt", group.word), &text(&page));
+    }
+    let record = run(dir.path(), &["memory", "record", "--help"]);
+    snapshot("help-memory-record.txt", &text(&record));
+    assert!(!dir.path().join("absent-home").exists());
+    assert!(!dir.path().join(".luuna").exists());
+}
+
+#[test]
+fn every_component_verb_has_a_lu_page() {
+    let dir = tempfile::tempdir().unwrap();
+    for group in map::GROUPS {
+        for verb in group.verbs {
+            let Target::Component {
+                component, head, ..
+            } = verb.target
+            else {
+                continue;
+            };
+            let page = run(dir.path(), &[group.word, verb.word, "--help"]);
+            assert!(page.status.success(), "{} {}", group.word, verb.word);
+            let page = text(&page);
+            assert!(
+                page.starts_with(&format!(
+                    "luuna-tui {} {}{} [options]\n",
+                    group.word, verb.word, verb.args
+                )),
+                "{page}"
+            );
+            assert!(page.contains(verb.summary));
+            assert!(!page.contains("display help for command"), "{page}");
+            let own = map::component_program(component);
+            assert!(
+                !page.contains(&format!("{own} {} ", head[0])),
+                "{} {} still names {own}: {page}",
+                group.word,
+                verb.word
+            );
+            assert_eq!(
+                text(&run(dir.path(), &["help", group.word, verb.word])),
+                page
+            );
+        }
+    }
+    assert!(!dir.path().join(".luuna").exists());
+}
+
+#[test]
+fn component_verbs_run_on_the_folders_store_like_the_old_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    assert!(Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .current_dir(cwd)
+        .status()
+        .unwrap()
+        .success());
+    for group in ["tickets", "memory", "prompts"] {
+        let out = run(cwd, &[group, "init"]);
+        assert!(
+            out.status.success(),
+            "{group}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for store in ["missions", "atlas", "beacon"] {
+        assert!(
+            cwd.join(format!(".luuna/{store}/config.yaml")).is_file(),
+            "{store}"
+        );
+    }
+    // Tickets: an issue made with the old name is ready, claimable and closable through lu tickets.
+    let created = run(cwd, &["missions", "create", "--title", "First", "--json"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let id = created["id"].as_str().expect("an issue id").to_string();
+    let ready = run(cwd, &["tickets", "ready", "--json"]);
+    assert!(ready.status.success());
+    assert_eq!(
+        ready.stdout,
+        run(cwd, &["missions", "ready", "--json"]).stdout
+    );
+    assert!(text(&ready).contains(&id));
+    let claimed = run(cwd, &["tickets", "claim", &id, "--json"]);
+    assert!(
+        claimed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&claimed.stderr)
+    );
+    let shown: serde_json::Value =
+        serde_json::from_slice(&run(cwd, &["missions", "show", &id, "--json"]).stdout).unwrap();
+    assert!(shown.to_string().contains("in_progress"), "{shown}");
+    let closed = run(cwd, &["tickets", "close", &id, "--json"]);
+    assert!(closed.status.success());
+    // Memory: a record made through lu memory is what the old name finds.
+    let recorded = run(
+        cwd,
+        &[
+            "memory",
+            "record",
+            "cli",
+            "--type",
+            "convention",
+            "--description",
+            "Use one lu",
+            "--json",
+        ],
+    );
+    assert!(
+        recorded.status.success(),
+        "{}{}",
+        text(&recorded),
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let found = run(cwd, &["memory", "search", "Use one lu", "--json"]);
+    assert!(found.status.success());
+    assert_eq!(
+        found.stdout,
+        run(cwd, &["atlas", "search", "Use one lu", "--json"]).stdout
+    );
+    assert!(text(&found).contains("Use one lu"));
+    // Prompts: a structured prompt made through lu prompts is shown by the old name.
+    let made = run(
+        cwd,
+        &[
+            "prompts",
+            "create",
+            "--name",
+            "review",
+            "--section",
+            "Role=Review it",
+            "--json",
+        ],
+    );
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let shown = run(cwd, &["prompts", "show", "review", "--json"]);
+    assert!(shown.status.success());
+    assert_eq!(
+        shown.stdout,
+        run(cwd, &["beacon", "show", "review", "--json"]).stdout
+    );
+    // A component failure keeps its exit status and message.
+    let missing = run(cwd, &["tickets", "close", "no-such-issue"]);
+    assert!(!missing.status.success());
+    // None of it needed the runtime, a token or the private settings.
+    assert!(!cwd.join("absent-home").exists());
+}
+
+#[test]
+fn the_old_component_names_stay_but_are_not_advertised() {
+    let dir = tempfile::tempdir().unwrap();
+    let overview = text(&run(dir.path(), &["--help"]));
+    for hidden in [
+        "missions",
+        "atlas",
+        "beacon",
+        "lms",
+        "lat",
+        "lbc",
+        "create-ticket",
+        "remember",
+    ] {
+        assert!(
+            !overview
+                .lines()
+                .any(|l| l.trim_start().starts_with(&format!("{hidden} "))),
+            "{hidden} is advertised"
+        );
+    }
+    for (old, args) in [
+        ("missions", vec!["--help"]),
+        ("atlas", vec!["--help"]),
+        ("beacon", vec!["--help"]),
+        ("lms", vec!["--help"]),
+    ] {
+        let mut argv = vec![old];
+        argv.extend(args);
+        let out = run(dir.path(), &argv);
+        assert!(out.status.success(), "{old}");
+        assert!(text(&out).contains("Commands:"), "{old}");
+    }
+}

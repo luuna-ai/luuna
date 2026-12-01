@@ -21,6 +21,29 @@ async fn main() -> std::process::ExitCode {
     let named = argv
         .first()
         .and_then(|s| luuna_tui::components::component_alias(s));
+    // `lu <group> <verb>` for a component verb (ADR 0076) runs here for the same reason: it
+    // works on the current folder's store and needs no runtime or saved credential.
+    if alias.is_none() {
+        if let Some((component, args, group, verb)) = luuna_tui::map::component_call(&argv) {
+            let before = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
+            if argv[2..before.max(2)]
+                .iter()
+                .any(|t| t == "--help" || t == "-h")
+            {
+                let program = std::env::var("LUUNA_CLI_NAME")
+                    .ok()
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+                print!(
+                    "{}",
+                    luuna_tui::components::verb_page(&program, group, verb).await
+                );
+                return std::process::ExitCode::SUCCESS;
+            }
+            return exit_code(luuna_tui::components::dispatch(component, &args).await);
+        }
+    }
     if let Some(name) = alias.or(named) {
         let args = if alias.is_some() {
             &argv[..]
