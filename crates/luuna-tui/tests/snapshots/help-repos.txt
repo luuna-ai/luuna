@@ -11,5 +11,8 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
   luuna-tui repos sandbox [project]         Read the project sandbox plan and open a shell or agent
                                             that reaches only its repositories
 
-luuna-tui repos <verb> --help shows one verb's page. Every verb takes --json.
+luuna-tui repos <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
 [project] defaults to the project of the current folder.
+repos sandbox takes the project from the current folder only when nothing follows it; with a command
+after it, name the project first: repos sandbox <project> <command…>.

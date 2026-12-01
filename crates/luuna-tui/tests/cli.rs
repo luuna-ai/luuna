@@ -623,7 +623,10 @@ fn help_lists_every_command_once_and_needs_no_token() {
         }
     }
     // The component CLIs are reached through the groups; their own names are not advertised.
-    assert!(!overview.contains("luuna-tui missions"));
+    assert!(!overview
+        .lines()
+        .any(|l| l.starts_with("  luuna-tui missions")));
+    assert!(!overview.contains("COMPONENTS"));
     assert!(overview.contains("  tickets ready "));
     let (code, _, err) = run_client(&["aprove"], dead, None, "", directory.path());
     assert_eq!(code, 2);

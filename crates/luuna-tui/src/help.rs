@@ -139,7 +139,7 @@ pub fn group_page(word: &str, options: &Options) -> Option<String> {
     }
     out.push(String::new());
     let mut notes = vec![format!(
-        "{program} {} <verb> --help shows one verb's page. Every verb takes --json.",
+        "{program} {} <verb> --help shows one verb's page. Runtime verbs take --json; the others take it where their page lists it.",
         group.word
     )];
     if group
@@ -189,9 +189,9 @@ pub fn intent_group(options: &Options) -> String {
 fn context_arg(name: &str) -> Option<&'static str> {
     Some(match name {
         "project" => "project id (see projects)",
-        "ticket" => "ticket id (see tickets <project>)",
-        "plan" => "plan id (see plans <ticket>)",
-        "run" => "run id (see runs)",
+        "ticket" => "ticket id (see tickets list)",
+        "plan" => "plan id (see plan list <ticket>)",
+        "run" => "run id (see run list)",
         _ => return None,
     })
 }
@@ -531,7 +531,7 @@ pub fn overview(options: &Options) -> String {
     out.push(String::new());
     out.extend(hanging(
         "",
-        &format!("Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the current folder's .luuna/ store with no runtime. A leading [project] defaults to the current folder's project. {name} help <group> explains a group."),
+        &format!("Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the current folder's .luuna/ store with no runtime. A leading [project] defaults to the project whose checkout holds the current folder. {name} help <group> explains a group. The components' own upgrade, completions and migrate-from-beads commands stay under {name} missions|atlas|beacon."),
         width,
         2,
     ));
@@ -769,4 +769,58 @@ pub fn suggestions(word: &str) -> Vec<String> {
         .collect();
     scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     scored.into_iter().take(3).map(|(_, name)| name).collect()
+}
+
+/// `<group> <verb> [project] <args…> [flags]`: a runtime verb's usage as its group spells it.
+pub fn grouped_usage(group: &Group, verb: &map::Verb, command: &Command) -> String {
+    let flat = commands::usage(command);
+    let rest = flat.strip_prefix(command.name.as_str()).unwrap_or(&flat);
+    let rest = if command.args.first().is_some_and(|a| a.name == "project") {
+        rest.replacen("<project>", "[project]", 1)
+    } else {
+        rest.to_string()
+    };
+    format!("{} {}{rest}", group.word, verb.word)
+}
+
+/// A runtime verb's page as its group spells it: the command's own page with its usage line and
+/// example naming `<program> <group> <verb>`, and a leading project shown as optional.
+pub fn grouped_command_help(
+    group: &Group,
+    verb: &map::Verb,
+    command: &Command,
+    options: &Options,
+) -> String {
+    let page = command_help(command, options);
+    let flat = format!("{} {}", options.name, command.name);
+    let lu = format!("{} {} {}", options.name, group.word, verb.word);
+    let project = command.args.first().is_some_and(|a| a.name == "project");
+    let mut out: Vec<String> = Vec::new();
+    for (index, line) in page.lines().enumerate() {
+        let mut line = line.to_string();
+        // The usage line is first (possibly coloured); the example is indented two columns.
+        for prefix in [flat.clone(), format!("  {flat}")] {
+            let plain = crate::text::strip_ansi(&line);
+            if plain.starts_with(&format!("{prefix} ")) || plain == prefix {
+                line = line.replacen(&flat, &lu, 1);
+                if index == 0 && project {
+                    line = line.replacen("<project>", "[project]", 1);
+                }
+                break;
+            }
+        }
+        out.push(line);
+    }
+    let mut text = out.join("\n");
+    if page.ends_with('\n') {
+        text.push('\n');
+    }
+    if project {
+        text = text.replacen(
+            "project id (see projects)",
+            "project id; defaults to the project of the current folder",
+            1,
+        );
+    }
+    text
 }

@@ -5,6 +5,7 @@ tickets (also ticket)
   tickets edit             -> runtime edit-ticket
   tickets source           -> runtime ticket-source
   tickets reconcile        -> runtime reconcile-ticket
+  tickets show-issue       -> missions show
   tickets ready            -> missions ready
   tickets blocked          -> missions blocked
   tickets search           -> missions search
@@ -17,7 +18,7 @@ tickets (also ticket)
   tickets dep              -> missions dep
   tickets label            -> missions label
   tickets breakdown        -> missions plan
-  tickets templates        -> missions tpl
+  tickets issue-templates  -> missions tpl
   tickets prime            -> missions prime
   tickets sync             -> missions sync
   tickets doctor           -> missions doctor

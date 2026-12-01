@@ -58,7 +58,8 @@ EXPERT MEMORY
   luuna-tui memory onboard                  Add the memory section to CLAUDE.md or AGENTS.md
   luuna-tui memory setup [provider]         Install the integration for an agent provider
 
-luuna-tui memory <verb> --help shows one verb's page. Every verb takes --json.
+luuna-tui memory <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
 Runtime verbs go through the runtime with its approvals and records; the others run on the current
 folder's .luuna/ store and need no runtime.
 [project] defaults to the project of the current folder.

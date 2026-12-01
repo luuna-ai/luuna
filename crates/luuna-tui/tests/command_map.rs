@@ -5,7 +5,8 @@ use luuna_tui::map::{self, Target};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-/// A run with no runtime, no token and a HOME that must never be created.
+/// A run at the default runtime address with no token and a HOME that must never be created:
+/// any path that loads or mints private settings (or starts a runtime) would create it.
 fn run(cwd: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
     #[cfg(windows)]
@@ -20,7 +21,6 @@ fn run(cwd: &Path, args: &[&str]) -> Output {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", cwd.join("absent-home"))
         .env("USERPROFILE", cwd.join("absent-home"))
-        .env("LUUNA_URL", "http://127.0.0.1:1")
         .env("NO_COLOR", "1")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
@@ -180,7 +180,14 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
         run(cwd, &["missions", "ready", "--json"]).stdout
     );
     assert!(text(&ready).contains(&id));
-    let claimed = run(cwd, &["tickets", "claim", &id, "--json"]);
+    let shown = run(cwd, &["tickets", "show-issue", &id, "--json"]);
+    assert!(shown.status.success());
+    assert_eq!(
+        shown.stdout,
+        run(cwd, &["missions", "show", &id, "--json"]).stdout
+    );
+    // `--` stays last, so the claim option is still read as an option.
+    let claimed = run(cwd, &["tickets", "claim", "--json", "--", &id]);
     assert!(
         claimed.status.success(),
         "{}",
@@ -247,6 +254,43 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
     assert!(!missing.status.success());
     // None of it needed the runtime, a token or the private settings.
     assert!(!cwd.join("absent-home").exists());
+}
+
+#[test]
+fn bare_groups_and_subcommand_pages_stay_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    for group in map::GROUPS {
+        let out = run(dir.path(), &[group.word]);
+        assert!(out.status.success(), "{}", group.word);
+        assert!(
+            text(&out).starts_with(&group.title.to_uppercase()),
+            "{}",
+            group.word
+        );
+    }
+    // A subcommand's own page, in either form.
+    let page = text(&run(
+        dir.path(),
+        &["tickets", "breakdown", "submit", "--help"],
+    ));
+    assert!(
+        page.starts_with("luuna-tui tickets breakdown submit "),
+        "{page}"
+    );
+    assert!(page.contains("--overwrite"), "{page}");
+    assert_eq!(
+        page,
+        text(&run(
+            dir.path(),
+            &["help", "tickets", "breakdown", "submit"]
+        ))
+    );
+    let dep = text(&run(dir.path(), &["tickets", "dep", "add", "--help"]));
+    assert!(dep.starts_with("luuna-tui tickets dep add "), "{dep}");
+    // Arguments sections survive.
+    assert!(text(&run(dir.path(), &["tickets", "setup", "--help"])).contains("ARGUMENTS"));
+    assert!(!dir.path().join("absent-home").exists());
+    assert!(!dir.path().join(".luuna").exists());
 }
 
 #[test]

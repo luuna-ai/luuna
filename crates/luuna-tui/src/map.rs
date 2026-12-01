@@ -107,7 +107,7 @@ pub const GROUPS: &[Group] = &[
         blurb: "Work items in the project's ticket source (Missions), with their dependencies and breakdowns.",
         aliases: &["ticket"],
         note: "<ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its \
-               record in .luuna/missions/ (lu tickets ready, or lu tickets source <ticket>).",
+               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).",
         verbs: &[
             rt("list", "tickets"),
             rt("create", "create-ticket"),
@@ -115,6 +115,7 @@ pub const GROUPS: &[Group] = &[
             rt("edit", "edit-ticket"),
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
+            missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
             missions("ready", &["ready"], "", "Open issues with no unresolved blockers"),
             missions("blocked", &["blocked"], "", "Issues waiting on a blocker"),
             missions("search", &["search"], " <query>", "Search issue titles and descriptions"),
@@ -140,9 +141,9 @@ pub const GROUPS: &[Group] = &[
             missions("label", &["label"], " <add|remove|list|list-all>", "Manage issue labels"),
             missions("breakdown", &["plan"],
                 " <subcommand>",
-                "Break an issue into child issues with a template (Missions plans)",
+                "Break an issue into child issues from a plan template (Missions plans)",
             ),
-            missions("templates", &["tpl"], " <subcommand>", "Issue templates you pour into several issues"),
+            missions("issue-templates", &["tpl"], " <subcommand>", "Issue templates you pour into several issues at once"),
             missions("prime", &["prime"], "", "Print agent context: the workflow and live ready work"),
             missions("sync", &["sync"], "", "Stage and commit .luuna/missions/ changes"),
             missions("doctor", &["doctor"], "", "Check the ticket store's health and data integrity"),
@@ -243,7 +244,8 @@ pub const GROUPS: &[Group] = &[
         title: "Repositories",
         blurb: "Every repository of a project at once, and a shell that reaches only them (ADR 0036).",
         aliases: &["orbit"],
-        note: "",
+        note: "repos sandbox takes the project from the current folder only when nothing follows \
+               it; with a command after it, name the project first: repos sandbox <project> <command…>.",
         verbs: &[
             rt("list", "orbit"),
             rt("exec", "orbit-exec"),
@@ -327,10 +329,13 @@ pub fn component_program(component: &str) -> &'static str {
 
 /// The component argv a component verb runs with the user's arguments.
 pub fn component_argv(head: &[&str], tail: &[&str], args: &[String]) -> Vec<String> {
+    // The tail is an option, so it goes before a `--` the user typed, never after it.
+    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
     head.iter()
         .map(|s| s.to_string())
-        .chain(args.iter().cloned())
+        .chain(args[..split].iter().cloned())
         .chain(tail.iter().map(|s| s.to_string()))
+        .chain(args[split..].iter().cloned())
         .collect()
 }
 
@@ -358,17 +363,48 @@ pub fn component_call(
 
 /// The component's help text rewritten as a `lu` page: the usage line names the lu verb, and
 /// every `luuna-<component> <command>` the map knows becomes `lu <group> <verb>`.
-pub fn component_page(program: &str, group: &Group, verb: &Verb, component_help: &str) -> String {
-    let mut out = format!(
-        "{program} {} {}{} [options]\n\n  {}\n",
-        group.word, verb.word, verb.args, verb.summary
-    );
+pub fn component_page(
+    program: &str,
+    group: &Group,
+    verb: &Verb,
+    sub: &[String],
+    component_help: &str,
+) -> String {
+    let mut out = if sub.is_empty() {
+        format!(
+            "{program} {} {}{} [options]\n\n  {}\n",
+            group.word, verb.word, verb.args, verb.summary
+        )
+    } else {
+        // A subcommand's page (`lu tickets dep add --help`): the component's own usage line with
+        // its program and command words replaced, and its own description.
+        let lu = format!("{program} {} {} {}", group.word, verb.word, sub.join(" "));
+        let lines: Vec<&str> = component_help.lines().collect();
+        let usage = lines.iter().find_map(|l| l.strip_prefix("Usage: "));
+        let rest = usage
+            .and_then(|u| {
+                let words = u.split_whitespace().collect::<Vec<_>>();
+                let skip = words
+                    .iter()
+                    .position(|w| sub.last().is_some_and(|s| s == w))?;
+                Some(words[skip + 1..].join(" "))
+            })
+            .unwrap_or_else(|| "[options]".into());
+        let described = lines
+            .iter()
+            .skip_while(|l| !l.starts_with("Usage: "))
+            .skip(1)
+            .find(|l| !l.trim().is_empty() && !l.trim_end().ends_with(':'))
+            .map(|l| l.trim())
+            .unwrap_or(verb.summary);
+        format!("{lu} {rest}\n\n  {described}\n")
+    };
     // Keep the component's own sections (options, subcommands, notes) from its first
     // "Options:" or "Commands:" line on; the usage and description above it are replaced.
     let lines: Vec<&str> = component_help.lines().collect();
     let start = lines
         .iter()
-        .position(|l| l.trim_end() == "Options:" || l.trim_end() == "Commands:");
+        .position(|l| matches!(l.trim_end(), "Arguments:" | "Options:" | "Commands:"));
     if let Some(start) = start {
         let component = match verb.target {
             Target::Component { component, .. } => component,
@@ -386,6 +422,7 @@ pub fn component_page(program: &str, group: &Group, verb: &Verb, component_help:
                 continue;
             }
             let line = match line.trim_end() {
+                "Arguments:" => "ARGUMENTS".to_string(),
                 "Options:" => "OPTIONS".to_string(),
                 "Commands:" => "COMMANDS".to_string(),
                 other => rename(other, own, program, component),
@@ -398,9 +435,11 @@ pub fn component_page(program: &str, group: &Group, verb: &Verb, component_help:
     let mut kept: Vec<&str> = Vec::new();
     let lines: Vec<&str> = out.lines().collect();
     for (i, line) in lines.iter().enumerate() {
-        let header = matches!(*line, "OPTIONS" | "COMMANDS");
+        let header = matches!(*line, "ARGUMENTS" | "OPTIONS" | "COMMANDS");
         let next = lines.get(i + 1).copied().unwrap_or("");
-        if header && (next.trim().is_empty() || next == "OPTIONS" || next == "COMMANDS") {
+        if header
+            && (next.trim().is_empty() || matches!(next, "ARGUMENTS" | "OPTIONS" | "COMMANDS"))
+        {
             if kept.last().is_some_and(|l| l.is_empty()) {
                 kept.pop();
             }
@@ -561,7 +600,6 @@ mod tests {
         for (component, command) in [
             ("missions", "list"),
             ("missions", "create"),
-            ("missions", "show"),
             ("beacon", "list"),
             ("beacon", "render"),
         ] {
@@ -582,6 +620,9 @@ mod tests {
         assert_eq!((component, args), ("atlas", argv("ready")));
         let (_, args, _, _) = component_call(&argv("ticket breakdown show lu-1")).unwrap();
         assert_eq!(args, argv("plan show lu-1"));
+        // A `--` the user typed stays last, so the tail is still read as an option.
+        let (_, args, _, _) = component_call(&argv("tickets claim -- lu-12")).unwrap();
+        assert_eq!(args, argv("update --claim -- lu-12"));
         assert!(component_call(&argv("tickets list")).is_none());
         assert!(component_call(&argv("tickets")).is_none());
         assert!(component_call(&argv("missions ready")).is_none());
@@ -592,7 +633,7 @@ mod tests {
         let group = group("memory").unwrap();
         let verb = group.verb("record").unwrap();
         let help = "record v0.11.0 — x\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>  record type\n  -h, --help  display help\n\nRun 'record <command> --help' for help.\n\nBatch:\n  luuna-atlas record cli --batch r.json\n  luuna-atlas hook\n";
-        let page = component_page("lu", group, verb, help);
+        let page = component_page("lu", group, verb, &[], help);
         assert!(
             page.starts_with("lu memory record <domain> [content] [options]\n"),
             "{page}"

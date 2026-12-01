@@ -442,14 +442,17 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
     // A group word that is also a flat command (tickets, memory, prompts, plan, run, orbit)
     // still runs that command when the next word is not a verb, so `lu tickets <project>` works.
     let mut grouped = false;
+    let mut grouped_usage: Option<String> = None;
     if let Some(group) = name.as_deref().and_then(map::group) {
         let flat_too = name.as_deref().and_then(by_name).is_some();
         match rest.first().map(String::as_str) {
             Some(word) if group.verb(word).is_some() => match group.verb(word).unwrap().target {
                 map::Target::Runtime(flat) => {
+                    let verb = group.verb(word).unwrap();
                     name = Some(flat.to_owned());
                     rest.remove(0);
                     grouped = true;
+                    grouped_usage = help_command(flat).map(|c| help::grouped_usage(group, verb, c));
                 }
                 map::Target::Component {
                     component,
@@ -461,7 +464,9 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
                     let before = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
                     let verb = group.verb(word).unwrap();
                     if rest[..before].iter().any(|t| t == "--help" || t == "-h") {
-                        process.out(&crate::components::verb_page(&program, group, verb).await);
+                        let sub = crate::components::help_subcommand(&rest[1..before]);
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &sub).await);
                         return Next::Exit(0);
                     }
                     let argv = map::component_argv(head, tail, &rest[1..]);
@@ -478,16 +483,30 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
     }
     if name.as_deref() == Some("help") {
         if let Some(group) = rest.first().and_then(|topic| map::group(topic)) {
+            if rest.len() >= 3 {
+                // `help <group> <verb> <subcommand…>`: a component verb's subcommand page.
+                if let Some(verb) = group.verb(&rest[1]) {
+                    if matches!(verb.target, map::Target::Component { .. }) {
+                        let sub = rest[2..].to_vec();
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &sub).await);
+                        return Next::Exit(0);
+                    }
+                }
+                return unknown(process, &rest.join(" "));
+            }
             if rest.len() == 2 {
                 match group.verb(&rest[1]).map(|v| (v, v.target)) {
-                    Some((_, map::Target::Runtime(flat))) => {
+                    Some((verb, map::Target::Runtime(flat))) => {
                         if let Some(command) = help_command(flat) {
-                            process.out(&command_help(command, &options));
+                            process
+                                .out(&help::grouped_command_help(group, verb, command, &options));
                             return Next::Exit(0);
                         }
                     }
                     Some((verb, map::Target::Component { .. })) => {
-                        process.out(&crate::components::verb_page(&program, group, verb).await);
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &[]).await);
                         return Next::Exit(0);
                     }
                     None => {}
@@ -556,7 +575,16 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         .map(|at| &rest[..at])
         .unwrap_or(&rest[..]);
     if before.iter().any(|t| t == "--help" || t == "-h") {
-        process.out(&command_help(command, &options));
+        let page = match argv.first().and_then(|w| map::group(w)).and_then(|g| {
+            argv.get(1)
+                .and_then(|v| g.verb(v))
+                .filter(|_| grouped)
+                .map(|v| (g, v))
+        }) {
+            Some((group, verb)) => help::grouped_command_help(group, verb, command, &options),
+            None => command_help(command, &options),
+        };
+        process.out(&page);
         return Next::Exit(0);
     }
     let input = match parse_arguments(&rest, Some(command)) {
@@ -631,13 +659,20 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
     };
     let mut input = input;
     if grouped {
-        match default_project(command, &input, &client, &io).await {
+        let shown = grouped_usage.clone().unwrap_or_else(|| usage(command));
+        match default_project(command, &input, &client, &io, &shown).await {
             Ok(Some(project)) => input.args.insert(0, project),
             Ok(None) => {}
-            Err(message) => {
+            Err((message, code)) => {
+                if json {
+                    out(&format!(
+                        "{}\n",
+                        crate::obj![("error", message.clone())].stringify().unwrap()
+                    ));
+                }
                 err(&format!("{message}\n"));
                 interrupt.abort();
-                return Next::Exit(2);
+                return Next::Exit(code);
             }
         }
     }
@@ -650,72 +685,88 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
 }
 
 /// The project a grouped runtime verb runs on when none is named (ADR 0076): the project whose
-/// checkout holds the current folder, found as the workbench finds it (ADR 0074). Only for a
-/// command whose first argument is the project, and only when the words given do not already
-/// start with a registered project id. Ok(None) leaves the arguments as they are.
+/// registered checkout holds the current folder (the deepest one wins). Only for a command whose
+/// first argument is the project, and only when the words given do not already name one.
+/// Ok(None) leaves the arguments as they are; Err carries the message and the exit code.
 async fn default_project(
     command: &Command,
     input: &Input,
     client: &Client,
     io: &dyn Io,
-) -> Result<Option<String>, String> {
+    shown: &str,
+) -> Result<Option<String>, (String, i32)> {
     if command.args.first().is_none_or(|a| a.name != "project") {
         return Ok(None);
     }
-    // Every argument given: nothing to add. (A trailing command, as `repos sandbox` takes,
-    // counts too, so `lu repos sandbox pi` names project pi as it always did.)
+    // Every argument given: nothing to add. A command with a trailing command (`repos sandbox
+    // [project] [command…]`) takes its first word as the project, so only a bare call infers.
     if input.args.len() >= command.args.len() {
         return Ok(None);
     }
-    let projects = registered_checkouts(client, &io.signal())
-        .await
-        .map_err(|failure| explain_failure("Finding this folder's project", &failure))?;
-    let named = input.args.first().is_some_and(|first| {
-        projects
-            .iter()
-            .any(|p| p.get("id").and_then(|id| id.as_str()) == Some(first.as_str()))
-    });
-    if named {
+    let failed = |failure: Failure| {
+        (
+            explain_failure("Finding this folder's project", &failure),
+            1,
+        )
+    };
+    let signal = io.signal();
+    let listed = client.get("/projects", &signal).await.map_err(failed)?;
+    let ids: Vec<String> = listed
+        .as_arr()
+        .ok_or_else(|| failed(Failure::type_error()))?
+        .iter()
+        .map(|p| p.get("id").js())
+        .collect();
+    if input.args.first().is_some_and(|first| ids.contains(first)) {
         return Ok(None);
     }
-    let dir = std::env::current_dir().map_err(|e| format!("Finding this folder's project: {e}"))?;
-    let mut scope = crate::scope::LaunchScope::new(dir);
-    scope.state = crate::scope::resolve(&projects, &scope.dir);
-    match scope.locked() {
-        Some(id) => Ok(Some(id.to_string())),
-        None => Err(format!(
-            "{} Or name the project: {}",
-            scope.problem().unwrap_or_default().replace(
-                "Press s to set it up here, or run lu in a project's folder.",
-                "Run lu init here to set it up."
-            ),
-            usage(command)
-        )),
-    }
-}
-
-/// Each registered project with its checkouts, shaped as `scope::resolve` reads them:
-/// `[{"id", "repositories": [{"local_path"}]}]`. Reads the project list and each project.
-async fn registered_checkouts(
-    client: &Client,
-    signal: &Signal,
-) -> Result<Vec<serde_json::Value>, Failure> {
-    let listed = client.get("/projects", signal).await?;
-    let mut out = Vec::new();
-    for project in listed.as_arr().ok_or_else(Failure::type_error)? {
-        let id = project.get("id").js();
+    let dir =
+        std::env::current_dir().map_err(|e| (format!("Finding this folder's project: {e}"), 1))?;
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    let mut holding: Vec<(usize, String)> = Vec::new();
+    for id in &ids {
         let view = client
             .get(
-                &format!("/projects/{}", crate::client::encode_component(&id)),
-                signal,
+                &format!("/projects/{}", crate::client::encode_component(id)),
+                &signal,
             )
-            .await?;
-        let repositories = view
-            .get("repositories")
-            .stringify()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or_default();
-        out.push(serde_json::json!({"id": id, "repositories": repositories}));
+            .await
+            .map_err(failed)?;
+        for repository in view.get("repositories").items() {
+            let path = repository.get("local_path").js();
+            if path.is_empty() {
+                continue;
+            }
+            let path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.into());
+            if dir.starts_with(&path) {
+                holding.push((path.components().count(), id.clone()));
+            }
+        }
     }
-    Ok(out)
+    holding.sort_by(|a, b| b.0.cmp(&a.0));
+    let deepest = holding.first().map(|(depth, _)| *depth);
+    let mut chosen: Vec<&String> = holding
+        .iter()
+        .filter(|(depth, _)| Some(*depth) == deepest)
+        .map(|(_, id)| id)
+        .collect();
+    chosen.dedup();
+    match chosen.as_slice() {
+        [id] => Ok(Some((*id).clone())),
+        [] => Err((
+            format!(
+                "{} is not inside a registered project's checkout. Run lu init here to set it up, or name the project: {shown}",
+                dir.display()
+            ),
+            2,
+        )),
+        several => Err((
+            format!(
+                "{} is inside more than one project's checkout ({}). Name the project: {shown}",
+                dir.display(),
+                several.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+            2,
+        )),
+    }
 }

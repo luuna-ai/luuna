@@ -9,6 +9,8 @@ TICKETS
                                             the earlier revision become stale
   luuna-tui tickets source <ticket>         Show a ticket's source identity and reconciliation state
   luuna-tui tickets reconcile <ticket>      Reconcile a ticket edited outside Luuna
+  luuna-tui tickets show-issue <issue> [issues...]
+                                            Show Missions issues by their store id
   luuna-tui tickets ready                   Open issues with no unresolved blockers
   luuna-tui tickets blocked                 Issues waiting on a blocker
   luuna-tui tickets search <query>          Search issue titles and descriptions
@@ -24,9 +26,10 @@ TICKETS
   luuna-tui tickets dep <add|remove|list>   Manage issue dependencies
   luuna-tui tickets label <add|remove|list|list-all>
                                             Manage issue labels
-  luuna-tui tickets breakdown <subcommand>  Break an issue into child issues with a template
+  luuna-tui tickets breakdown <subcommand>  Break an issue into child issues from a plan template
                                             (Missions plans)
-  luuna-tui tickets templates <subcommand>  Issue templates you pour into several issues
+  luuna-tui tickets issue-templates <subcommand>
+                                            Issue templates you pour into several issues at once
   luuna-tui tickets prime                   Print agent context: the workflow and live ready work
   luuna-tui tickets sync                    Stage and commit .luuna/missions/ changes
   luuna-tui tickets doctor                  Check the ticket store's health and data integrity
@@ -36,9 +39,10 @@ TICKETS
   luuna-tui tickets setup <target>          Install agent hooks (prime at session start, guard the
                                             store)
 
-luuna-tui tickets <verb> --help shows one verb's page. Every verb takes --json.
+luuna-tui tickets <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
 Runtime verbs go through the runtime with its approvals and records; the others run on the current
 folder's .luuna/ store and need no runtime.
 [project] defaults to the project of the current folder.
 <ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its record in
-.luuna/missions/ (lu tickets ready, or lu tickets source <ticket>).
+.luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).

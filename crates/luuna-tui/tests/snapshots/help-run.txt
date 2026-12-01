@@ -22,4 +22,5 @@ RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   luuna-tui run cancel <run>                Cancel a run or workflow
   luuna-tui run dismiss <run>               Dismiss a stopped workflow from the attention list
 
-luuna-tui run <verb> --help shows one verb's page. Every verb takes --json.
+luuna-tui run <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.

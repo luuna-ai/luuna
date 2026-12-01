@@ -37,7 +37,13 @@ async fn main() -> std::process::ExitCode {
                     .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
                 print!(
                     "{}",
-                    luuna_tui::components::verb_page(&program, group, verb).await
+                    luuna_tui::components::verb_page(
+                        &program,
+                        group,
+                        verb,
+                        &luuna_tui::components::help_subcommand(&argv[2..before.max(2)]),
+                    )
+                    .await
                 );
                 return std::process::ExitCode::SUCCESS;
             }
@@ -244,6 +250,8 @@ fn offline(argv: &[String]) -> bool {
     match argv.first().map(String::as_str) {
         None => !(io::stdin().is_terminal() && io::stdout().is_terminal()),
         Some("help" | "--help" | "-h" | "catalog" | "--version" | "-V") => true,
+        // A bare group word prints its page (ADR 0076).
+        Some(word) if argv.len() == 1 && luuna_tui::map::group(word).is_some() => true,
         Some(_) => argv
             .iter()
             .take_while(|arg| *arg != "--")

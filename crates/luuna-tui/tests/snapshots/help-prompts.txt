@@ -31,7 +31,8 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   luuna-tui prompts config <subcommand>     Read and write .luuna/beacon/config.yaml
   luuna-tui prompts onboard                 Add the prompts section to CLAUDE.md or AGENTS.md
 
-luuna-tui prompts <verb> --help shows one verb's page. Every verb takes --json.
+luuna-tui prompts <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
 Runtime verbs go through the runtime with its approvals and records; the others run on the current
 folder's .luuna/ store and need no runtime.
 [project] defaults to the project of the current folder.

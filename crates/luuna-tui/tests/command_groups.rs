@@ -115,17 +115,24 @@ fn command_help_is_identical_for_flat_and_grouped_names_without_a_token() {
             // page with --help; its own page is `help <group> <verb>`.
             let expected = run(cwd.path(), &["help", flat], &mock.url(), "");
             assert!(expected.status.success(), "{flat}");
-            let expected = if map::group(flat).is_some() {
-                run(cwd.path(), &["help", group, verb], &mock.url(), "")
-            } else {
+            if map::group(flat).is_none() {
                 assert_eq!(
                     expected.stdout,
                     run(cwd.path(), &[flat, "--help"], &mock.url(), "").stdout
                 );
-                expected
-            };
+                assert!(String::from_utf8_lossy(&expected.stdout)
+                    .starts_with(&format!("luuna-tui {flat}")));
+            }
+            // The grouped page is the flat page with the group's own usage line and example.
+            let expected = run(cwd.path(), &["help", group, verb], &mock.url(), "");
+            let page = String::from_utf8_lossy(&expected.stdout).into_owned();
             assert!(
-                String::from_utf8_lossy(&expected.stdout).starts_with(&format!("luuna-tui {flat}"))
+                page.starts_with(&format!("luuna-tui {group} {verb}")),
+                "{page}"
+            );
+            assert!(
+                page.contains(&format!("\n  luuna-tui {group} {verb}")),
+                "example: {page}"
             );
             for args in [vec!["help", group, verb], vec![group, verb, "--help"]] {
                 let out = run(cwd.path(), &args, &mock.url(), "");
@@ -196,7 +203,10 @@ fn group_words_that_are_flat_commands_still_reach_them() {
             "",
         );
         let page = String::from_utf8(help.stdout).unwrap();
-        assert!(page.starts_with(&format!("luuna-tui {flat} ")), "{page}");
+        assert!(
+            page.starts_with(&format!("luuna-tui {} {} ", group.word, verb.word)),
+            "{page}"
+        );
     }
 }
 #[test]
@@ -273,10 +283,58 @@ fn a_missing_project_is_the_current_folders_project() {
     assert_eq!(refused.status.code(), Some(2));
     let message = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        message.contains("not part of a Luuna project") && message.contains("Or name the project"),
+        message.contains("not inside a registered project")
+            && message.contains("name the project: tickets list [project]"),
         "{message}"
     );
     assert!(mock.take().iter().all(lookup));
+    // A project is added in front of the other words of a longer command, and a registered
+    // project typed first is used as given (so the count stays short and the usage error shows).
+    let hash = format!("sha256:{}", "a".repeat(64));
+    let forget = run(
+        &nested,
+        &["memory", "forget", "memory-record-1", &hash, "--json"],
+        &mock.url(),
+        TOKEN,
+    );
+    assert!(
+        forget.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forget.stderr)
+    );
+    assert!(mock
+        .take()
+        .iter()
+        .any(|r| r.method == "DELETE" && r.path.contains("/projects/here/memory/memory-record-1")));
+    let named_short = run(
+        &nested,
+        &["memory", "forget", "elsewhere", "memory-record-1"],
+        &mock.url(),
+        TOKEN,
+    );
+    assert_eq!(named_short.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&named_short.stderr).contains("needs 3 argument"));
+    assert!(mock
+        .take()
+        .iter()
+        .all(|r| !r.path.contains("/projects/here/memory")));
+    // A folder above a checkout is not inside it: nothing is guessed.
+    let above = run(
+        folder.parent().unwrap(),
+        &["tickets", "list", "--json"],
+        &mock.url(),
+        TOKEN,
+    );
+    assert_eq!(above.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&above.stdout).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("not inside a registered project"),
+        "{error}"
+    );
+    mock.take();
     // Flat names never infer: a shell command names its project (ADR 0074).
     let flat = run(&nested, &["tickets", "--json"], &mock.url(), TOKEN);
     assert_eq!(flat.status.code(), Some(2));
