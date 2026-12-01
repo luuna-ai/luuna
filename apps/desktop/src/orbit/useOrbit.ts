@@ -31,6 +31,14 @@ export function useOrbit(client: LuunaClient | null, projectId: string | null, c
     shownProject.current = null;
   }, [client]);
 
+  // Another project chosen: an action still waiting for the previous one stops waiting, so its
+  // result is never shown under this project. The runtime still finishes it.
+  useEffect(() => {
+    operation.current?.abort();
+    setBusy(false);
+    setExecution(null);
+  }, [projectId]);
+
   useEffect(() => {
     if (shownProject.current !== projectId) { setView(null); setExecution(null); setPlan(null); }
     if (!client || !projectId) return;

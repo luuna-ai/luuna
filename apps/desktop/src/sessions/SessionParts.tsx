@@ -6,11 +6,13 @@ import { localTime, runTitle, sessionStatus } from "../shell/runtime";
 import { EventList } from "./EventList";
 
 /** The history rail: every recorded run as a selectable card, newest first, paged by 200. */
-export function History({ runs, selected, connected, newer, onSelect, onRefresh, onNewer, onOlder }: {
-  runs: RunRecord[]; selected: string | null; connected: boolean; newer: boolean;
+export function History({ runs, selected, connected, newer, older, onSelect, onRefresh, onNewer, onOlder }: {
+  /** `older`: whether the runtime has an older page; by default, whether this page is full. */
+  runs: RunRecord[]; selected: string | null; connected: boolean; newer: boolean; older?: boolean;
   onSelect: (id: string) => void; onRefresh: () => void; onNewer: () => void; onOlder: () => void;
 }) {
   const notify = useNotify();
+  const hasOlder = older ?? runs.length >= 200;
   const refresh = <Button variant="text" disabled={!connected} data-capability="runs.list" onClick={onRefresh}>Refresh</Button>;
   return <Section id="history-heading" title="History" as="aside" className="history" accessory={refresh}>
     {runs.length
@@ -22,9 +24,9 @@ export function History({ runs, selected, connected, newer, onSelect, onRefresh,
           { label: "Copy run ID", group: true, onSelect: () => void copyText(run.id).then(() => notify("Run ID copied")) },
         ]} />)}</ListGroup>
       : connected ? <EmptyState title="No sessions yet">Start one to create a durable run record.</EmptyState> : <EmptyState>Connect to see sessions saved by your runtime.</EmptyState>}
-    {connected && runs.length > 0 && <Toolbar>
+    {connected && (runs.length > 0 || newer || hasOlder) && <Toolbar>
       <Button variant="text" disabled={!newer} onClick={onNewer}>Newer sessions</Button>
-      <Button variant="text" disabled={runs.length < 200} onClick={onOlder}>Older sessions</Button>
+      <Button variant="text" disabled={!hasOlder} onClick={onOlder}>Older sessions</Button>
     </Toolbar>}
   </Section>;
 }

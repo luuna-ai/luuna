@@ -293,8 +293,14 @@ impl AppState {
                 }
                 Ok((args, flags))
             }
-            // Home is how the folder's project is found; nothing else runs until it is.
-            None if name == "home" && flags.is_empty() => Ok((args, flags)),
+            // The workbench's own Home read is how the folder's project is found, and its answer
+            // is never shown; nothing else runs until the folder resolves.
+            None if name == "home"
+                && flags.is_empty()
+                && scope.state == crate::scope::ScopeState::Resolving =>
+            {
+                Ok((args, flags))
+            }
             None if filtered || position.is_some() || !named.is_empty() => {
                 Err(scope.problem().unwrap_or_default())
             }
@@ -357,6 +363,14 @@ impl AppState {
                             Some(value) => self.context.insert(name, value),
                             None => self.context.remove(&name),
                         };
+                    }
+                }
+                // A Home submitted from a form would show its answer as a result: before the
+                // folder resolves, that answer lists every project (ADR 0074).
+                if name == "home" {
+                    if let Some(problem) = self.scope.as_ref().and_then(|s| s.problem()) {
+                        self.status = problem;
+                        return;
                     }
                 }
                 self.invoke(&name, args, flags, read);
