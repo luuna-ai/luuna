@@ -7,9 +7,13 @@ import { fixtureClient, runs, tickets, views } from "./Home.test";
 
 test("the board projects every ticket into the column of its latest plan revision's run state, read-only, the same projection the TUI prints", async () => {
   const { client, calls } = fixtureClient();
-  const projection = await readBoard(client, new AbortController().signal);
-  expect(projection).toEqual(boardProjection({ projects: views, tickets: Object.values(tickets).flat(), runs }));
+  // The board reads and shows only the chosen project (ADR 0074).
+  const scoped = await readBoard(client, "one", new AbortController().signal);
+  expect(scoped).toEqual(boardProjection({ projects: [views[0]], tickets: tickets.one, runs: runs.filter((run) => run.project_id === "one") }));
+  expect(scoped.columns.flatMap(({ cards }) => cards).every((card) => card.project_id === "one")).toBe(true);
+  expect(calls.filter((call) => call.includes("/projects/two"))).toEqual([]);
   expect(calls.every((call) => call.startsWith("GET "))).toBe(true);
+  const projection = boardProjection({ projects: views, tickets: Object.values(tickets).flat(), runs });
   expect(projection.columns.map(({ column }) => column.id)).toEqual(BOARD_COLUMNS.map((column) => column.id));
   expect(projection.columns.map(({ column, cards }) => [column.id, cards.map((card) => card.ticket_id ?? card.repository_id)])).toEqual([["backlog", ["t2"]], ["testing_prerequisite", ["lib"]], ["plan", []], ["approval", []], ["implementation", ["t3"]], ["checks", []], ["review", ["t1"]], ["prs", []]]);
   // Every run state has exactly one column, so no card can be hidden by a state the board forgot.
@@ -34,7 +38,7 @@ test("the board projects every ticket into the column of its latest plan revisio
 
 test("Board cards are interactive list rows (one native button each) in a list labelled by the column heading", async () => {
   const { client } = fixtureClient();
-  const projection = await readBoard(client, new AbortController().signal);
+  const projection = await readBoard(client, "one", new AbortController().signal);
   const html = renderToStaticMarkup(<BoardView projection={projection} busy={false} onOpen={() => {}} />);
   expect(html).toMatch(/<h3 id="board-column-backlog">[^<]+<\/h3>/);
   expect(html).toMatch(/<ul class="board-column-body board-cards" aria-labelledby="board-column-backlog">/);

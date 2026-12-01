@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { LuunaClient, OrbitExecution, OrbitView, ProjectRecord, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
+import type { LuunaClient, OrbitExecution, OrbitView, SandboxNetwork, SandboxPlan } from "@luuna/api-client";
 import { actionFailure, describeFailure } from "../failures";
 import { orbitActions } from "./orbit-model";
 
 /**
- * The Orbit view's state: the project list, the selected project's status, the repository
+ * The Orbit view's state for the chosen project (ADR 0074): its status, the repository
  * selection, the latest execution and the sandbox plan. It reloads after an outage (a new
  * connection epoch) like every other view and runs one action at a time.
  */
-export function useOrbit(client: LuunaClient | null, connectionEpoch: number, refreshEpoch: number) {
-  const [projects, setProjects] = useState<ProjectRecord[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(null);
+export function useOrbit(client: LuunaClient | null, projectId: string | null, connectionEpoch: number, refreshEpoch: number) {
   const [view, setView] = useState<OrbitView | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [parallel, setParallel] = useState(false);
@@ -30,21 +28,8 @@ export function useOrbit(client: LuunaClient | null, connectionEpoch: number, re
   useEffect(() => {
     operation.current?.abort();
     setBusy(false);
-    setProjects([]);
-    setProjectId(null);
     shownProject.current = null;
   }, [client]);
-
-  useEffect(() => {
-    if (!client) return;
-    const controller = new AbortController();
-    client.listProjects(controller.signal).then((list) => {
-      if (controller.signal.aborted) return;
-      setProjects(list);
-      setProjectId((id) => (id && list.some((project) => project.id === id) ? id : list[0]?.id ?? null));
-    }).catch((failure) => { if (!controller.signal.aborted) setError(describeFailure(failure)); });
-    return () => controller.abort();
-  }, [client, connectionEpoch]);
 
   useEffect(() => {
     if (shownProject.current !== projectId) { setView(null); setExecution(null); setPlan(null); }
@@ -102,7 +87,7 @@ export function useOrbit(client: LuunaClient | null, connectionEpoch: number, re
   };
 
   return {
-    projects, projectId, setProjectId, view, selected, setSelected, parallel, setParallel, execution, network, setNetwork, plan,
+    projectId, view, selected, setSelected, parallel, setParallel, execution, network, setNetwork, plan,
     error, setError, busy, loading, refresh: () => setTick((value) => value + 1), actions,
   };
 }

@@ -2,7 +2,15 @@
 use super::*;
 
 pub(super) fn render_home(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
-    let home = snapshot(app, "home");
+    if let Some(problem) = app.scope.as_ref().and_then(|scope| scope.problem()) {
+        let lines = vec![
+            heading("THIS FOLDER", theme),
+            Line::raw(safe_text(&problem)),
+        ];
+        paragraph(frame, lines, area, &mut app.scroll, theme);
+        return;
+    }
+    let home = scoped_home(app);
     let projects = array(&home, "projects");
     if projects.is_empty() {
         paragraph(frame, empty(app), area, &mut app.scroll, theme);

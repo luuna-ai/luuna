@@ -1,7 +1,22 @@
 //! Moving between screens, loading what each one shows, and choosing a project.
 use super::*;
 
+/// Opens a project's records. A scoped workbench (ADR 0074) opens only its own project.
 pub fn choose_project(app: &mut AppState, id: &str) {
+    if let Some(scope) = &app.scope {
+        if scope.locked() != Some(id) {
+            app.status = match scope.locked() {
+                Some(locked) => format!(
+                    "This workbench works only on {locked}. Run lu in {id}'s folder to work on it."
+                ),
+                None => scope.problem().unwrap_or_default(),
+            };
+            return;
+        }
+    }
+    switch_project(app, id);
+}
+fn switch_project(app: &mut AppState, id: &str) {
     if project(app) != id {
         app.context.clear();
         app.context.insert("project".into(), id.into());
@@ -14,6 +29,51 @@ pub fn choose_project(app: &mut AppState, id: &str) {
         app.workbench.selected = Value::Null;
         app.workbench.query.clear();
         app.last_read = None;
+    }
+}
+/// Why a screen that needs a project shows nothing: the folder's problem, or no project chosen.
+pub(super) fn no_project(app: &AppState) -> String {
+    app.scope
+        .as_ref()
+        .and_then(|scope| scope.problem())
+        .unwrap_or_else(|| "Select a project or record first (F9 Home).".into())
+}
+/// Looks the launch folder up again on the next Home read (after setup or removal).
+pub fn rescope(app: &mut AppState) {
+    if let Some(scope) = app.scope.as_mut() {
+        scope.state = crate::scope::ScopeState::Resolving;
+    }
+}
+/// Settles the launch folder's project from an unscoped Home read (ADR 0074). Returns true when
+/// it locked and reloaded Home for that project, so the unscoped read is never shown.
+pub(super) fn settle_scope(app: &mut AppState, home: &Value) -> bool {
+    let Some(scope) = app.scope.as_mut() else {
+        return false;
+    };
+    if scope.state != crate::scope::ScopeState::Resolving {
+        return false;
+    }
+    let projects = home
+        .get("projects")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    scope.state = crate::scope::resolve(&projects, &scope.dir);
+    let locked = scope.locked().map(str::to_owned);
+    app.snapshots.remove("home");
+    match locked {
+        Some(id) => {
+            switch_project(app, &id);
+            app.mode = Mode::Workbench;
+            if app.workbench.screen == Screen::Home {
+                load(app);
+            }
+            true
+        }
+        None => {
+            app.context.clear();
+            false
+        }
     }
 }
 pub fn open(app: &mut AppState, screen: Screen) {
@@ -56,8 +116,17 @@ pub fn load(app: &mut AppState) {
     let mut flags = Map::new();
     let p = project(app);
     let (name, args) = match app.workbench.screen {
-        Screen::Home => ("home", vec![]),
-        Screen::Projects => ("projects", vec![]),
+        Screen::Home => {
+            // An unsettled folder is looked up again on every Home read.
+            if app
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.locked().is_none())
+            {
+                rescope(app);
+            }
+            ("home", vec![])
+        }
         Screen::Project => ("project", vec![p.clone()]),
         Screen::Orbit => ("orbit", vec![p.clone()]),
         Screen::Missions => {
@@ -103,7 +172,7 @@ pub fn load(app: &mut AppState) {
         _ => return,
     };
     if args.iter().any(String::is_empty) {
-        app.status = "Select a project or record first (F3 Projects).".into();
+        app.status = no_project(app);
         return;
     }
     app.workbench.selected_id = rows(app).get(app.workbench.cursor).map(identity);
@@ -115,7 +184,7 @@ pub(super) fn inspect(app: &mut AppState) {
         return;
     }
     match app.workbench.screen {
-        Screen::Home | Screen::Projects => {
+        Screen::Home => {
             let id = text(&v, "id");
             choose_project(app, &id);
             open(app, Screen::Project);
@@ -184,7 +253,6 @@ pub fn back(app: &mut AppState) {
         return;
     }
     let screen = match app.workbench.screen {
-        Screen::Project => Screen::Projects,
         Screen::Ticket => Screen::Missions,
         Screen::MemoryDetail => Screen::Memory,
         Screen::PromptDetail => Screen::Prompts,

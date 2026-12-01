@@ -57,7 +57,11 @@ fn leave(app: &mut AppState) {
         .unwrap_or_default();
     app.mode = Mode::Workbench;
     app.workbench.initialized = true;
-    if project.is_empty() {
+    if app.scope.is_some() {
+        // The guide may have set this folder up: Home looks it up again, and stays on it.
+        super::rescope(app);
+        super::open(app, super::Screen::Home);
+    } else if project.is_empty() {
         super::open(app, super::Screen::Home);
     } else {
         super::choose_project(app, &project);

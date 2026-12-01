@@ -32,7 +32,7 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("help", "f1", &["f1", "?"], "Help"),
     ("commands", "f2", &["f2", ":"], "Every runtime command"),
     ("home", "f9", &["1"], "Home"),
-    ("projects", "f3", &["f3", "2"], "Projects"),
+    ("projects", "f3", &["f3", "2"], "This folder's project"),
     ("orbit", "f11", &["3"], "Orbit: every repository at once"),
     ("missions", "f4", &["f4", "4"], "Missions board"),
     (

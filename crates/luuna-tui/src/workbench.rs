@@ -66,6 +66,10 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
     let mut bridge = Bridge::start(&token, url.as_deref());
     token.clear();
     let mut app = AppState::default();
+    // The workbench works on the project of the folder it was opened in, and only that (ADR 0074).
+    app.scope = Some(crate::scope::LaunchScope::new(
+        std::env::current_dir().unwrap_or_default(),
+    ));
     app.set_scroll_motion(ScrollMotion::from_env());
     app.start();
     if !settings.warnings.is_empty() {

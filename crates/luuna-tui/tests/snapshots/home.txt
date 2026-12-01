@@ -1,8 +1,8 @@
- 1 Home  2 Projects  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
- LUUNA  ▸ demo (2 switch)  connected
+ 1 Home  2 Project  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
+ LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Home ═══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home *                  ║║> Demo workspace                                                                       ║
-║   2 Projects                ║║                                                                                       ║
+║   2 Project                 ║║                                                                                       ║
 ║   3 Orbit                   ║║Project: demo                                                                          ║
 ║   4 Missions                ║║Manifest revision: 2                                                                   ║
 ║   5 Atlas                   ║║Work: 1 ticket, 1 active run                                                           ║
