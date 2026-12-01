@@ -40,7 +40,7 @@ impl Backref<'_> {
             }
         }
         lines.push(String::new());
-        lines.push(format!("Run `luuna-missions plan show {}` for the full plan (context, alternatives, sibling steps, acceptance criteria).",self.plan_id));
+        lines.push(format!("Run `lu tickets breakdown show {}` for the full plan (context, alternatives, sibling steps, acceptance criteria).",self.plan_id));
         format!("{START}\n{}\n{END}", lines.join("\n"))
     }
     pub fn apply(&self, existing: &str, index: Option<i64>) -> String {
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn block_and_manual_text_follow_go() {
         let b = context(None);
-        assert_eq!(b.apply("manual",Some(0)),"<!-- missions:plan-backref:start -->\nStep 1 of plan pl-a.\n\nParent seed: seed — Example\nPlan template: feature\n\nRun `luuna-missions plan show pl-a` for the full plan (context, alternatives, sibling steps, acceptance criteria).\n<!-- missions:plan-backref:end -->\n\nmanual");
+        assert_eq!(b.apply("manual",Some(0)),"<!-- missions:plan-backref:start -->\nStep 1 of plan pl-a.\n\nParent seed: seed — Example\nPlan template: feature\n\nRun `lu tickets breakdown show pl-a` for the full plan (context, alternatives, sibling steps, acceptance criteria).\n<!-- missions:plan-backref:end -->\n\nmanual");
     }
     #[test]
     fn updates_only_the_first_block_and_keeps_surrounding_bytes() {

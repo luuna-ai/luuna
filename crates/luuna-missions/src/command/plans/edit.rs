@@ -277,7 +277,7 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
                     SectionKind::Steps => "steps",
                     _ => "object",
                 };
-                return Err(Failure::message(format!("--section editing supports kind=text only (V1). Section '{}' is kind={kind}. Use 'luuna-missions plan submit --overwrite' for structural edits.",section.name)));
+                return Err(Failure::message(format!("--section editing supports kind=text only (V1). Section '{}' is kind={kind}. Use 'lu tickets breakdown submit --overwrite' for structural edits.",section.name)));
             }
             if spec.required && section.text.trim().is_empty() {
                 return Err(Failure::message(format!(
@@ -302,7 +302,7 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
             ignored.push(vec![section.name.clone()]);
         }
         if let Some(patch) = &patch {
-            let steps=updated.section("steps").and_then(array).ok_or_else(||Failure::message(format!("Plan {id} has no steps section to edit. Use 'luuna-missions plan submit --overwrite' to add steps.")))?;
+            let steps=updated.section("steps").and_then(array).ok_or_else(||Failure::message(format!("Plan {id} has no steps section to edit. Use 'lu tickets breakdown submit --overwrite' to add steps.")))?;
             if patch.index >= steps.len() {
                 return Err(Failure::message(format!(
                     "--step {} is out of range (plan {id} has {} step{}).",

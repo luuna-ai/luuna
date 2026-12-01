@@ -60,6 +60,8 @@ TICKETS
   tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
   tickets query                     List issues with filters: status, type, label, priority,
                                     assignee
+  tickets new-issue                 Create an issue directly in the store (agents; lu tickets create
+                                    goes through the runtime)
   tickets show-issue <issue> [issues...]
                                     Show Missions issues by their store id
   tickets ready                     Open issues with no unresolved blockers
@@ -87,6 +89,9 @@ TICKETS
   tickets config <subcommand>       Read and write .luuna/missions/config.yaml
   tickets onboard                   Add the tickets section to CLAUDE.md or AGENTS.md
   tickets setup <target>            Install agent hooks (prime at session start, guard the store)
+  tickets guard                     Agent hook: refuse direct edits to .luuna/missions/ (reads the
+                                    hook's JSON on stdin)
+  tickets import-beads              Import issues from a Beads store
 
 EXPERT MEMORY
   Project knowledge (Atlas): scoped memories with provenance and typed expertise records.
@@ -140,6 +145,8 @@ EXPERT MEMORY
   memory config <subcommand>        Read and write .luuna/atlas/config.yaml
   memory onboard                    Add the memory section to CLAUDE.md or AGENTS.md
   memory setup [provider]           Install the integration for an agent provider
+  memory hook                       Agent hook handler that setup installs (reads the hook's JSON on
+                                    stdin)
 
 PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts list [project]            List Beacon prompts and versions
@@ -151,6 +158,8 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts create                    Create a structured prompt (sections, inheritance, mixins)
   prompts update <name>             Change a structured prompt; records a new version
   prompts show <name>[@version]     Show a prompt
+  prompts resolve <name>[@version]  Print a structured prompt with its inheritance and mixins
+                                    applied
   prompts history <name>            A prompt's versions, newest first
   prompts diff <name> <from> <to>   Sections changed between two versions
   prompts tree <name>               A prompt's ancestors, mixins and children

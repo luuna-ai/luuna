@@ -354,8 +354,8 @@ pub(super) mod checks {
             record["err"],
             serde_json::json!({
                 "type": "Error",
-                "message": "Not in a missions project. Run `luuna-missions init` first.",
-                "stack": "Error: Not in a missions project. Run `luuna-missions init` first.",
+                "message": "Not in a missions project. Run `lu tickets init` first.",
+                "stack": "Error: Not in a missions project. Run `lu tickets init` first.",
             }),
             "{key}={value}"
         );
@@ -367,7 +367,7 @@ pub(super) mod checks {
                 "{\n",
                 "  \"success\": false,\n",
                 "  \"command\": \"show\",\n",
-                "  \"error\": \"Not in a missions project. Run `luuna-missions init` first.\"\n",
+                "  \"error\": \"Not in a missions project. Run `lu tickets init` first.\"\n",
                 "}\n"
             ),
             "{key}={value}"

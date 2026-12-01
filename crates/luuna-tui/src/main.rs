@@ -10,54 +10,68 @@ use std::io::{self, IsTerminal};
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    // Component aliases run before private runtime settings are loaded. Generated
-    // hooks need only this executable and must never inherit saved credentials.
     let executable = std::env::args().next().unwrap_or_default();
     let basename = std::path::Path::new(&executable)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    let alias = luuna_tui::components::component_alias(basename);
-    let named = argv
-        .first()
-        .and_then(|s| luuna_tui::components::component_alias(s));
-    // `lu <group> <verb>` for a component verb (ADR 0076) runs here for the same reason: it
-    // works on the current folder's store and needs no runtime or saved credential.
-    if alias.is_none() {
-        if let Some((component, args, group, verb)) = luuna_tui::map::component_call(&argv) {
-            let before = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
-            if argv[2..before.max(2)]
-                .iter()
-                .any(|t| t == "--help" || t == "-h")
-            {
-                let program = std::env::var("LUUNA_CLI_NAME")
-                    .ok()
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
-                print!(
-                    "{}",
-                    luuna_tui::components::verb_page(
-                        &program,
-                        group,
-                        verb,
-                        &luuna_tui::components::help_subcommand(&argv[2..before.max(2)]),
-                    )
-                    .await
-                );
-                return std::process::ExitCode::SUCCESS;
-            }
-            return exit_code(luuna_tui::components::dispatch(component, &args).await);
-        }
-    }
-    if let Some(name) = alias.or(named) {
-        let args = if alias.is_some() {
-            &argv[..]
+    // `--component-verb <group> <verb> …` (hidden) answers whether the words are a component
+    // verb, so the Windows launcher can run those without starting the runtime (ADR 0078).
+    if argv.first().map(String::as_str) == Some("--component-verb") {
+        return if luuna_tui::map::component_call(&argv[1..]).is_some() {
+            std::process::ExitCode::SUCCESS
         } else {
-            &argv[1..]
+            std::process::ExitCode::from(1)
         };
-        let code = luuna_tui::components::dispatch(name, args).await;
-        return exit_code(code);
+    }
+    // `lu <group> <verb>` for a component verb (ADR 0076) runs before private runtime settings
+    // are loaded: it works on the current folder's store, needs no runtime, and the agent hooks
+    // that call it must never inherit saved credentials.
+    if let Some((component, args, group, verb)) = luuna_tui::map::component_call(&argv) {
+        let before = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
+        if argv[2..before.max(2)]
+            .iter()
+            .any(|t| t == "--help" || t == "-h")
+        {
+            let program = std::env::var("LUUNA_CLI_NAME")
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+            print!(
+                "{}",
+                luuna_tui::components::verb_page(
+                    &program,
+                    group,
+                    verb,
+                    &luuna_tui::components::help_subcommand(&argv[2..before.max(2)]),
+                )
+                .await
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+        return exit_code(luuna_tui::components::dispatch(component, &args).await);
+    }
+    // The component names (`luuna-missions`, `lbc`, `lu missions`, the short aliases) were
+    // removed (ADR 0078): say what replaced them instead of reporting an unknown command.
+    let removed = luuna_tui::components::removed_name(basename)
+        .map(|group| (basename.to_string(), group))
+        .or_else(|| {
+            argv.first().and_then(|word| {
+                luuna_tui::components::removed_name(word).map(|group| (word.clone(), group))
+            })
+        });
+    if let Some((old, group)) = removed {
+        eprintln!(
+            "`{old}` was removed: its commands are now `lu {group} <verb>`. Run `lu {group} --help` for them."
+        );
+        if luuna_tui::components::hook_program(&old) {
+            eprintln!(
+                "An agent hook calling it is out of date: run `lu tickets setup claude` and `lu memory setup claude` again to replace it."
+            );
+            return std::process::ExitCode::from(1);
+        }
+        return std::process::ExitCode::from(2);
     }
     // The workbench's settings file (keys, colors): print every default, or where it is read.
     match argv.first().map(String::as_str) {

@@ -555,9 +555,9 @@ fn suggestions(items: &[Item], cfg: &Config) -> Object {
     }
     let mut groups = Vec::new();
     for(action,ids,headline,rationale,commands)in [
- ("archive",archive.clone(),format!("{} stale records past shelf life",archive.len()),"These records are past their classification shelf life and are not foundational. Soft-archive them with `luuna-atlas prune` (or `luuna-atlas archive` once it lands in v0.10).",vec![format!("luuna-atlas prune --ids {} --dry-run",archive.join(",")),format!("luuna-atlas prune --ids {}",archive.join(","))]),
- ("revise",revise.clone(),format!("{} conventions lack rule-signal language",revise.len()),"Conventions without rule-signal words (because, must not, avoid, always, never, …) often restate code rather than encode a rule. Revise the content or downgrade to a note.",revise.iter().take(10).map(|id|format!("luuna-atlas edit {id} --content \"...\"")).collect()),
- ("attribute",attribute.clone(),format!("{} records have no evidence or relates_to link",attribute.len()),"Floater records lack any tracker (missions/gh/linear/bead), commit, or relates_to link. Attribute them so future audits and pruning can follow the trail.",attribute.iter().take(10).map(|id|format!("luuna-atlas edit {id} --evidence-missions <id>   # or --evidence-commit <sha> / --relates-to <mx-id>")).collect())]{if !ids.is_empty(){groups.push(Value::Object(obj([("action",action.into()),("headline",headline.into()),("rationale",rationale.into()),("record_ids",strings(ids)),("commands",strings(commands))])));}}
+ ("archive",archive.clone(),format!("{} stale records past shelf life",archive.len()),"These records are past their classification shelf life and are not foundational. Soft-archive them with `lu memory prune` (or `lu memory archive` once it lands in v0.10).",vec![format!("lu memory prune --ids {} --dry-run",archive.join(",")),format!("lu memory prune --ids {}",archive.join(","))]),
+ ("revise",revise.clone(),format!("{} conventions lack rule-signal language",revise.len()),"Conventions without rule-signal words (because, must not, avoid, always, never, …) often restate code rather than encode a rule. Revise the content or downgrade to a note.",revise.iter().take(10).map(|id|format!("lu memory edit {id} --content \"...\"")).collect()),
+ ("attribute",attribute.clone(),format!("{} records have no evidence or relates_to link",attribute.len()),"Floater records lack any tracker (missions/gh/linear/bead), commit, or relates_to link. Attribute them so future audits and pruning can follow the trail.",attribute.iter().take(10).map(|id|format!("lu memory edit {id} --evidence-missions <id>   # or --evidence-commit <sha> / --relates-to <mx-id>")).collect())]{if !ids.is_empty(){groups.push(Value::Object(obj([("action",action.into()),("headline",headline.into()),("rationale",rationale.into()),("record_ids",strings(ids)),("commands",strings(commands))])));}}
     obj([("groups", Value::Array(groups))])
 }
 fn number(o: &Object, k: &str) -> f64 {
@@ -867,14 +867,14 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         if json_mode {
             a.output.stderr += &crate::CommandOutput::failure(
                 "audit",
-                "No .luuna/atlas/ directory found. Run `luuna-atlas init` first.",
+                "No .luuna/atlas/ directory found. Run `lu memory init` first.",
             )
             .stderr;
             a.output.exit_code = 1;
             return Ok(());
         }
         return Err(message(
-            "No .luuna/atlas/ directory found. Run `luuna-atlas init` first.",
+            "No .luuna/atlas/ directory found. Run `lu memory init` first.",
         ));
     }
     let cfg = a.config()?;

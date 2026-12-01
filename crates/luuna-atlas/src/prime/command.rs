@@ -251,7 +251,7 @@ fn known(a: &mut Action<'_>, cfg: &Config, domain: &str, excluded: bool) -> bool
     );
     if !a.ctx.globals.json {
         let tick = char::from(96);
-        a.output.stderr.push_str(&format!("Hint: Run {tick}luuna-atlas add {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
+        a.output.stderr.push_str(&format!("Hint: Run {tick}lu memory add-domain {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
     }
     false
 }
@@ -284,7 +284,7 @@ pub(crate) fn run(a: &mut Action<'_>, args: &[String], flags: &[(String, String)
         || !many(flags, "files").is_empty();
     if boolean(flags, "manifest") && scoped {
         let tick = char::from(96);
-        return Err(message(format!("--manifest cannot be combined with scoping arguments. Manifest mode lists available domains; use {tick}luuna-atlas prime <domain>{tick} or {tick}luuna-atlas prime --files <path>{tick} to load records.")));
+        return Err(message(format!("--manifest cannot be combined with scoping arguments. Manifest mode lists available domains; use {tick}lu memory prime <domain>{tick} or {tick}lu memory prime --files <path>{tick} to load records.")));
     }
     for d in &requested {
         if !known(a, &cfg, d, false) {

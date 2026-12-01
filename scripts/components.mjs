@@ -14,10 +14,12 @@ export function nativeExecutable(root = repositoryRoot, rebuild = false) {
   if (!existsSync(binary)) throw new Error('Native component binary missing; run npm run components:setup first');
   return binary;
 }
+// Each component's commands are a `lu` group (ADR 0076, 0078); `lu <group> <verb>` runs one.
+const groups = { missions: 'tickets', atlas: 'memory', beacon: 'prompts' };
 function nativeName(name) {
   const normalized = name?.replace(/^luuna-/, '');
   if (!componentNames.includes(normalized)) throw new Error(`Unknown component: ${name}`);
-  return normalized;
+  return groups[normalized];
 }
 export function runComponent(name, args, options = {}) {
   const binary = nativeExecutable(options.root ?? repositoryRoot);
@@ -31,7 +33,7 @@ function main() {
   if (action === 'setup' || action === 'verify') {
     const binary = nativeExecutable(repositoryRoot, true);
     for (const component of componentNames) {
-      execFileSync(binary, [component, '--help'], { encoding: 'utf8', timeout: 30_000 });
+      execFileSync(binary, [groups[component], '--help'], { encoding: 'utf8', timeout: 30_000 });
       console.log(`${component}: native Rust`);
     }
   } else if (action === 'run') {
@@ -43,7 +45,7 @@ function main() {
     if (child.signal) process.kill(process.pid, child.signal);
     process.exitCode = child.status ?? 1;
   } else {
-    throw new Error('Usage: node scripts/components.mjs setup|verify|run <luuna-missions|luuna-atlas|luuna-beacon> -- <CLI arguments>');
+    throw new Error('Usage: node scripts/components.mjs setup|verify|run <missions|atlas|beacon> -- <lu group verb and arguments>');
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

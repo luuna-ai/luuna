@@ -46,6 +46,10 @@ cargo test --locked -p luuna-missions --test parity -- --ignored
 cargo test --locked -p luuna-missions --test format_roundtrip -- --ignored
 ```
 
+Since [ADR 0078](../../docs/decisions/0078-retire-old-component-names.md), messages, hooks, prime output and
+onboarding text that name a command say `lu <group> <verb>` instead of the original program name, so
+the parity suites differ from the reference wherever such text is compared.
+
 How the harness works:
 
 - **Reference checks.** It fails if the clone is missing, is not a git clone, or is not at the reference commit. The only git commands it runs in the clone are `rev-parse HEAD` and `--no-optional-locks status --porcelain --ignored`. Before and after every run, it checks that the clone and this worktree are unchanged.

@@ -11,6 +11,8 @@ TICKETS
   luuna-tui tickets reconcile <ticket>      Reconcile a ticket edited outside Luuna
   luuna-tui tickets query                   List issues with filters: status, type, label, priority,
                                             assignee
+  luuna-tui tickets new-issue               Create an issue directly in the store (agents; lu
+                                            tickets create goes through the runtime)
   luuna-tui tickets show-issue <issue> [issues...]
                                             Show Missions issues by their store id
   luuna-tui tickets ready                   Open issues with no unresolved blockers
@@ -40,6 +42,9 @@ TICKETS
   luuna-tui tickets onboard                 Add the tickets section to CLAUDE.md or AGENTS.md
   luuna-tui tickets setup <target>          Install agent hooks (prime at session start, guard the
                                             store)
+  luuna-tui tickets guard                   Agent hook: refuse direct edits to .luuna/missions/
+                                            (reads the hook's JSON on stdin)
+  luuna-tui tickets import-beads            Import issues from a Beads store
 
 luuna-tui tickets <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.

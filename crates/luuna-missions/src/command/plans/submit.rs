@@ -535,7 +535,7 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
     for issue in &result.obsolete {
         c.stderr.extend_from_slice(
             format!(
-                "luuna-missions close {} --reason \"obsoleted by plan {} revision {}\"\n",
+                "lu tickets close {} --reason \"obsoleted by plan {} revision {}\"\n",
                 issue.id, result.plan.id, result.plan.revision
             )
             .as_bytes(),
@@ -598,13 +598,13 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
     }
     c.success(format!("{seed_id} now blocked by {} children", children.len()).as_bytes());
     if !recorded.is_empty() {
-        c.success(format!("recorded luuna-atlas decision {recorded}").as_bytes())
+        c.success(format!("recorded memory decision {recorded}").as_bytes())
     }
-    c.stderr.extend_from_slice(format!("\nNext:\n  luuna-missions plan show {}          # review the plan as a unit\n  luuna-missions ready                      # pick up the first child step\n",p.id).as_bytes());
+    c.stderr.extend_from_slice(format!("\nNext:\n  lu tickets breakdown show {}          # review the plan as a unit\n  lu tickets ready                      # pick up the first child step\n",p.id).as_bytes());
     if p.reviewed_by.is_empty() && matches!(p.status.as_str(), "approved" | "active") {
         c.stderr.extend_from_slice(
             format!(
-                "  luuna-missions plan review {} --by <name>   # record approval (optional)\n",
+                "  lu tickets breakdown review {} --by <name>   # record approval (optional)\n",
                 p.id
             )
             .as_bytes(),
@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(out.exit_code, 0);
         assert_eq!(
             out.stderr,
-            "⚠ --record-decision: luuna-atlas not found on PATH; skipping\n".as_bytes()
+            "⚠ --record-decision: lu not found on PATH; skipping\n".as_bytes()
         );
         assert_eq!(tickets(t.path()).len(), 3);
     }

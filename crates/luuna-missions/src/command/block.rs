@@ -11,7 +11,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let options = options::parse(args, &["by"], &["json"])?;
     if options.positionals.is_empty() || !options.has("by") || options.value("by").is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions block <id> --by <blocker-id>",
+            "Usage: lu tickets block <id> --by <blocker-id>",
         ));
     }
     let id = options.positionals[0].as_str();
@@ -142,13 +142,10 @@ mod tests {
         let temp = project();
         let before = issues(temp.path());
         for (args, message) in [
-            (
-                &["a"][..],
-                "Usage: luuna-missions block <id> --by <blocker-id>",
-            ),
+            (&["a"][..], "Usage: lu tickets block <id> --by <blocker-id>"),
             (
                 &["a", "--by", ""],
-                "Usage: luuna-missions block <id> --by <blocker-id>",
+                "Usage: lu tickets block <id> --by <blocker-id>",
             ),
             (&["a", "--by", "a"], "Cannot block an issue by itself: a"),
             (&["a", "--by", "zz"], "Issue not found: zz"),

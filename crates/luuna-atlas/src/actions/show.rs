@@ -37,7 +37,7 @@ pub fn run_show(ctx: &Context, ids: &[String]) -> CommandOutput {
             };
             if matches.is_empty() {
                 let tick = char::from(96);
-                return Err(message(format!("Record {} not found. Run {tick}luuna-atlas search{tick} or {tick}luuna-atlas prime{tick} to see record IDs.",records::go_quote(id))));
+                return Err(message(format!("Record {} not found. Run {tick}lu memory search{tick} or {tick}lu memory prime{tick} to see record IDs.",records::go_quote(id))));
             }
             if matches.len() > 1 {
                 return Err(message(format!("Ambiguous identifier {} matches {} records: {}. Use more characters to disambiguate.",records::go_quote(id),matches.len(),matches.iter().map(|(d,r)|format!("{} ({d})",text(r.get("id")))).collect::<Vec<_>>().join(", "))));

@@ -1602,7 +1602,7 @@ async fn run(
                 }
                 // ADR 0014: an unfinished activation freezes ticket actions until it is reconciled.
                 if skipped || current.get("reason").truthy() {
-                    g.note(&format!("While activation is unfinished the runtime freezes ticket actions. Fix the component toolchain (npm run components:verify names what differs), then {} enable-components {project_id} retries it.", g.name));
+                    g.note(&format!("While activation is unfinished the runtime freezes ticket actions. Check the stores with {} tickets doctor, {} memory doctor and {} prompts doctor, then {} enable-components {project_id} retries it.", g.name, g.name, g.name, g.name));
                 }
             }
             status = Some(current);

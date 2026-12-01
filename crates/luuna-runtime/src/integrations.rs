@@ -22,7 +22,7 @@ fn invalid(message: impl Into<String>) -> ApiError {
 }
 fn available(state: &AppState) -> Result<&luuna_components::Components, ApiError> {
     state.components.as_deref().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE,
-        "Pinned component toolchain unavailable; run npm run components:setup and restart the runtime".into()))
+        "This runtime was started without the Missions, Atlas and Beacon libraries; restart it with the luuna-runtime build".into()))
 }
 fn project(state: &AppState, id: &str) -> Result<(), ApiError> {
     if !valid_project_id(id) {

@@ -5,11 +5,11 @@ use crate::{
 };
 use std::path::Path;
 const SPECS: [(&str, &str, &str); 2] = [
-    ("SessionStart", "", "luuna-atlas prime"),
+    ("SessionStart", "", "lu memory prime"),
     (
         "PreToolUse",
         "Read|Edit|Write|MultiEdit|NotebookEdit|Bash",
-        "luuna-atlas hook",
+        "lu memory hook",
     ),
 ];
 fn group(matcher: &str, command: &str) -> Value {
@@ -29,7 +29,8 @@ fn ascii_space(c: char) -> bool {
 fn handler(v: &Value) -> bool {
     let command = text(records::obj(Some(v)).get("command"));
     let command = command.trim_start_matches(ascii_space);
-    for name in ["luuna-atlas", "mulch", "ml"] {
+    // `lu memory` is the current spelling; the others are earlier installs it replaces.
+    for name in ["lu memory", "luuna-atlas", "mulch", "ml"] {
         if let Some(rest) = command.strip_prefix(name) {
             let trimmed = rest.trim_start_matches(ascii_space);
             if trimmed.len() == rest.len() {
@@ -208,12 +209,12 @@ pub(super) fn prepare(cwd: &Path, action: &str) -> Result<(bool, String, Option<
     };
     let text = if action == "remove" {
         if changed {
-            "Removed luuna-atlas hooks from Claude settings."
+            "Removed lu memory hooks from Claude settings."
         } else {
-            "No luuna-atlas hooks found in Claude settings."
+            "No lu memory hooks found in Claude settings."
         }
     } else if changed {
-        "Installed Claude hooks: SessionStart `luuna-atlas prime`, PreToolUse `luuna-atlas hook` (file-anchored records + .luuna/atlas/expertise guard)."
+        "Installed Claude hooks: SessionStart `lu memory prime`, PreToolUse `lu memory hook` (file-anchored records + .luuna/atlas/expertise guard)."
     } else {
         "Claude hooks already installed."
     };

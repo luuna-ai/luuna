@@ -17,7 +17,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     let p = &opts.positionals;
     if p.is_empty() {
         return Err(Failure::message(
-            "Usage: luuna-missions label <add|remove|list|list-all>",
+            "Usage: lu tickets label <add|remove|list|list-all>",
         ));
     }
     let cmd = p[0].as_str();
@@ -48,7 +48,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     }
     if cmd == "list" {
         if p.len() < 2 {
-            return Err(Failure::message("Usage: luuna-missions label list <issue>"));
+            return Err(Failure::message("Usage: lu tickets label list <issue>"));
         }
         let tickets = store.read_tickets()?;
         let i = ticket_index(&tickets, &p[1])
@@ -77,7 +77,7 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
     }
     if p.len() < 3 {
         return Err(Failure::message(format!(
-            "Usage: luuna-missions label {cmd} <issue> <label> [<label2> ...]"
+            "Usage: lu tickets label {cmd} <issue> <label> [<label2> ...]"
         )));
     }
     let labels = unique_strings(

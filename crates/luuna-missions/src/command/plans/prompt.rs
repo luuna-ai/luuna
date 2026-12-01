@@ -1,5 +1,5 @@
 //! Structured planning prompts and optional Atlas prior art.
-const INSTRUCTIONS: &str = r###"Fill every section. Required fields are marked. Use prior_art entries to ground decisions. Reply with JSON shaped { "template": "<name>", "name": "<short label>", "sections": { "<section-name>": <value>, ... } } — drop the plan_request wrapper, and sections in your reply is an object keyed by name (not the array of section metadata above). The top-level `name` field is an optional short human-readable label (e.g. "Schema-driven config editor"); if you omit it, luuna-missions plan submit derives one from the parent seed title. Each step is shaped { title?, type?, priority?, blocks?: number[], labels?: string[], plan_template?, existing_seed? }. In each step, `blocks` lists 1-based step indices that this step blocks (step 1 is the first step, step N is the last); e.g. step 1 with `blocks: [2]` means step 1 must finish before step 2 starts. Leave empty if nothing depends on it. Optional `labels` is an array of non-empty strings applied to the spawned (or adopted) child seed; values are normalized (lowercased, trimmed, deduped) and merged additively on adoption — they never clobber existing labels."###;
+const INSTRUCTIONS: &str = r###"Fill every section. Required fields are marked. Use prior_art entries to ground decisions. Reply with JSON shaped { "template": "<name>", "name": "<short label>", "sections": { "<section-name>": <value>, ... } } — drop the plan_request wrapper, and sections in your reply is an object keyed by name (not the array of section metadata above). The top-level `name` field is an optional short human-readable label (e.g. "Schema-driven config editor"); if you omit it, lu tickets breakdown submit derives one from the parent seed title. Each step is shaped { title?, type?, priority?, blocks?: number[], labels?: string[], plan_template?, existing_seed? }. In each step, `blocks` lists 1-based step indices that this step blocks (step 1 is the first step, step N is the last); e.g. step 1 with `blocks: [2]` means step 1 must finish before step 2 starts. Leave empty if nothing depends on it. Optional `labels` is an array of non-empty strings applied to the spawned (or adopted) child seed; values are normalized (lowercased, trimmed, deduped) and merged additively on adoption — they never clobber existing labels."###;
 
 use super::{atlas, common::*};
 use crate::{
@@ -114,7 +114,7 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
                     .extend_from_slice(format!("    min entries: {n}\n").as_bytes());
             }
         }
-        c.stdout.extend_from_slice(format!("\nPipe --json into a file the LLM fills, then run:\n  luuna-missions plan submit {seed_id} --plan <file>\n").as_bytes());
+        c.stdout.extend_from_slice(format!("\nPipe --json into a file the LLM fills, then run:\n  lu tickets breakdown submit {seed_id} --plan <file>\n").as_bytes());
         if c.stdout.len() > 128 * 1024 * 1024 {
             return Err(Error::unsupported(
                 "plan output beyond 128 MiB",
@@ -177,7 +177,7 @@ mod tests {
         assert!(
             text.starts_with("Plan prompt for demo-1\nTemplate: bug\nSeed title: Example bug\n\n")
         );
-        assert!(text.ends_with("\nPipe --json into a file the LLM fills, then run:\n  luuna-missions plan submit demo-1 --plan <file>\n"));
+        assert!(text.ends_with("\nPipe --json into a file the LLM fills, then run:\n  lu tickets breakdown submit demo-1 --plan <file>\n"));
         assert!(out.stderr.is_empty());
     }
 }

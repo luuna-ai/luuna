@@ -919,7 +919,7 @@ mod tests {
         assert!(matches!(error, Error::NotInProject));
         assert_eq!(
             error.to_string(),
-            "Not in a missions project. Run `luuna-missions init` first."
+            "Not in a missions project. Run `lu tickets init` first."
         );
     }
 

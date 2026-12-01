@@ -45,8 +45,8 @@ it fills convention content, a derived pattern/reference/guide name, and a
 decision title (first sentence) + rationale. Explicit flags win.
 
 Batch recording examples:
-  luuna-tui memory record cli --batch records.json
-  luuna-tui memory record cli --batch records.json --dry-run
-  echo '[{"type":"convention","content":"test"}]' > batch.json && luuna-tui memory record cli --batch batch.json
+  lu memory record cli --batch records.json
+  lu memory record cli --batch records.json --dry-run
+  echo '[{"type":"convention","content":"test"}]' > batch.json && lu memory record cli --batch batch.json
 
 Runs Atlas record on the current folder's .luuna/atlas/ store. No runtime needed.

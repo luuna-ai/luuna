@@ -1,7 +1,7 @@
 //! The reference's intentionally simple shell/file guard matchers.
 use crate::{actions::record::text, json::Object, records};
 use std::path::Path;
-pub const GUARD_REASON:&str="luuna-atlas: do not edit .luuna/atlas/expertise/*.jsonl by hand. Use `luuna-atlas record <domain> --type <t> --description ...` to add, `luuna-atlas edit <id>` to change, `luuna-atlas delete <id>` to remove (they lock, validate, and dedup the store).";
+pub const GUARD_REASON:&str="lu memory: do not edit .luuna/atlas/expertise/*.jsonl by hand. Use `lu memory record <domain> --type <t> --description ...` to add, `lu memory edit <id>` to change, `lu memory delete <id>` to remove (they lock, validate, and dedup the store).";
 pub fn file_tool_field(tool: &str) -> Option<&'static str> {
     match tool {
         "Write" | "Edit" | "MultiEdit" => Some("file_path"),
@@ -203,14 +203,19 @@ pub fn shell_segment_writes(segment: &str) -> bool {
         .next()
         .unwrap_or_default();
     let args = words.get(1..).unwrap_or_default();
-    if ["luuna-atlas", "ml", "mulch"].contains(&name) {
-        return false;
-    }
+    // A shell redirection into the store is a write whatever the command (ADR 0078 moved this
+    // check before the exemption below, so `lu memory … > expertise/x.jsonl` is refused).
     if redirects(segment)
         .into_iter()
         .any(|target| expertise_mention(unquote(target)))
     {
         return true;
+    }
+    // The store's own commands (`lu memory …`, and the names it had before) lock and validate.
+    if ["luuna-atlas", "ml", "mulch"].contains(&name)
+        || (name == "lu" && args.first() == Some(&"memory"))
+    {
+        return false;
     }
     let paths = args
         .iter()

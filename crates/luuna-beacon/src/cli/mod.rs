@@ -227,7 +227,7 @@ fn run_with_policy(
     }
     if has(&args[1..], "--help") || has(&args[1..], "-h") {
         out.stdout = help::page(&args[0])
-            .unwrap_or_else(|| format!("Usage: luuna-beacon {} [options]\n", args.join(" ")))
+            .unwrap_or_else(|| format!("Usage: lu prompts {} [options]\n", args.join(" ")))
             .into_bytes();
         return out;
     }

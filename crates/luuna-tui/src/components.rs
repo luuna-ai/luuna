@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 pub struct Component {
     pub name: &'static str,
     pub brand: &'static str,
-    pub directory: &'static str,
-    pub entry: &'static str,
     pub store: &'static str,
     pub what: &'static str,
     pub prime: &'static [&'static str],
@@ -19,8 +17,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "missions",
         brand: "Missions",
-        directory: "luuna-missions",
-        entry: "src/index.ts",
         store: ".luuna/missions",
         what: "tickets and plans",
         prime: &["prime", "--compact"],
@@ -29,8 +25,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "atlas",
         brand: "Atlas",
-        directory: "luuna-atlas",
-        entry: "src/cli.ts",
         store: ".luuna/atlas",
         what: "expertise and memory",
         prime: &["prime"],
@@ -39,8 +33,6 @@ pub const COMPONENTS: [Component; 3] = [
     Component {
         name: "beacon",
         brand: "Beacon",
-        directory: "luuna-beacon",
-        entry: "src/index.ts",
         store: ".luuna/beacon",
         what: "versioned prompts",
         prime: &["prime", "--compact"],
@@ -253,18 +245,28 @@ mod native_all_tests {
     }
 }
 
-/// Historical names emitted by component hooks and completions.
-pub fn component_alias(name: &str) -> Option<&'static str> {
+/// The group that replaced a removed component name (ADR 0078), for a message saying so.
+pub fn removed_name(name: &str) -> Option<&'static str> {
     #[cfg(windows)]
     let normalized = name.to_ascii_lowercase();
     #[cfg(windows)]
     let name = normalized.as_str();
     match name {
-        "luuna-atlas" | "atlas" | "lat" | "la" | "mulch" => Some("atlas"),
-        "luuna-beacon" | "beacon" | "lbc" | "lb" | "canopy" => Some("beacon"),
-        "luuna-missions" | "missions" | "lms" | "lm" | "seeds" => Some("missions"),
+        "luuna-missions" | "missions" | "lms" | "lm" | "seeds" => Some("tickets"),
+        "luuna-atlas" | "atlas" | "lat" | "la" | "mulch" => Some("memory"),
+        "luuna-beacon" | "lbc" | "beacon" | "lb" | "canopy" => Some("prompts"),
         _ => None,
     }
+}
+
+/// Whether a removed name is one an installed agent hook may still call (`luuna-missions
+/// guard`, `luuna-atlas hook`): those fail with status 1, which agents treat as a non-blocking
+/// hook error, never 2, which Claude Code reads as "block this tool call" (ADR 0078).
+pub fn hook_program(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "luuna-missions" | "luuna-atlas" | "luuna-beacon" | "lbc"
+    )
 }
 
 /// Native CLI streams preserve bytes, stderr and exit status, including piped stdin.

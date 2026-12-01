@@ -322,7 +322,7 @@ fn inject_absolute(ctx: &Context, req: &InjectRequest<'_>) -> Result<String> {
         .collect::<Vec<_>>();
     record_injection(&state, req, &rel, &ids)?;
     let tick = char::from(96);
-    Ok(format!("luuna-atlas: records anchored to {rel} ({tick}luuna-atlas show <id>{tick} for the full record)\n{}",lines.join("\n")))
+    Ok(format!("lu memory: records anchored to {rel} ({tick}lu memory show <id>{tick} for the full record)\n{}",lines.join("\n")))
 }
 pub fn hook_output(
     raw: &[u8],

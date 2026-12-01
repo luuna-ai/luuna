@@ -36,7 +36,7 @@ fn known(a: &mut Action<'_>, cfg: &Config, domain: &str, command: &str) -> bool 
     );
     if !a.ctx.globals.json {
         let tick = char::from(96);
-        a.output.stderr.push_str(&format!("Hint: Run {tick}luuna-atlas add {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
+        a.output.stderr.push_str(&format!("Hint: Run {tick}lu memory add-domain {domain}{tick} to create this domain, or check .luuna/atlas/config.yaml\n"));
     }
     false
 }
@@ -109,7 +109,7 @@ fn query(a: &mut Action<'_>, args: &[String], flags: &[(String, String)]) -> Res
         } else {
             let tick = char::from(96);
             a.output.stdout.push_str(&format!(
-                "No domains configured. Run {tick}luuna-atlas add <domain>{tick} to get started.\n"
+                "No domains configured. Run {tick}lu memory add-domain <domain>{tick} to get started.\n"
             ));
         }
         return Ok(());
@@ -382,7 +382,7 @@ pub fn format_status(stats: &[DomainStatus], gov: &Object, now: DateTime<Utc>) -
     if stats.is_empty() {
         let tick = char::from(96);
         lines.push(format!(
-            "No domains configured. Run {tick}luuna-atlas add <domain>{tick} to get started."
+            "No domains configured. Run {tick}lu memory add-domain <domain>{tick} to get started."
         ));
         return lines.join("\n");
     }
@@ -419,7 +419,7 @@ fn status(a: &mut Action<'_>) -> Result<()> {
     if !a.ctx.root.join(".luuna/atlas").exists() {
         let tick = char::from(96);
         return Err(message(format!(
-            "No .luuna/atlas/ directory found. Run {tick}luuna-atlas init{tick} first."
+            "No .luuna/atlas/ directory found. Run {tick}lu memory init{tick} first."
         )));
     }
     let cfg = a.config()?;

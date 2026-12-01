@@ -14,12 +14,10 @@ $launcher = (Join-Path $PSScriptRoot 'start-terminal.ps1').Replace('"', '""')
 $launchers = @{
     'luuna.cmd' = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$launcher`" %*`r`n"
     'lu.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" %*`r`n"
-    'luuna-atlas.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" atlas %*`r`n"
-    'luuna-beacon.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" beacon %*`r`n"
-    'luuna-missions.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" missions %*`r`n"
-    'lat.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" atlas %*`r`n"
-    'lbc.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" beacon %*`r`n"
-    'lms.cmd' = "@echo off`r`n`"%~dp0luuna.cmd`" missions %*`r`n"
+}
+# Component names removed in ADR 0078; an earlier install's copies are taken away.
+foreach ($old in @('lat.cmd', 'lms.cmd', 'luuna-atlas.cmd', 'luuna-beacon.cmd', 'luuna-missions.cmd', 'lbc.cmd')) {
+    Remove-Item -LiteralPath (Join-Path $InstallDirectory $old) -ErrorAction SilentlyContinue
 }
 foreach ($name in $launchers.Keys) {
     Set-Content -LiteralPath (Join-Path $InstallDirectory $name) -Value $launchers[$name] -Encoding Ascii
@@ -33,5 +31,5 @@ if ($pathEntries -notcontains $InstallDirectory) {
 if (($env:Path -split ';') -notcontains $InstallDirectory) { $env:Path = "$InstallDirectory;$env:Path" }
 
 Write-Output "Installed Luuna CLI launchers to $InstallDirectory"
-Write-Output 'Commands: luuna, lu, luuna-atlas/lat, luuna-beacon/lbc, luuna-missions/lms'
+Write-Output 'Commands: luuna, lu'
 Write-Output 'Open a new terminal to use the updated user PATH.'

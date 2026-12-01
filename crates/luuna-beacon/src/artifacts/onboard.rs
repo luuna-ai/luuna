@@ -14,10 +14,10 @@ use std::path::PathBuf;
 
 const START: &str = "<!-- luuna-beacon:start -->";
 const END: &str = "<!-- luuna-beacon:end -->";
-const VERSION: &str = "<!-- luuna-beacon-onboard-v:3 -->";
+const VERSION: &str = "<!-- luuna-beacon-onboard-v:4 -->";
 
 /// The block `onboard` writes (`cli.go:1351-1352`).
-pub const ONBOARD_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:3 -->\n\nRun `lbc prime` at the start of every session. Use `lbc update` then `lbc emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
+pub const ONBOARD_SNIPPET: &str = "<!-- luuna-beacon:start -->\n## Prompt Management (Luuna Beacon)\n<!-- luuna-beacon-onboard-v:4 -->\n\nRun `lu prompts prime` at the start of every session. Use `lu prompts update` then `lu prompts emit`; do not edit emitted files.\n<!-- luuna-beacon:end -->\n";
 
 /// What `onboard` does: `--stdout` is [`OnboardMode::Stdout`], `--check` is
 /// [`OnboardMode::Check`].
@@ -195,7 +195,7 @@ mod tests {
     fn snippet_is_built_from_the_markers() {
         assert_eq!(
             ONBOARD_SNIPPET,
-            format!("{START}\n## Prompt Management (Luuna Beacon)\n{VERSION}\n\nRun `lbc prime` at the start of every session. Use `lbc update` then `lbc emit`; do not edit emitted files.\n{END}\n")
+            format!("{START}\n## Prompt Management (Luuna Beacon)\n{VERSION}\n\nRun `lu prompts prime` at the start of every session. Use `lu prompts update` then `lu prompts emit`; do not edit emitted files.\n{END}\n")
         );
     }
 

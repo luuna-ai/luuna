@@ -137,7 +137,7 @@ pub(super) mod checks {
                     r####"{
   "success": false,
   "command": "onboard",
-  "error": "Not in a missions project. Run `luuna-missions init` first."
+  "error": "Not in a missions project. Run `lu tickets init` first."
 }
 "####
                         .as_bytes()
@@ -156,10 +156,10 @@ pub(super) mod checks {
     "closeProtocol": {
       "footer": "Then push or open a PR as the repo's conventions say.",
       "steps": [
-        "Close completed issues:    luuna-missions close <id1> <id2> ...",
-        "File remaining work:       luuna-missions create --title \"...\" --from <id>",
+        "Close completed issues:    lu tickets close <id1> <id2> ...",
+        "File remaining work:       lu tickets new-issue --title \"...\" --from <id>",
         "Run quality gates:         the project's quality gates (tests, lint, typecheck)",
-        "Commit issue changes:      luuna-missions sync"
+        "Commit issue changes:      lu tickets sync"
       ],
       "warning": "Before saying \"done\", run this checklist:"
     },
@@ -167,19 +167,19 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions ready",
+            "command": "lu tickets ready",
             "description": "Show issues ready to work (no blockers)"
           },
           {
-            "command": "luuna-missions list --status=in_progress",
+            "command": "lu tickets query --status=in_progress",
             "description": "Active work"
           },
           {
-            "command": "luuna-missions show <id> [<id2> ...]",
+            "command": "lu tickets show-issue <id> [<id2> ...]",
             "description": "Detailed issue view"
           },
           {
-            "command": "luuna-missions search <query>",
+            "command": "lu tickets search <query>",
             "description": "Full-text search"
           }
         ],
@@ -188,19 +188,19 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions create --title=\"...\" --type=task|bug|feature|epic --priority=2",
+            "command": "lu tickets new-issue --title=\"...\" --type=task|bug|feature|epic --priority=2",
             "description": "New issue (priority 0-4, 0=critical)"
           },
           {
-            "command": "luuna-missions update <id> --claim --as <agent>",
+            "command": "lu tickets update <id> --claim --as <agent>",
             "description": "Claim work atomically (fails if already taken)"
           },
           {
-            "command": "luuna-missions create --title=\"...\" --from <id>",
+            "command": "lu tickets new-issue --title=\"...\" --from <id>",
             "description": "File work discovered while on <id> (non-blocking provenance)"
           },
           {
-            "command": "luuna-missions close <id1> <id2> ...",
+            "command": "lu tickets close <id1> <id2> ...",
             "description": "Close one or more issues"
           }
         ],
@@ -209,11 +209,11 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions dep add <issue> <depends-on>",
+            "command": "lu tickets dep add <issue> <depends-on>",
             "description": "Add dependency"
           },
           {
-            "command": "luuna-missions blocked",
+            "command": "lu tickets blocked",
             "description": "Show all blocked issues"
           }
         ],
@@ -222,11 +222,11 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions label add <id> bug ui",
+            "command": "lu tickets label add <id> bug ui",
             "description": "Add labels to an issue"
           },
           {
-            "command": "luuna-missions list --label=bug",
+            "command": "lu tickets query --label=bug",
             "description": "Filter by label"
           }
         ],
@@ -235,11 +235,11 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions sync",
+            "command": "lu tickets sync",
             "description": "Stage and commit .luuna/missions/ changes"
           },
           {
-            "command": "luuna-missions doctor",
+            "command": "lu tickets doctor",
             "description": "Check for data integrity issues"
           }
         ],
@@ -248,52 +248,52 @@ pub(super) mod checks {
       {
         "commands": [
           {
-            "command": "luuna-missions plan prompt <seed-id>",
+            "command": "lu tickets breakdown prompt <seed-id>",
             "description": "Emit prompt JSON for the LLM to fill"
           },
           {
-            "command": "luuna-missions plan submit <seed-id> --plan <file>",
+            "command": "lu tickets breakdown submit <seed-id> --plan <file>",
             "description": "Validate + spawn children"
           },
           {
-            "command": "luuna-missions plan show <pl-id>",
+            "command": "lu tickets breakdown show <pl-id>",
             "description": "Sections, children, nested sub-plans"
           }
         ],
         "name": "Planning",
         "notes": [
-          "Use `luuna-missions plan` when work is large or ambiguous; submit spawns one child seed per step. For small, well-scoped tasks, just `luuna-missions create`."
+          "Use `lu tickets breakdown` when work is large or ambiguous; submit spawns one child seed per step. For small, well-scoped tasks, just `lu tickets new-issue`."
         ]
       }
     ],
-    "contextRecovery": "Run `luuna-missions prime` after compaction, clear, or new session",
+    "contextRecovery": "Run `lu tickets prime` after compaction, clear, or new session",
     "mode": "full",
     "rules": [
-      "**Track durable work in missions** (`luuna-missions create`, `luuna-missions ready`, `luuna-missions close`), not markdown task files. In-session checklists (TodoWrite) are fine.",
-      "**Claim before starting**: `luuna-missions update <id> --claim` (atomic; fails if someone else has it)",
-      "**Never hand-edit `.luuna/missions/*.jsonl`**: `luuna-missions` commands lock, validate, and dedup; hand edits skip all three"
+      "**Track durable work in missions** (`lu tickets new-issue`, `lu tickets ready`, `lu tickets close`), not markdown task files. In-session checklists (TodoWrite) are fine.",
+      "**Claim before starting**: `lu tickets update <id> --claim` (atomic; fails if someone else has it)",
+      "**Never hand-edit `.luuna/missions/*.jsonl`**: `lu tickets` commands lock, validate, and dedup; hand edits skip all three"
     ],
     "title": "Missions Workflow Context",
     "workflows": [
       {
         "commands": [
-          "luuna-missions ready                    # Find available work",
-          "luuna-missions show <id>                # Review issue details",
-          "luuna-missions update <id> --claim      # Claim it"
+          "lu tickets ready                    # Find available work",
+          "lu tickets show-issue <id>                # Review issue details",
+          "lu tickets update <id> --claim      # Claim it"
         ],
         "name": "Starting work"
       },
       {
         "commands": [
-          "luuna-missions close <id1> <id2> ...    # Close all completed issues at once",
-          "luuna-missions sync                     # Stage + commit .luuna/missions/"
+          "lu tickets close <id1> <id2> ...    # Close all completed issues at once",
+          "lu tickets sync                     # Stage + commit .luuna/missions/"
         ],
         "name": "Completing work"
       }
     ]
   },
   "state": null,
-  "content": "# Missions Workflow Context\n\n> **Context Recovery**: Run `luuna-missions prime` after compaction, clear, or new session\n\n# Session Close Protocol\n\nBefore saying \"done\", run this checklist:\n\n```\n[ ] 1. Close completed issues:    luuna-missions close <id1> <id2> ...\n[ ] 2. File remaining work:       luuna-missions create --title \"...\" --from <id>\n[ ] 3. Run quality gates:         the project's quality gates (tests, lint, typecheck)\n[ ] 4. Commit issue changes:      luuna-missions sync\n```\n\nThen push or open a PR as the repo's conventions say.\n\n## Core Rules\n- **Track durable work in missions** (`luuna-missions create`, `luuna-missions ready`, `luuna-missions close`), not markdown task files. In-session checklists (TodoWrite) are fine.\n- **Claim before starting**: `luuna-missions update <id> --claim` (atomic; fails if someone else has it)\n- **Never hand-edit `.luuna/missions/*.jsonl`**: `luuna-missions` commands lock, validate, and dedup; hand edits skip all three\n\n## Essential Commands\n\n### Finding Work\n- `luuna-missions ready` — Show issues ready to work (no blockers)\n- `luuna-missions list --status=in_progress` — Active work\n- `luuna-missions show <id> [<id2> ...]` — Detailed issue view\n- `luuna-missions search <query>` — Full-text search\n\n### Creating & Updating\n- `luuna-missions create --title=\"...\" --type=task|bug|feature|epic --priority=2` — New issue (priority 0-4, 0=critical)\n- `luuna-missions update <id> --claim --as <agent>` — Claim work atomically (fails if already taken)\n- `luuna-missions create --title=\"...\" --from <id>` — File work discovered while on <id> (non-blocking provenance)\n- `luuna-missions close <id1> <id2> ...` — Close one or more issues\n\n### Dependencies & Blocking\n- `luuna-missions dep add <issue> <depends-on>` — Add dependency\n- `luuna-missions blocked` — Show all blocked issues\n\n### Labels\n- `luuna-missions label add <id> bug ui` — Add labels to an issue\n- `luuna-missions list --label=bug` — Filter by label\n\n### Sync & Project Health\n- `luuna-missions sync` — Stage and commit .luuna/missions/ changes\n- `luuna-missions doctor` — Check for data integrity issues\n\n### Planning\nUse `luuna-missions plan` when work is large or ambiguous; submit spawns one child seed per step. For small, well-scoped tasks, just `luuna-missions create`.\n\n- `luuna-missions plan prompt <seed-id>` — Emit prompt JSON for the LLM to fill\n- `luuna-missions plan submit <seed-id> --plan <file>` — Validate + spawn children\n- `luuna-missions plan show <pl-id>` — Sections, children, nested sub-plans\n\n## Common Workflows\n\n**Starting work:**\n```bash\nluuna-missions ready                    # Find available work\nluuna-missions show <id>                # Review issue details\nluuna-missions update <id> --claim      # Claim it\n```\n\n**Completing work:**\n```bash\nluuna-missions close <id1> <id2> ...    # Close all completed issues at once\nluuna-missions sync                     # Stage + commit .luuna/missions/\n```\n"
+  "content": "# Missions Workflow Context\n\n> **Context Recovery**: Run `lu tickets prime` after compaction, clear, or new session\n\n# Session Close Protocol\n\nBefore saying \"done\", run this checklist:\n\n```\n[ ] 1. Close completed issues:    lu tickets close <id1> <id2> ...\n[ ] 2. File remaining work:       lu tickets new-issue --title \"...\" --from <id>\n[ ] 3. Run quality gates:         the project's quality gates (tests, lint, typecheck)\n[ ] 4. Commit issue changes:      lu tickets sync\n```\n\nThen push or open a PR as the repo's conventions say.\n\n## Core Rules\n- **Track durable work in missions** (`lu tickets new-issue`, `lu tickets ready`, `lu tickets close`), not markdown task files. In-session checklists (TodoWrite) are fine.\n- **Claim before starting**: `lu tickets update <id> --claim` (atomic; fails if someone else has it)\n- **Never hand-edit `.luuna/missions/*.jsonl`**: `lu tickets` commands lock, validate, and dedup; hand edits skip all three\n\n## Essential Commands\n\n### Finding Work\n- `lu tickets ready` — Show issues ready to work (no blockers)\n- `lu tickets query --status=in_progress` — Active work\n- `lu tickets show-issue <id> [<id2> ...]` — Detailed issue view\n- `lu tickets search <query>` — Full-text search\n\n### Creating & Updating\n- `lu tickets new-issue --title=\"...\" --type=task|bug|feature|epic --priority=2` — New issue (priority 0-4, 0=critical)\n- `lu tickets update <id> --claim --as <agent>` — Claim work atomically (fails if already taken)\n- `lu tickets new-issue --title=\"...\" --from <id>` — File work discovered while on <id> (non-blocking provenance)\n- `lu tickets close <id1> <id2> ...` — Close one or more issues\n\n### Dependencies & Blocking\n- `lu tickets dep add <issue> <depends-on>` — Add dependency\n- `lu tickets blocked` — Show all blocked issues\n\n### Labels\n- `lu tickets label add <id> bug ui` — Add labels to an issue\n- `lu tickets query --label=bug` — Filter by label\n\n### Sync & Project Health\n- `lu tickets sync` — Stage and commit .luuna/missions/ changes\n- `lu tickets doctor` — Check for data integrity issues\n\n### Planning\nUse `lu tickets breakdown` when work is large or ambiguous; submit spawns one child seed per step. For small, well-scoped tasks, just `lu tickets new-issue`.\n\n- `lu tickets breakdown prompt <seed-id>` — Emit prompt JSON for the LLM to fill\n- `lu tickets breakdown submit <seed-id> --plan <file>` — Validate + spawn children\n- `lu tickets breakdown show <pl-id>` — Sections, children, nested sub-plans\n\n## Common Workflows\n\n**Starting work:**\n```bash\nlu tickets ready                    # Find available work\nlu tickets show-issue <id>                # Review issue details\nlu tickets update <id> --claim      # Claim it\n```\n\n**Completing work:**\n```bash\nlu tickets close <id1> <id2> ...    # Close all completed issues at once\nlu tickets sync                     # Stage + commit .luuna/missions/\n```\n"
 }
 "####.as_bytes());
                 assert_eq!(out.stderr, b"");
@@ -309,14 +309,14 @@ pub(super) mod checks {
             "doctor" => {
                 let temp = tempfile::tempdir().unwrap();
                 let out = run(&Invocation::new(temp.path(), ["doctor", "--json"])).unwrap();
-                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"doctor\",\n  \"error\": \"Not in a missions project. Run `luuna-missions init` first.\"\n}\n");
+                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"doctor\",\n  \"error\": \"Not in a missions project. Run `lu tickets init` first.\"\n}\n");
                 assert_eq!(out.stderr, b"");
                 assert_eq!(out.exit_code, 1);
             }
             "sync" => {
                 let temp = tempfile::tempdir().unwrap();
                 let out = run(&Invocation::new(temp.path(), ["sync", "--json"])).unwrap();
-                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"sync\",\n  \"error\": \"Not in a missions project. Run `luuna-missions init` first.\"\n}\n");
+                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"sync\",\n  \"error\": \"Not in a missions project. Run `lu tickets init` first.\"\n}\n");
                 assert_eq!(out.stderr, b"");
                 assert_eq!(out.exit_code, 1);
             }
@@ -327,7 +327,7 @@ pub(super) mod checks {
                     ["migrate-from-beads", "--json"],
                 ))
                 .unwrap();
-                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"migrate-from-beads\",\n  \"error\": \"Not in a missions project. Run `luuna-missions init` first.\"\n}\n");
+                assert_eq!(out.stdout,b"{\n  \"success\": false,\n  \"command\": \"migrate-from-beads\",\n  \"error\": \"Not in a missions project. Run `lu tickets init` first.\"\n}\n");
                 assert_eq!(out.stderr, b"");
                 assert_eq!(out.exit_code, 1);
             }

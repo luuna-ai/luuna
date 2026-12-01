@@ -34,9 +34,9 @@ brew install luuna-ai/luuna/luuna
 luuna-doctor
 lu help
 luuna-runtime --help
-luuna-missions --help
-luuna-atlas --help
-luuna-beacon --help
+lu tickets --help
+lu memory --help
+lu prompts --help
 ```
 
 Upgrade with `brew upgrade luuna`; remove the managed software with

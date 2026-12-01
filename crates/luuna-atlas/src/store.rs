@@ -26,7 +26,7 @@ pub type Record = Object;
 
 /// The first line of every archive file, as the Go tool writes it.
 pub const ARCHIVE_BANNER: &str =
-    "# ARCHIVED — not for active use. Run `luuna-atlas restore <id>` to revive.";
+    "# ARCHIVED — not for active use. Run `lu memory restore <id>` to revive.";
 
 /// How long [`with_file_lock`] waits for a lock before giving up.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -228,7 +228,7 @@ fn with_file_lock_timed<T>(
         }
         if Instant::now() > deadline {
             return Err(AtlasError::Message(format!(
-                "Timed out waiting for lock on {}. If no other luuna-atlas process is running, delete the lock file manually.",
+                "Timed out waiting for lock on {}. If no other lu memory process is running, delete the lock file manually.",
                 lock.display()
             )));
         }
@@ -281,7 +281,7 @@ pub fn resolve_record_id(records: &[Record], id: &str) -> Result<usize> {
     match matches.as_slice() {
         [(index, _)] => Ok(*index),
         [] => Err(AtlasError::Message(format!(
-            "Record \"{id}\" not found. Run `luuna-atlas query` to see record IDs."
+            "Record \"{id}\" not found. Run `lu memory query` to see record IDs."
         ))),
         _ => Err(AtlasError::Message(format!(
             "Ambiguous identifier \"{id}\" matches {} records: {}. Use more characters to disambiguate.",
@@ -752,7 +752,7 @@ mod tests {
         assert_eq!(resolve_record_id(&records, "mx-1234").unwrap(), 1);
         assert_eq!(
             resolve_record_id(&records, "zz").unwrap_err().to_string(),
-            "Record \"zz\" not found. Run `luuna-atlas query` to see record IDs."
+            "Record \"zz\" not found. Run `lu memory query` to see record IDs."
         );
         let both = vec![
             record(r#"{"id":"mx-abc111"}"#),
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(
             result.unwrap_err().to_string(),
             format!(
-                "Timed out waiting for lock on {}. If no other luuna-atlas process is running, delete the lock file manually.",
+                "Timed out waiting for lock on {}. If no other lu memory process is running, delete the lock file manually.",
                 lock.display()
             )
         );
@@ -915,7 +915,7 @@ mod tests {
         );
         assert_eq!(
             text.lines().next().unwrap(),
-            "# ARCHIVED — not for active use. Run `luuna-atlas restore <id>` to revive."
+            "# ARCHIVED — not for active use. Run `lu memory restore <id>` to revive."
         );
         // Reading skips the banner and allows unknown types.
         assert_eq!(read_archive(&path, &registry).unwrap(), records);

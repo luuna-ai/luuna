@@ -96,7 +96,7 @@ mod tests {
         let temp = project();
         let root = temp.path();
         let text = "! b · T b   [High · task] [blocked]\n\
-                    ! e · T e   [Low · task] [blocked] [plan in draft — run luuna-missions plan submit]\n\
+                    ! e · T e   [Low · task] [blocked] [plan in draft — run lu tickets breakdown submit]\n\
                     > k · T k   [High · task] [blocked]\n\
                     \n3 blocked issue(s)\n";
         assert_eq!(go(root, &["blocked"]).0, text);
@@ -141,7 +141,7 @@ mod tests {
         );
         assert_eq!(
             error(&["blocked"]),
-            "Error: Not in a missions project. Run `luuna-missions init` first.\n"
+            "Error: Not in a missions project. Run `lu tickets init` first.\n"
         );
         assert_eq!(
             go(outside.path(), &["blocked", "extra", "--json"]).0,

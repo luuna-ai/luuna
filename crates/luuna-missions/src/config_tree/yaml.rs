@@ -18,10 +18,10 @@
 //!    built.
 //! 3. The same walk runs again and builds the [`TreeValue`].
 //!
-//! The walk follows the approach of `luuna-beacon`'s `config.rs`
+//! The walk follows the approach of `lu prompts`'s `config.rs`
 //! (`Document::read` and `Document::check`, its alias constants and tests);
 //! the code was copied and adapted here, and this crate does not depend on
-//! `luuna-beacon`.
+//! `lu prompts`.
 //!
 //! The alias errors are Go's texts, as [`Error::Command`]. Every other input
 //! yaml.v3 rejects, or that this port cannot show it reads as yaml.v3 does,

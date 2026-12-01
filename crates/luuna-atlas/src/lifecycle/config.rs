@@ -163,7 +163,7 @@ fn execute(a: &mut Action<'_>, args: &[String], flags: &[(String, String)]) -> R
             let file = a.ctx.root.join(".luuna/atlas/config.yaml");
             if !file.exists() {
                 let tick = char::from(96);
-                return Err(message(format!("No .luuna/atlas/ directory found. Run {tick}luuna-atlas init{tick} to set up this project before {tick}luuna-atlas config {action}{tick}.")));
+                return Err(message(format!("No .luuna/atlas/ directory found. Run {tick}lu memory init{tick} to set up this project before {tick}lu memory config {action}{tick}.")));
             }
             validate_path(&parts)?;
             let value = if action == "unset" {

@@ -21,7 +21,7 @@ pub(crate) fn run(a: &mut Action<'_>, args: &[String], options: &Options) -> Res
         } else {
             let tick = char::from(96);
             a.output.exit_code = 1;
-            a.output.stderr.push_str(&format!("{}\n{}\n",a.styled("red",&format!("Error: domain {} not found in config.",records::go_quote(domain))),a.styled("red",&format!("Hint: Run {tick}luuna-atlas add {domain}{tick} to create it, or check {tick}luuna-atlas status{tick} for existing domains."))));
+            a.output.stderr.push_str(&format!("{}\n{}\n",a.styled("red",&format!("Error: domain {} not found in config.",records::go_quote(domain))),a.styled("red",&format!("Hint: Run {tick}lu memory add-domain {domain}{tick} to create it, or check {tick}lu memory status{tick} for existing domains."))));
         }
         return Ok(());
     }

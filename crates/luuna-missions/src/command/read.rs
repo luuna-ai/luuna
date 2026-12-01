@@ -480,7 +480,7 @@ pub(super) fn search(context: &mut Context<'_>, args: &[String]) -> Result<(), F
     let mode = format_mode(&options).map_err(Failure::message)?;
     let Some(query) = options.positionals.first() else {
         return Err(Failure::message(
-            "Usage: luuna-missions search <query> [filters]",
+            "Usage: lu tickets search <query> [filters]",
         ));
     };
     validate_status(options.value("status")).map_err(Failure::message)?;
@@ -543,7 +543,9 @@ pub(super) fn show(context: &mut Context<'_>, args: &[String]) -> Result<(), Fai
     let options = options::parse(args, &["format"], &["json"])?;
     let mode = format_mode(&options).map_err(Failure::message)?;
     if options.positionals.is_empty() {
-        return Err(Failure::message("Usage: luuna-missions show <id> [ids...]"));
+        return Err(Failure::message(
+            "Usage: lu tickets show-issue <id> [ids...]",
+        ));
     }
     let store = context.store()?;
     let tickets = store.read_tickets()?;
@@ -555,7 +557,7 @@ pub(super) fn show(context: &mut Context<'_>, args: &[String]) -> Result<(), Fai
             if id.starts_with("pl-") {
                 if mode != "markdown" && mode != "json" {
                     context.exit_code = 1;
-                    context.stderr.extend_from_slice(format!("✗ luuna-missions show {id}: --format {mode} is not supported for plan ids; pass --json or use 'luuna-missions plan show {id}'\n").as_bytes());
+                    context.stderr.extend_from_slice(format!("✗ lu tickets show-issue {id}: --format {mode} is not supported for plan ids; pass --json or use 'lu tickets breakdown show {id}'\n").as_bytes());
                     return Ok(());
                 }
                 let mut invocation = context.invocation.clone();
@@ -600,7 +602,7 @@ pub(super) fn show(context: &mut Context<'_>, args: &[String]) -> Result<(), Fai
         } else {
             let message = if id.starts_with("pl-") {
                 format!(
-                    "Plan id {id} not supported in multi-id 'luuna-missions show'; run 'luuna-missions plan show {id}' instead"
+                    "Plan id {id} not supported in multi-id 'lu tickets show-issue'; run 'lu tickets breakdown show {id}' instead"
                 )
             } else {
                 format!("Issue not found: {id}")
@@ -758,7 +760,7 @@ mod tests {
         assert_eq!(text(&outcome.stdout), "a\n");
         assert_eq!(
             text(&outcome.stderr),
-            "✗ pl-2: Plan id pl-2 not supported in multi-id 'luuna-missions show'; run 'luuna-missions plan show pl-2' instead\n✗ zz: Issue not found: zz\n"
+            "✗ pl-2: Plan id pl-2 not supported in multi-id 'lu tickets show-issue'; run 'lu tickets breakdown show pl-2' instead\n✗ zz: Issue not found: zz\n"
         );
     }
 
@@ -783,11 +785,8 @@ mod tests {
                 "Invalid --sort value: x. Valid: priority|created|updated|id",
             ),
             (&["list", "x"], "too many arguments for 'list'"),
-            (
-                &["search"],
-                "Usage: luuna-missions search <query> [filters]",
-            ),
-            (&["show"], "Usage: luuna-missions show <id> [ids...]"),
+            (&["search"], "Usage: lu tickets search <query> [filters]"),
+            (&["show"], "Usage: lu tickets show-issue <id> [ids...]"),
         ] {
             let outcome = go(temp.path(), args).unwrap();
             assert_eq!(outcome.exit_code, 1, "{args:?}");

@@ -1008,7 +1008,7 @@ pub async fn import_project(
     if state.components.is_none() && !(export.memory.is_empty() && export.prompts.is_empty()) {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the export carries memory or prompts, and the pinned component toolchain is unavailable; run npm run components:setup and restart the runtime before importing".into(),
+            "the export carries memory or prompts, and this runtime was started without the Missions, Atlas and Beacon libraries; restart it with the luuna-runtime build before importing".into(),
         ));
     }
     let mut observations = Vec::new();

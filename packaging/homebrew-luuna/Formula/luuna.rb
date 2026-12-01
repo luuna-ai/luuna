@@ -19,9 +19,9 @@ class Luuna < Formula
     system "cargo", "build", "--locked", "--release", "-p", "luuna-runtime", "-p", "luuna-tui", "-p", "luuna-sandbox"
     (libexec/"bin").install "target/release/luuna-runtime", "target/release/luuna-tui", "target/release/luuna-sbx"
 
-    # The terminal client answers to its own names and to the component names
-    # (ADR 0053): each is a link to the one executable.
-    %w[lu luuna luuna-missions lms lm luuna-atlas lat la luuna-beacon lbc lb].each do |command|
+    # The terminal client's two names; the component commands are `lu tickets|memory|prompts`
+    # (ADR 0076, 0078).
+    %w[lu luuna].each do |command|
       bin.install_symlink libexec/"bin/luuna-tui" => command
     end
     bin.install_symlink libexec/"bin/luuna-runtime" => "luuna-runtime"
@@ -32,8 +32,8 @@ class Luuna < Formula
   test do
     assert_match(/usage|commands|help/i, shell_output("#{bin}/lu help 2>&1", 0))
     assert_predicate bin/"luuna-runtime", :executable?
-    %w[luuna-missions lms lm luuna-atlas lat la luuna-beacon lbc lb].each do |command|
-      assert_match(/usage|commands|help/i, shell_output("#{bin}/#{command} --help 2>&1", 0))
+    %w[tickets memory prompts].each do |group|
+      assert_match(/usage|commands|help/i, shell_output("#{bin}/lu #{group} --help 2>&1", 0))
     end
     assert_match "Luuna CLI installation check", shell_output("#{bin}/luuna-doctor 2>&1", 0)
   end

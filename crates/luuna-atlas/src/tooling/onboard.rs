@@ -100,15 +100,21 @@ pub(super) fn write(path: &Path, content: &str) -> Result<()> {
     crate::commands::write_file(path, &super::text_bytes::decode(content))
 }
 const HEADER: &str = "## Project Expertise (Atlas)";
-const TAIL:&str="luuna-atlas validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
+const TAIL:&str="lu memory validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
+const LEGACY_TAIL:&str="luuna-atlas validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"";
 pub(super) fn legacy(content: &str, section: &str) -> Result<String> {
     let Some(start) = content.find(HEADER) else {
         return Ok(content.into());
     };
-    let Some(tail) = content[start..].find(TAIL) else {
+    // Sections written before ADR 0078 end with the same command under its old name.
+    let found = [TAIL, LEGACY_TAIL]
+        .iter()
+        .filter_map(|t| content[start..].find(t).map(|at| (at, t.len())))
+        .min();
+    let Some((tail, length)) = found else {
         return Err(message("Refusing to replace unbounded legacy onboarding section: closing command/fence missing; unrelated instructions could be lost."));
     };
-    let tail_end = start + tail + TAIL.len();
+    let tail_end = start + tail + length;
     let fence = String::from_utf8(vec![96; 3]).unwrap();
     let Some(end) = content[tail_end..].find(&fence) else {
         return Err(message("Refusing to replace unbounded legacy onboarding section: closing fence missing; unrelated instructions could be lost."));
@@ -156,7 +162,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         read(&path)?
     };
     let current =
-        has_marker_section(&content) && content.contains("<!-- atlas-onboard:v0.11.0 -->");
+        has_marker_section(&content) && content.contains("<!-- atlas-onboard:v0.11.0-lu -->");
     let check = boolean(flags, "check");
     let mut next = content.clone();
     let action = if check {
@@ -202,7 +208,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         o.insert("action", action);
         a.json("onboard", o)
     } else {
-        let text=match (check,action){(true,"not_installed")=>format!("Atlas snippet is not installed in {name}."),(true,"up_to_date")=>format!("Atlas snippet in {name} is up to date."),(true,"outdated")=>format!("Atlas snippet in {name} is outdated. Run `luuna-atlas onboard` to update."),(true,"legacy")=>format!("Atlas snippet in {name} uses legacy format (no markers). Run `luuna-atlas onboard` to migrate."),(false,"created")=>format!("Atlas onboarding snippet written to {name}."),(false,"appended")=>format!("Atlas onboarding snippet appended to {name}."),(false,"updated")=>format!("Atlas onboarding snippet updated in {name}."),(false,"migrated")=>format!("Atlas onboarding snippet migrated to marker format in {name}."),_=>format!("Atlas snippet in {name} is already up to date. No changes made.")};
+        let text=match (check,action){(true,"not_installed")=>format!("Atlas snippet is not installed in {name}."),(true,"up_to_date")=>format!("Atlas snippet in {name} is up to date."),(true,"outdated")=>format!("Atlas snippet in {name} is outdated. Run `lu memory onboard` to update."),(true,"legacy")=>format!("Atlas snippet in {name} uses legacy format (no markers). Run `lu memory onboard` to migrate."),(false,"created")=>format!("Atlas onboarding snippet written to {name}."),(false,"appended")=>format!("Atlas onboarding snippet appended to {name}."),(false,"updated")=>format!("Atlas onboarding snippet updated in {name}."),(false,"migrated")=>format!("Atlas onboarding snippet migrated to marker format in {name}."),_=>format!("Atlas snippet in {name} is already up to date. No changes made.")};
         let color = if (check && action != "up_to_date") || (!check && action == "up_to_date") {
             "yellow"
         } else {
@@ -213,7 +219,7 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
             a.human(a.styled(
                 "yellow",
                 &format!(
-                    "Warning: luuna-atlas snippet also found in: {}",
+                    "Warning: lu memory snippet also found in: {}",
                     found[1..].join(", ")
                 ),
             ));

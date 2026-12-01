@@ -150,7 +150,7 @@ pub(crate) fn run(
                 CommandOutput::failure("init", &format!("Config error: {error}"))
             } else {
                 let tick = char::from(96);
-                CommandOutput::plain_failure(&format!("Config error: {error}\nEdit .luuna/atlas/config.yaml to resolve, or run {tick}luuna-atlas doctor{tick} for details."))
+                CommandOutput::plain_failure(&format!("Config error: {error}\nEdit .luuna/atlas/config.yaml to resolve, or run {tick}lu memory doctor{tick} for details."))
             };
             return commands::with_notice(notice, out);
         }
@@ -298,7 +298,7 @@ pub(crate) fn retry(
 ) -> String {
     let flags = &options.flags;
     let quote = |s: &str| crate::json::to_compact_string(&Value::from(s)).unwrap();
-    let mut parts = vec!["luuna-atlas record".into(), domain.into()];
+    let mut parts = vec!["lu memory record".into(), domain.into()];
     if !content.is_empty() {
         parts.push(quote(content));
     }
@@ -662,7 +662,7 @@ fn record(a: &mut Action<'_>, domain: &str, options: &RecordOptions) -> Result<(
     let force = boolean(flags, "force");
     if let Some(index) = duplicate.filter(|_| !is_named(&def)) {
         let id = id_text(&existing[index], &format!("#{}", index + 1));
-        return Err(message(format!("duplicate {typ} already exists in {domain} ({id}); not recorded. If it helped, confirm it instead: luuna-atlas outcome {domain} {id} --status success")));
+        return Err(message(format!("duplicate {typ} already exists in {domain} ({id}); not recorded. If it helped, confirm it instead: lu memory outcome {domain} {id} --status success")));
     }
     let mut warnings = Vec::new();
     let mut quality_warnings = Vec::new();
@@ -856,7 +856,7 @@ fn near_message(domain: &str, near: &[records::NearDuplicate]) -> String {
         ));
     }
     let id = id_text(&near[0].record, "<id>");
-    lines.push(format!("Replace it: add --supersedes {id}. Update it: luuna-atlas edit {domain} {id}. Confirm it helped: luuna-atlas outcome {domain} {id} --status success. Record anyway: add --force."));
+    lines.push(format!("Replace it: add --supersedes {id}. Update it: lu memory edit {domain} {id}. Confirm it helped: lu memory outcome {domain} {id} --status success. Record anyway: add --force."));
     lines.join("\n")
 }
 

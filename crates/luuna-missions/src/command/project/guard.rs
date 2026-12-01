@@ -55,8 +55,8 @@ pub(super) fn run(c: &mut Context<'_>, args: &[String]) -> Result<(), Failure> {
     {
         return Ok(());
     }
-    let advice=match file.as_str(){"issues.jsonl"=>"luuna-missions create / luuna-missions update / luuna-missions close / luuna-missions dep / luuna-missions label","plans.jsonl"=>"luuna-missions plan (submit / edit / adopt / reorder)","templates.jsonl"=>"luuna-missions tpl",_=>"the luuna-missions CLI"};
-    let reason=format!("missions: do not edit .luuna/missions/{file} by hand; use {advice} (luuna-missions commands lock, validate, and dedup the store).");
+    let advice=match file.as_str(){"issues.jsonl"=>"lu tickets new-issue / lu tickets update / lu tickets close / lu tickets dep / lu tickets label","plans.jsonl"=>"lu tickets breakdown (submit / edit / adopt / reorder)","templates.jsonl"=>"lu tickets issue-templates",_=>"the lu tickets commands"};
+    let reason=format!("missions: do not edit .luuna/missions/{file} by hand; use {advice} (lu tickets commands lock, validate, and dedup the store).");
     c.stdout.extend_from_slice(b"{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":");
     json::quote(&mut c.stdout, &reason, false);
     c.stdout.extend_from_slice(b"}}\n");

@@ -259,7 +259,7 @@ pub(crate) mod checks {
                 assert!(matches!(result, Err(Error::NotInProject)), "{result:?}");
                 assert_eq!(
                     result.unwrap_err().to_string(),
-                    "Not in a missions project. Run `luuna-missions init` first."
+                    "Not in a missions project. Run `lu tickets init` first."
                 );
                 assert_eq!(notices, migrated_notice(root), "{case:?}");
                 let moved = fs::symlink_metadata(root.join(MISSIONS_DIR)).unwrap();

@@ -112,7 +112,7 @@
         ]
       }
     ],
-    "help": "Luuna Atlas v0.11.0 — Structured expertise management\n\nUsage: luuna-atlas <command> [options]\n\nCommands:\n  init                Initialize .luuna/atlas/ in the current project\n  add <domain>        Add a new expertise domain\n  record [options] <domain> [content]  Record an expertise record\n  edit [options] <domain> <id>  Edit an existing expertise record\n  query [options] [domain]  Query expertise records\n  setup [options] [provider]  Set up luuna-atlas integration for a specific agent provider\n  prime [options] [domains...]  Generate a priming prompt from expertise records\n  hook                Claude Code PreToolUse handler (installed by `luuna-atlas setup claude`): injects file-anchored records, denies hand edits of .luuna/atlas/expertise/*.jsonl; reads hook JSON on stdin\n  onboard [options]   Generate or update a CLAUDE.md/AGENTS.md snippet pointing to luuna-atlas prime\n  status              Show status of expertise records\n  validate            Validate expertise records against schemas\n  prune [options]     Soft-archive (default) or hard-delete stale records, plus tier-demote superseded ones\n  archive [options] <domain> [id]  Soft-archive one or more live records (symmetric to `luuna-atlas restore`; pairs with `luuna-atlas prune` for bulk decay)\n  restore <id>        Restore a soft-archived record from .luuna/atlas/archive/ back to live expertise\n  search [options] [query]  Search expertise records across domains\n  show <ids...>       Show full record bodies by ID (the detail behind `luuna-atlas prime`'s index)\n  stale [domains...]  List records that look stale: anchors changed since the evidence commit, missing anchors, or past shelf life unconfirmed\n  rank [options] [domain]  Rank records by confirmation-frequency score (highest first)\n  outcome [options] <domain> <id>  Append an outcome to an existing expertise record\n  doctor [options]    Run health checks on expertise records\n  ready [options]     Show recently added or updated expertise records\n  sync [options]      Validate, stage, and commit .luuna/atlas/ changes\n  delete [options] <domain> [id]  Delete an expertise record or multiple records in bulk\n  delete-domain [options] <domain>  Delete an expertise domain and its expertise file\n  move [options] <source-domain> <id> <target-domain>  Move a record from one domain to another, preserving its ID and metadata\n  learn [options]     Show changed files and suggest domains for recording learnings\n  compact [options] [domain]  Compact records: analyze candidates or apply a compaction\n  config              Read and write .luuna/atlas/config.yaml\n  diff [options]      Show expertise record changes since a git ref\n  upgrade [options]   Upgrade Luuna Atlas after publication\n  completions <shell>  Output shell completion script (bash, zsh, fish)\n  audit [options]     Audit corpus health (evidence coverage, rule density, floaters, per-domain mix)\n\nOptions:\n  -v, --version       Print version\n  --json              Output as structured JSON\n  -q, --quiet         Suppress non-error output\n  --verbose           Show full details in output\n  --timing            Print execution time to stderr\n  --allow-unknown-types  tolerate on-disk records of unregistered types (worktree/CI lag escape hatch)\n  --allow-domain-mismatch  tolerate records that violate per-domain allowed_types/required_fields (escape hatch for record/validate; ignored by sync)\n  --format <format>   output format for record-rendering commands (prime, query, search) (choices: \"markdown\", \"compact\", \"xml\", \"plain\")\n  -h, --help          display help for command\n\nRun 'luuna-atlas <command> --help' for command-specific help.\n",
+    "help": "Luuna Atlas v0.11.0 — Structured expertise management\n\nUsage: lu memory <verb> [options]\n\nCommands:\n  init                Initialize .luuna/atlas/ in the current project\n  add <domain>        Add a new expertise domain\n  record [options] <domain> [content]  Record an expertise record\n  edit [options] <domain> <id>  Edit an existing expertise record\n  query [options] [domain]  Query expertise records\n  setup [options] [provider]  Set up luuna-atlas integration for a specific agent provider\n  prime [options] [domains...]  Generate a priming prompt from expertise records\n  hook                Claude Code PreToolUse handler (installed by `lu memory setup claude`): injects file-anchored records, denies hand edits of .luuna/atlas/expertise/*.jsonl; reads hook JSON on stdin\n  onboard [options]   Generate or update a CLAUDE.md/AGENTS.md snippet pointing to lu memory prime\n  status              Show status of expertise records\n  validate            Validate expertise records against schemas\n  prune [options]     Soft-archive (default) or hard-delete stale records, plus tier-demote superseded ones\n  archive [options] <domain> [id]  Soft-archive one or more live records (symmetric to `lu memory restore`; pairs with `lu memory prune` for bulk decay)\n  restore <id>        Restore a soft-archived record from .luuna/atlas/archive/ back to live expertise\n  search [options] [query]  Search expertise records across domains\n  show <ids...>       Show full record bodies by ID (the detail behind `lu memory prime`'s index)\n  stale [domains...]  List records that look stale: anchors changed since the evidence commit, missing anchors, or past shelf life unconfirmed\n  rank [options] [domain]  Rank records by confirmation-frequency score (highest first)\n  outcome [options] <domain> <id>  Append an outcome to an existing expertise record\n  doctor [options]    Run health checks on expertise records\n  ready [options]     Show recently added or updated expertise records\n  sync [options]      Validate, stage, and commit .luuna/atlas/ changes\n  delete [options] <domain> [id]  Delete an expertise record or multiple records in bulk\n  delete-domain [options] <domain>  Delete an expertise domain and its expertise file\n  move [options] <source-domain> <id> <target-domain>  Move a record from one domain to another, preserving its ID and metadata\n  learn [options]     Show changed files and suggest domains for recording learnings\n  compact [options] [domain]  Compact records: analyze candidates or apply a compaction\n  config              Read and write .luuna/atlas/config.yaml\n  diff [options]      Show expertise record changes since a git ref\n  upgrade [options]   Upgrade Luuna Atlas after publication\n  completions <shell>  Output shell completion script (bash, zsh, fish)\n  audit [options]     Audit corpus health (evidence coverage, rule density, floaters, per-domain mix)\n\nOptions:\n  -v, --version       Print version\n  --json              Output as structured JSON\n  -q, --quiet         Suppress non-error output\n  --verbose           Show full details in output\n  --timing            Print execution time to stderr\n  --allow-unknown-types  tolerate on-disk records of unregistered types (worktree/CI lag escape hatch)\n  --allow-domain-mismatch  tolerate records that violate per-domain allowed_types/required_fields (escape hatch for record/validate; ignored by sync)\n  --format <format>   output format for record-rendering commands (prime, query, search) (choices: \"markdown\", \"compact\", \"xml\", \"plain\")\n  -h, --help          display help for command\n\nRun 'lu memory <verb> --help' for command-specific help.\n",
     "commands": [
       {
         "name": "init",
@@ -512,7 +512,7 @@
             "mandatory": false
           }
         ],
-        "help": "record v0.11.0 — Structured expertise management\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>       record type (choices: \"convention\", \"pattern\", \"failure\", \"decision\", \"reference\", \"guide\")\n  --classification <classification>  classification level (choices: \"foundational\", \"tactical\", \"observational\", default: \"tactical\")\n  --name <name>       name of the convention or pattern\n  --content <content>  content for convention records (explicit flag wins over positional [content])\n  --description <description>  description of the record\n  --resolution <resolution>  resolution for failure records\n  --title <title>     title for decision records\n  --rationale <rationale>  rationale for decision records\n  --files <files>     related files (comma-separated)\n  --dir-anchor <path>  repo-relative directory the record applies to (repeatable; auto-populated from changed files when omitted) (default: [])\n  --tags <tags>       comma-separated tags\n  --evidence-commit <commit>  evidence: commit hash (auto-populated from git if omitted)\n  --evidence-issue <issue>  evidence: issue reference\n  --evidence-file <file>  evidence: file path\n  --evidence-bead <bead>  evidence: bead ID\n  --evidence-missions <id>  evidence: missions issue ID\n  --evidence-gh <ref>  evidence: GitHub issue or PR reference\n  --evidence-linear <ticket>  evidence: Linear ticket reference\n  --relates-to <ids>  comma-separated record IDs this relates to\n  --supersedes <ids>  comma-separated record IDs this supersedes\n  --outcome-status <status>  outcome status (choices: \"success\", \"failure\", \"partial\")\n  --outcome-duration <ms>  outcome duration in milliseconds\n  --outcome-test-results <text>  outcome test results summary\n  --outcome-agent <agent>  outcome agent name\n  --force             force recording even if duplicate exists\n  --stdin             read JSON record(s) from stdin (single object or array)\n  --batch <file>      read JSON record(s) from file (single object or array)\n  --dry-run           preview what would be recorded without writing\n  -h, --help          display help for command\n\nRun 'record <command> --help' for command-specific help.\n\nRequired fields per record type:\n  convention   --content (or positional [content])\n  pattern      --name, --description (or [content])\n  failure      --description, --resolution\n  decision     --title, --rationale\n  reference    --name, --description (or [content])\n  guide        --name, --description (or [content])\n\n--description alone works for every type except failure (needs --resolution):\nit fills convention content, a derived pattern/reference/guide name, and a\ndecision title (first sentence) + rationale. Explicit flags win.\n\nBatch recording examples:\n  luuna-atlas record cli --batch records.json\n  luuna-atlas record cli --batch records.json --dry-run\n  echo '[{\"type\":\"convention\",\"content\":\"test\"}]' > batch.json && luuna-atlas record cli --batch batch.json\n\n",
+        "help": "record v0.11.0 — Structured expertise management\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>       record type (choices: \"convention\", \"pattern\", \"failure\", \"decision\", \"reference\", \"guide\")\n  --classification <classification>  classification level (choices: \"foundational\", \"tactical\", \"observational\", default: \"tactical\")\n  --name <name>       name of the convention or pattern\n  --content <content>  content for convention records (explicit flag wins over positional [content])\n  --description <description>  description of the record\n  --resolution <resolution>  resolution for failure records\n  --title <title>     title for decision records\n  --rationale <rationale>  rationale for decision records\n  --files <files>     related files (comma-separated)\n  --dir-anchor <path>  repo-relative directory the record applies to (repeatable; auto-populated from changed files when omitted) (default: [])\n  --tags <tags>       comma-separated tags\n  --evidence-commit <commit>  evidence: commit hash (auto-populated from git if omitted)\n  --evidence-issue <issue>  evidence: issue reference\n  --evidence-file <file>  evidence: file path\n  --evidence-bead <bead>  evidence: bead ID\n  --evidence-missions <id>  evidence: missions issue ID\n  --evidence-gh <ref>  evidence: GitHub issue or PR reference\n  --evidence-linear <ticket>  evidence: Linear ticket reference\n  --relates-to <ids>  comma-separated record IDs this relates to\n  --supersedes <ids>  comma-separated record IDs this supersedes\n  --outcome-status <status>  outcome status (choices: \"success\", \"failure\", \"partial\")\n  --outcome-duration <ms>  outcome duration in milliseconds\n  --outcome-test-results <text>  outcome test results summary\n  --outcome-agent <agent>  outcome agent name\n  --force             force recording even if duplicate exists\n  --stdin             read JSON record(s) from stdin (single object or array)\n  --batch <file>      read JSON record(s) from file (single object or array)\n  --dry-run           preview what would be recorded without writing\n  -h, --help          display help for command\n\nRun 'record <command> --help' for command-specific help.\n\nRequired fields per record type:\n  convention   --content (or positional [content])\n  pattern      --name, --description (or [content])\n  failure      --description, --resolution\n  decision     --title, --rationale\n  reference    --name, --description (or [content])\n  guide        --name, --description (or [content])\n\n--description alone works for every type except failure (needs --resolution):\nit fills convention content, a derived pattern/reference/guide name, and a\ndecision title (first sentence) + rationale. Explicit flags win.\n\nBatch recording examples:\n  lu memory record cli --batch records.json\n  lu memory record cli --batch records.json --dry-run\n  echo '[{\"type\":\"convention\",\"content\":\"test\"}]' > batch.json && lu memory record cli --batch batch.json\n\n",
         "commands": []
       },
       {
@@ -871,7 +871,7 @@
             "long": "--hooks",
             "name": "hooks",
             "attribute": "hooks",
-            "description": "install a pre-commit git hook running luuna-atlas validate",
+            "description": "install a pre-commit git hook running lu memory validate",
             "required": false,
             "optional": false,
             "variadic": false,
@@ -891,7 +891,7 @@
             "mandatory": false
           }
         ],
-        "help": "setup v0.11.0 — Structured expertise management\n\nUsage: setup <command> [options]\n\nOptions:\n  --check             verify provider integration is installed\n  --remove            remove provider integration\n  --hooks             install a pre-commit git hook running luuna-atlas validate\n  --list              list discovered providers (built-in, .luuna/atlas/recipes/, luuna-atlas-recipe-* npm)\n  -h, --help          display help for command\n\nRun 'setup <command> --help' for command-specific help.\n",
+        "help": "setup v0.11.0 — Structured expertise management\n\nUsage: setup <command> [options]\n\nOptions:\n  --check             verify provider integration is installed\n  --remove            remove provider integration\n  --hooks             install a pre-commit git hook running lu memory validate\n  --list              list discovered providers (built-in, .luuna/atlas/recipes/, luuna-atlas-recipe-* npm)\n  -h, --help          display help for command\n\nRun 'setup <command> --help' for command-specific help.\n",
         "commands": []
       },
       {
@@ -1068,7 +1068,7 @@
       },
       {
         "name": "hook",
-        "description": "Claude Code PreToolUse handler (installed by `luuna-atlas setup claude`): injects file-anchored records, denies hand edits of .luuna/atlas/expertise/*.jsonl; reads hook JSON on stdin",
+        "description": "Claude Code PreToolUse handler (installed by `lu memory setup claude`): injects file-anchored records, denies hand edits of .luuna/atlas/expertise/*.jsonl; reads hook JSON on stdin",
         "hidden": false,
         "arguments": [],
         "options": [],
@@ -1077,7 +1077,7 @@
       },
       {
         "name": "onboard",
-        "description": "Generate or update a CLAUDE.md/AGENTS.md snippet pointing to luuna-atlas prime",
+        "description": "Generate or update a CLAUDE.md/AGENTS.md snippet pointing to lu memory prime",
         "hidden": false,
         "arguments": [],
         "options": [
@@ -1216,7 +1216,7 @@
       },
       {
         "name": "archive",
-        "description": "Soft-archive one or more live records (symmetric to `luuna-atlas restore`; pairs with `luuna-atlas prune` for bulk decay)",
+        "description": "Soft-archive one or more live records (symmetric to `lu memory restore`; pairs with `lu memory prune` for bulk decay)",
         "hidden": false,
         "arguments": [
           {
@@ -1450,7 +1450,7 @@
       },
       {
         "name": "show",
-        "description": "Show full record bodies by ID (the detail behind `luuna-atlas prime`'s index)",
+        "description": "Show full record bodies by ID (the detail behind `lu memory prime`'s index)",
         "hidden": false,
         "arguments": [
           {
@@ -2107,7 +2107,7 @@
         "hidden": false,
         "arguments": [],
         "options": [],
-        "help": "config v0.11.0 — Structured expertise management\n\nUsage: config <command> [options]\n\nCommands:\n  schema              Emit AtlasConfig JSON Schema for schema-driven configuration UIs\n  show [options]      Emit the effective AtlasConfig as JSON. Pass --path to read a single knob; falls back to the schema default when the knob is unset.\n  set <path> <value>  Set a config knob via dot-notation path. <value> is YAML-parsed (so booleans, numbers, lists, and objects all work uniformly). The full resulting config is validated against the schema before atomic write under a file lock; invalid values are rejected with a schema-referenced error. Last-writer-wins semantics under concurrent writes — re-read via `luuna-atlas config show` after every write.\n  unset <path>        Remove a config knob via dot-notation path so subsequent reads fall back to the schema default. Empty parent objects along the unset path are pruned when the schema allows the parent to be omitted; required-field removals are rejected with a schema-referenced error (use `luuna-atlas config set` to override). Idempotent — unsetting a never-set path is a silent no-op. Atomic write under a file lock.\n  help [command]      display help for command\n\nOptions:\n  -h, --help          display help for command\n\nRun 'config <command> --help' for command-specific help.\n",
+        "help": "config v0.11.0 — Structured expertise management\n\nUsage: config <command> [options]\n\nCommands:\n  schema              Emit AtlasConfig JSON Schema for schema-driven configuration UIs\n  show [options]      Emit the effective AtlasConfig as JSON. Pass --path to read a single knob; falls back to the schema default when the knob is unset.\n  set <path> <value>  Set a config knob via dot-notation path. <value> is YAML-parsed (so booleans, numbers, lists, and objects all work uniformly). The full resulting config is validated against the schema before atomic write under a file lock; invalid values are rejected with a schema-referenced error. Last-writer-wins semantics under concurrent writes — re-read via `lu memory config show` after every write.\n  unset <path>        Remove a config knob via dot-notation path so subsequent reads fall back to the schema default. Empty parent objects along the unset path are pruned when the schema allows the parent to be omitted; required-field removals are rejected with a schema-referenced error (use `lu memory config set` to override). Idempotent — unsetting a never-set path is a silent no-op. Atomic write under a file lock.\n  help [command]      display help for command\n\nOptions:\n  -h, --help          display help for command\n\nRun 'config <command> --help' for command-specific help.\n",
         "commands": [
           {
             "name": "schema",
@@ -2142,7 +2142,7 @@
           },
           {
             "name": "set",
-            "description": "Set a config knob via dot-notation path. <value> is YAML-parsed (so booleans, numbers, lists, and objects all work uniformly). The full resulting config is validated against the schema before atomic write under a file lock; invalid values are rejected with a schema-referenced error. Last-writer-wins semantics under concurrent writes — re-read via `luuna-atlas config show` after every write.",
+            "description": "Set a config knob via dot-notation path. <value> is YAML-parsed (so booleans, numbers, lists, and objects all work uniformly). The full resulting config is validated against the schema before atomic write under a file lock; invalid values are rejected with a schema-referenced error. Last-writer-wins semantics under concurrent writes — re-read via `lu memory config show` after every write.",
             "hidden": false,
             "arguments": [
               {
@@ -2162,7 +2162,7 @@
           },
           {
             "name": "unset",
-            "description": "Remove a config knob via dot-notation path so subsequent reads fall back to the schema default. Empty parent objects along the unset path are pruned when the schema allows the parent to be omitted; required-field removals are rejected with a schema-referenced error (use `luuna-atlas config set` to override). Idempotent — unsetting a never-set path is a silent no-op. Atomic write under a file lock.",
+            "description": "Remove a config knob via dot-notation path so subsequent reads fall back to the schema default. Empty parent objects along the unset path are pruned when the schema allows the parent to be omitted; required-field removals are rejected with a schema-referenced error (use `lu memory config set` to override). Idempotent — unsetting a never-set path is a silent no-op. Atomic write under a file lock.",
             "hidden": false,
             "arguments": [
               {
@@ -2322,7 +2322,7 @@
   "configSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "Atlas Configuration",
-    "description": "Schema for .luuna/atlas/config.yaml. Mirrors the AtlasConfig TypeScript interface in src/schemas/config.ts. Consumers (e.g. the Luuna desktop) render generic configuration UIs against this schema via `luuna-atlas config schema --json`.",
+    "description": "Schema for .luuna/atlas/config.yaml. Mirrors the AtlasConfig TypeScript interface in src/schemas/config.ts. Consumers (e.g. the Luuna desktop) render generic configuration UIs against this schema via `lu memory config schema --json`.",
     "type": "object",
     "required": [
       "version",
@@ -2340,7 +2340,7 @@
       "domains": {
         "type": "object",
         "title": "Domains",
-        "description": "Per-domain configuration keyed by domain name. Empty object is valid (a fresh project starts with no declared domains; `luuna-atlas record` auto-creates them).",
+        "description": "Per-domain configuration keyed by domain name. Empty object is valid (a fresh project starts with no declared domains; `lu memory record` auto-creates them).",
         "additionalProperties": {
           "type": "object",
           "title": "Domain configuration",
@@ -2382,7 +2382,7 @@
           "warn_entries": {
             "type": "integer",
             "title": "Warn threshold",
-            "description": "Threshold at which `luuna-atlas record` prints a 'consider compacting' warning.",
+            "description": "Threshold at which `lu memory record` prints a 'consider compacting' warning.",
             "minimum": 1,
             "default": 150
           },
@@ -2409,7 +2409,7 @@
           "shelf_life": {
             "type": "object",
             "title": "Shelf life (days)",
-            "description": "How long records of each classification remain in primary expertise before `luuna-atlas prune` considers them stale. `foundational` records are permanent and are not listed here.",
+            "description": "How long records of each classification remain in primary expertise before `lu memory prune` considers them stale. `foundational` records are permanent and are not listed here.",
             "properties": {
               "tactical": {
                 "type": "integer",
@@ -2441,7 +2441,7 @@
       "prime": {
         "type": "object",
         "title": "Prime defaults",
-        "description": "Defaults applied when `luuna-atlas prime` is invoked without overriding flags.",
+        "description": "Defaults applied when `lu memory prime` is invoked without overriding flags.",
         "properties": {
           "default_mode": {
             "type": "string",
@@ -2492,7 +2492,7 @@
           "session_close": {
             "type": "object",
             "title": "Session-close footer",
-            "description": "Footer appended after `luuna-atlas prime` (and the embedded snippet emitted by `luuna-atlas setup` / `luuna-atlas onboard`). `style` selects a built-in preset; `custom` overrides the preset with verbatim prose.",
+            "description": "Footer appended after `lu memory prime` (and the embedded snippet emitted by `lu memory setup` / `lu memory onboard`). `style` selects a built-in preset; `custom` overrides the preset with verbatim prose.",
             "properties": {
               "style": {
                 "type": "string",
@@ -2509,7 +2509,7 @@
               "custom": {
                 "type": "string",
                 "title": "Custom override",
-                "description": "Verbatim prose to emit in place of the preset. Wins over `style` when both are set; the embedded variant (used by `luuna-atlas setup` / `luuna-atlas onboard`) is also overridden."
+                "description": "Verbatim prose to emit in place of the preset. Wins over `style` when both are set; the embedded variant (used by `lu memory setup` / `lu memory onboard`) is also overridden."
               }
             },
             "additionalProperties": false
@@ -2520,7 +2520,7 @@
       "search": {
         "type": "object",
         "title": "Search tuning",
-        "description": "Knobs that tune `luuna-atlas search` / `luuna-atlas rank` ranking.",
+        "description": "Knobs that tune `lu memory search` / `lu memory rank` ranking.",
         "properties": {
           "boost_factor": {
             "type": "number",
@@ -2586,7 +2586,7 @@
             "summary": {
               "type": "string",
               "title": "Summary template",
-              "description": "Compact-line summary template used by `luuna-atlas prime`."
+              "description": "Compact-line summary template used by `lu memory prime`."
             },
             "extracts_files": {
               "type": "boolean",
@@ -2601,7 +2601,7 @@
             "compact": {
               "type": "string",
               "title": "Compact strategy",
-              "description": "How `luuna-atlas compact` collapses duplicates of this type.",
+              "description": "How `lu memory compact` collapses duplicates of this type.",
               "enum": [
                 "concat",
                 "merge_outcomes",
@@ -2612,7 +2612,7 @@
             "section_title": {
               "type": "string",
               "title": "Section title",
-              "description": "Heading used when grouping this type in `luuna-atlas prime` output."
+              "description": "Heading used when grouping this type in `lu memory prime` output."
             },
             "aliases": {
               "type": "object",
@@ -2632,12 +2632,12 @@
       "decay": {
         "type": "object",
         "title": "Decay knobs",
-        "description": "Configuration for tier-demotion behavior in `luuna-atlas prune`. Currently only `anchor_validity` is wired; `weight` is reserved for the future fitness blend.",
+        "description": "Configuration for tier-demotion behavior in `lu memory prune`. Currently only `anchor_validity` is wired; `weight` is reserved for the future fitness blend.",
         "properties": {
           "anchor_validity": {
             "type": "object",
             "title": "Anchor-validity decay",
-            "description": "Tier-demotion knobs for `luuna-atlas prune --check-anchors`. A record decays one tier per pass when its file/dir anchors stop resolving and `valid_fraction` drops below `threshold`, provided the record is older than `grace_days`. Records with zero anchors are exempt (absence means 'applies globally').",
+            "description": "Tier-demotion knobs for `lu memory prune --check-anchors`. A record decays one tier per pass when its file/dir anchors stop resolving and `valid_fraction` drops below `threshold`, provided the record is older than `grace_days`. Records with zero anchors are exempt (absence means 'applies globally').",
             "properties": {
               "threshold": {
                 "type": "number",
@@ -2668,12 +2668,12 @@
       "audit": {
         "type": "object",
         "title": "Audit configuration",
-        "description": "Knobs for `luuna-atlas audit`. Global thresholds are merged on top of defaults; per-domain entries layer on top of the global thresholds for that domain only.",
+        "description": "Knobs for `lu memory audit`. Global thresholds are merged on top of defaults; per-domain entries layer on top of the global thresholds for that domain only.",
         "properties": {
           "thresholds": {
             "type": "object",
             "title": "Audit thresholds",
-            "description": "PASS/WARN/FAIL bands for `luuna-atlas audit`. Below `_warn` is FAIL; between `_warn` and the primary threshold is WARN; meeting the primary threshold is PASS. Floater and stale knobs use a single PASS ceiling.",
+            "description": "PASS/WARN/FAIL bands for `lu memory audit`. Below `_warn` is FAIL; between `_warn` and the primary threshold is WARN; meeting the primary threshold is PASS. Floater and stale knobs use a single PASS ceiling.",
             "properties": {
               "evidence_coverage": {
                 "type": "number",
@@ -2735,7 +2735,7 @@
           "ignore_domains": {
             "type": "array",
             "title": "Domains excluded from audit",
-            "description": "Domains skipped entirely by `luuna-atlas audit` (e.g. reference-doc domains that are legitimately convention-heavy and evidence-light).",
+            "description": "Domains skipped entirely by `lu memory audit` (e.g. reference-doc domains that are legitimately convention-heavy and evidence-light).",
             "items": {
               "type": "string"
             }
@@ -2747,7 +2747,7 @@
             "additionalProperties": {
               "type": "object",
               "title": "Audit thresholds",
-              "description": "PASS/WARN/FAIL bands for `luuna-atlas audit`. Below `_warn` is FAIL; between `_warn` and the primary threshold is WARN; meeting the primary threshold is PASS. Floater and stale knobs use a single PASS ceiling.",
+              "description": "PASS/WARN/FAIL bands for `lu memory audit`. Below `_warn` is FAIL; between `_warn` and the primary threshold is WARN; meeting the primary threshold is PASS. Floater and stale knobs use a single PASS ceiling.",
               "properties": {
                 "evidence_coverage": {
                   "type": "number",
@@ -2813,7 +2813,7 @@
       "quality": {
         "type": "object",
         "title": "Record quality gate",
-        "description": "Write-time checks on `luuna-atlas record`: near-duplicates, conventions/patterns with no anchor or evidence, conventions that restate code. `level`: `warn` (default) prints and writes, `error` blocks unless --force, `off` skips. Exact duplicates are always blocked.",
+        "description": "Write-time checks on `lu memory record`: near-duplicates, conventions/patterns with no anchor or evidence, conventions that restate code. `level`: `warn` (default) prints and writes, `error` blocks unless --force, `off` skips. Exact duplicates are always blocked.",
         "properties": {
           "level": {
             "type": "string",

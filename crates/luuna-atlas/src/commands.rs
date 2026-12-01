@@ -87,7 +87,7 @@ pub fn add(project_root: &Path, domain: &str) -> Result<AddResult> {
     let dir = store.atlas_dir();
     if !dir.exists() {
         return Err(AtlasError::Message(
-            "No .luuna/atlas/ directory found. Run `luuna-atlas init` first.".to_owned(),
+            "No .luuna/atlas/ directory found. Run `lu memory init` first.".to_owned(),
         ));
     }
     let config = config::read_config(&dir)?;
@@ -113,7 +113,7 @@ pub fn config_show(project_root: &Path) -> Result<Config> {
     config::read_config(&store.atlas_dir())
 }
 
-/// `luuna-atlas init --json --quiet`.
+/// `lu memory init --json --quiet`.
 pub fn run_init(project_root: &Path) -> CommandOutput {
     let (notice, early) = prelude(project_root);
     let output = match early {
@@ -131,7 +131,7 @@ pub fn run_init(project_root: &Path) -> CommandOutput {
     with_notice(notice, output)
 }
 
-/// `luuna-atlas add <domain> --json --quiet`.
+/// `lu memory add-domain <domain> --json --quiet`.
 pub fn run_add(project_root: &Path, domain: &str) -> CommandOutput {
     let (notice, early) = prelude(project_root);
     let output = match early {
@@ -148,7 +148,7 @@ pub fn run_add(project_root: &Path, domain: &str) -> CommandOutput {
     with_notice(notice, output)
 }
 
-/// `luuna-atlas config show --json --quiet`.
+/// `lu memory config show --json --quiet`.
 pub fn run_config_show(project_root: &Path) -> CommandOutput {
     let (notice, early) = prelude(project_root);
     let output = match early {
@@ -277,17 +277,17 @@ This directory is managed by [luuna-atlas](https://github.com/luuna-ai/luuna-atl
 
 ## Key Commands
 
-- `luuna-atlas init`      — Initialize a .luuna/atlas directory
-- `luuna-atlas add`       — Add a new domain
-- `luuna-atlas record`    — Record an expertise record
-- `luuna-atlas edit`      — Edit an existing record
-- `luuna-atlas query`     — Query expertise records
-- `luuna-atlas prime [domain]` — Output a record index for priming (optionally scoped to one domain)
-- `luuna-atlas show <id>`  — Show a full record
-- `luuna-atlas search`   — Search records across domains
-- `luuna-atlas status`    — Show domain statistics
-- `luuna-atlas validate`  — Validate all records against the schema
-- `luuna-atlas prune`     — Remove expired records
+- `lu memory init`      — Initialize a .luuna/atlas directory
+- `lu memory add-domain`       — Add a new domain
+- `lu memory record`    — Record an expertise record
+- `lu memory edit`      — Edit an existing record
+- `lu memory query`     — Query expertise records
+- `lu memory prime [domain]` — Output a record index for priming (optionally scoped to one domain)
+- `lu memory show <id>`  — Show a full record
+- `lu memory search`   — Search records across domains
+- `lu memory status`    — Show domain statistics
+- `lu memory validate`  — Validate all records against the schema
+- `lu memory prune`     — Remove expired records
 
 ## Structure
 
@@ -308,7 +308,7 @@ prime:
 search:
   boost_factor: 0.1        # multiplier on BM25 scores for confirmed records.
                            # 0 disables (pure BM25). Override with
-                           # `luuna-atlas search --no-boost`.
+                           # `lu memory search --no-boost`.
 ```
 "##;
 

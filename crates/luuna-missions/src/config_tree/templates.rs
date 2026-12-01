@@ -76,7 +76,7 @@ pub(crate) fn built_in_templates() -> BTreeMap<String, PlanTemplate> {
         ("name".into(), spec(true, Text, "")),
         ("rejected_because".into(), spec(true, Text, "")),
     ])));
-    let mut risks=spec(false,List,"What could go wrong? Known failure modes from prior work are pre-filled when luuna-atlas is available.");
+    let mut risks=spec(false,List,"What could go wrong? Known failure modes from prior work are pre-filled when lu memory is available.");
     risks.item = Some(SectionItem::Text);
     risks.atlas_source = "failure".into();
     let mut acceptance = spec(

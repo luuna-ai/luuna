@@ -27,11 +27,11 @@ const CONFIG_FILE: &str = "config.yaml";
 
 /// The config.yaml that `init` writes, comments included: the Go tool's
 /// `InitialConfigYAML`. Any command that rewrites the config drops the comments.
-pub const INITIAL_CONFIG_YAML: &str = r##"# Atlas configuration. See https://github.com/luuna-ai/luuna-atlas for docs.
+pub const INITIAL_CONFIG_YAML: &str = r##"# Atlas configuration. See https://github.com/luuna-ai/lu memory for docs.
 #
 # Required fields below. Optional knobs are commented out at the bottom — uncomment
-# to enable. Note: commands that mutate this file (e.g. `luuna-atlas add <domain>`,
-# `luuna-atlas record` auto-creating a domain) rewrite it via the YAML serializer and
+# to enable. Note: commands that mutate this file (e.g. `lu memory add-domain <domain>`,
+# `lu memory record` auto-creating a domain) rewrite it via the YAML serializer and
 # strip these comments.
 
 version: '1'
@@ -48,7 +48,7 @@ classification_defaults:
 # ─── Optional knobs (uncomment to enable) ────────────────────────────────────
 #
 # prime:
-#   # Pin `luuna-atlas prime`'s unscoped output shape. When unset (recommended), prime
+#   # Pin `lu memory prime`'s unscoped output shape. When unset (recommended), prime
 #   # emits a budget-capped record index (one line per record, failures first).
 #   #   - full     → the record index (same as unset)
 #   #   - manifest → a per-domain count table instead of records
@@ -67,7 +67,7 @@ classification_defaults:
 # search:
 #   # Multiplier applied to BM25 scores so records with more confirmed outcomes
 #   # rank higher. 0 disables (pure BM25). Default 0.1: a record with N successes
-#   # gets a (1 + 0.1*N) boost. Override per-call with `luuna-atlas search --no-boost`.
+#   # gets a (1 + 0.1*N) boost. Override per-call with `lu memory search --no-boost`.
 #   boost_factor: 0.1
 #
 # disabled_types:
@@ -99,7 +99,7 @@ classification_defaults:
 #     summary: "{decision_status}: {title}"   # tokens must be declared fields (parent's included)
 #
 # quality:
-#   # Write-time gate on luuna-atlas record: near-duplicates, conventions/patterns with
+#   # Write-time gate on lu memory record: near-duplicates, conventions/patterns with
 #   # no file/dir anchor or evidence, conventions that restate code.
 #   # warn (default) prints and writes; error blocks unless --force; off skips.
 #   # Exact duplicates are always blocked.
@@ -126,7 +126,7 @@ classification_defaults:
 
 /// The error when the store has no config.yaml.
 const NO_STORE: &str =
-    "No .luuna/atlas/ directory found. Run `luuna-atlas init` to set up this project.";
+    "No .luuna/atlas/ directory found. Run `lu memory init` to set up this project.";
 
 /// Refuses a domain name that does not match `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`, with the Go
 /// tool's message.
@@ -427,7 +427,7 @@ mod tests {
         let dir = store(None);
         assert_eq!(
             read_config(dir.path()).unwrap_err().to_string(),
-            "No .luuna/atlas/ directory found. Run `luuna-atlas init` to set up this project."
+            "No .luuna/atlas/ directory found. Run `lu memory init` to set up this project."
         );
         let dir = store(Some("a: 1\na: 2\n"));
         assert_eq!(

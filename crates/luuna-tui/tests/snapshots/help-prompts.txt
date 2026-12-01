@@ -10,6 +10,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
                                             mixins)
   luuna-tui prompts update <name>           Change a structured prompt; records a new version
   luuna-tui prompts show <name>[@version]   Show a prompt
+  luuna-tui prompts resolve <name>[@version]
+                                            Print a structured prompt with its inheritance and
+                                            mixins applied
   luuna-tui prompts history <name>          A prompt's versions, newest first
   luuna-tui prompts diff <name> <from> <to> Sections changed between two versions
   luuna-tui prompts tree <name>             A prompt's ancestors, mixins and children
