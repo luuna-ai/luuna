@@ -1,0 +1,650 @@
+//! The command map (ADR 0076): every `lu <group> <verb>` and the one thing it runs.
+//!
+//! A verb runs either a runtime command from the catalog (commands.json), which goes through
+//! the runtime with its approvals and provenance, or a component command (Missions, Atlas,
+//! Beacon), which runs in process on the current folder's `.luuna/` store with its own flags
+//! and data formats unchanged. Each word maps to exactly one target. Where the runtime and a
+//! component do the same job, the runtime command owns the word and the component's version is
+//! left out of the map (it stays reachable through the hidden `lu missions|atlas|beacon`).
+//! The help, the dispatch and the tests all read this table, so it is the only place a verb
+//! is added, renamed or moved.
+
+/// What a verb runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A runtime command, by its flat catalog name.
+    Runtime(&'static str),
+    /// A component command: the component, the words that replace the verb, and words added
+    /// after the user's own arguments.
+    Component {
+        component: &'static str,
+        head: &'static [&'static str],
+        tail: &'static [&'static str],
+    },
+}
+
+/// One `lu <group> <verb>`.
+#[derive(Debug)]
+pub struct Verb {
+    pub word: &'static str,
+    pub target: Target,
+    /// Arguments as shown in help (component verbs only; runtime verbs read the catalog).
+    pub args: &'static str,
+    /// One line on what it does (component verbs only; runtime verbs read the catalog).
+    pub summary: &'static str,
+}
+
+/// One group of verbs.
+#[derive(Debug)]
+pub struct Group {
+    pub word: &'static str,
+    pub title: &'static str,
+    pub blurb: &'static str,
+    /// Other words that open this group (older names). Never shown in help.
+    pub aliases: &'static [&'static str],
+    /// A note printed under the group's verbs in its help page.
+    pub note: &'static str,
+    pub verbs: &'static [Verb],
+}
+
+const fn rt(word: &'static str, flat: &'static str) -> Verb {
+    Verb {
+        word,
+        target: Target::Runtime(flat),
+        args: "",
+        summary: "",
+    }
+}
+
+const fn missions(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "missions", command, args, summary)
+}
+const fn atlas(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "atlas", command, args, summary)
+}
+const fn beacon(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "beacon", command, args, summary)
+}
+const fn component(
+    word: &'static str,
+    component: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    Verb {
+        word,
+        target: Target::Component {
+            component,
+            head: command,
+            tail: &[],
+        },
+        args,
+        summary,
+    }
+}
+
+/// Every group, in the order `lu --help` lists them.
+pub const GROUPS: &[Group] = &[
+    Group {
+        word: "tickets",
+        title: "Tickets",
+        blurb: "Work items in the project's ticket source (Missions), with their dependencies and breakdowns.",
+        aliases: &["ticket"],
+        note: "<ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its \
+               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).",
+        verbs: &[
+            rt("list", "tickets"),
+            rt("create", "create-ticket"),
+            rt("show", "show-ticket"),
+            rt("edit", "edit-ticket"),
+            rt("source", "ticket-source"),
+            rt("reconcile", "reconcile-ticket"),
+            missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
+            missions("ready", &["ready"], "", "Open issues with no unresolved blockers"),
+            missions("blocked", &["blocked"], "", "Issues waiting on a blocker"),
+            missions("search", &["search"], " <query>", "Search issue titles and descriptions"),
+            missions("stats", &["stats"], "", "Issue counts by status, type and priority"),
+            Verb {
+                word: "claim",
+                target: Target::Component {
+                    component: "missions",
+                    head: &["update"],
+                    tail: &["--claim"],
+                },
+                args: " <issue>",
+                summary: "Claim an issue: open to in progress, assigned to you (fails if taken)",
+            },
+            missions("update", &["update"],
+                " <issue>",
+                "Change an issue's status, assignee, description or extensions in the store",
+            ),
+            missions("close", &["close"], " <issue> [issues...]", "Close one or more issues"),
+            missions("block", &["block"], " <issue>", "Add a blocker to an issue"),
+            missions("unblock", &["unblock"], " <issue>", "Remove blockers from an issue"),
+            missions("dep", &["dep"], " <add|remove|list>", "Manage issue dependencies"),
+            missions("label", &["label"], " <add|remove|list|list-all>", "Manage issue labels"),
+            missions("breakdown", &["plan"],
+                " <subcommand>",
+                "Break an issue into child issues from a plan template (Missions plans)",
+            ),
+            missions("issue-templates", &["tpl"], " <subcommand>", "Issue templates you pour into several issues at once"),
+            missions("prime", &["prime"], "", "Print agent context: the workflow and live ready work"),
+            missions("sync", &["sync"], "", "Stage and commit .luuna/missions/ changes"),
+            missions("doctor", &["doctor"], "", "Check the ticket store's health and data integrity"),
+            missions("init", &["init"], "", "Create .luuna/missions/ in the current folder"),
+            missions("config", &["config"], " <subcommand>", "Read and write .luuna/missions/config.yaml"),
+            missions("onboard", &["onboard"], "", "Add the tickets section to CLAUDE.md or AGENTS.md"),
+            missions("setup", &["setup"], " <target>", "Install agent hooks (prime at session start, guard the store)"),
+        ],
+    },
+    Group {
+        word: "memory",
+        title: "Expert memory",
+        blurb: "Project knowledge (Atlas): scoped memories with provenance and typed expertise records.",
+        aliases: &[],
+        note: "add, correct, promote and forget work on scoped memories through the runtime, \
+               bound to exact hashes. record, edit and delete work on every Atlas record type \
+               (convention, pattern, failure, decision, reference, guide) in .luuna/atlas/.",
+        verbs: &[
+            rt("list", "memory"),
+            rt("add", "remember"),
+            rt("correct", "correct-memory"),
+            rt("promote", "promote"),
+            rt("forget", "forget"),
+            rt("retention", "retention"),
+            rt("set-retention", "set-retention"),
+            rt("apply-retention", "apply-retention"),
+            rt("starter", "memory-starter"),
+            rt("export", "export-user-memory"),
+            atlas("record", &["record"], " <domain> [content]", "Record a typed expertise record"),
+            atlas("edit", &["edit"], " <domain> <id>", "Edit an expertise record"),
+            atlas("outcome", &["outcome"], " <domain> <id>", "Append an outcome to a record"),
+            atlas("query", &["query"], " [domain]", "List a domain's records with filters"),
+            atlas("search", &["search"], " [query]", "Search records across domains"),
+            atlas("show", &["show"], " <ids...>", "Show full records by id"),
+            atlas("prime", &["prime"], " [domains...]", "Print agent context: a budget-capped record index"),
+            atlas("recent", &["ready"], "", "Records added or updated recently"),
+            atlas("status", &["status"], "", "Domain health and record counts"),
+            atlas("stale", &["stale"], " [domains...]", "Records whose anchors changed or that passed their shelf life"),
+            atlas("rank", &["rank"], " [domain]", "Rank records by confirmation score"),
+            atlas("learn", &["learn"], "", "Changed files and the domains to record learnings in"),
+            atlas("diff", &["diff"], "", "Record changes since a git ref"),
+            atlas("audit", &["audit"], "", "Corpus health: evidence coverage, rule density, domain mix"),
+            atlas("validate", &["validate"], "", "Validate records against their schemas"),
+            atlas("doctor", &["doctor"], "", "Check record integrity (--fix strips broken anchors)"),
+            atlas("compact", &["compact"], " [domain]", "Find and apply record compactions"),
+            atlas("prune", &["prune"], "", "Archive stale records and demote superseded ones"),
+            atlas("archive", &["archive"], " <domain> [id]", "Archive live records"),
+            atlas("restore", &["restore"], " <id>", "Restore an archived record"),
+            atlas("delete", &["delete"], " <domain> [id]", "Delete records"),
+            atlas("move", &["move"], " <source-domain> <id> <target-domain>", "Move a record to another domain"),
+            atlas("add-domain", &["add"], " <domain>", "Add an expertise domain"),
+            atlas("delete-domain", &["delete-domain"], " <domain>", "Delete a domain and its records"),
+            atlas("sync", &["sync"], "", "Validate, stage and commit .luuna/atlas/ changes"),
+            atlas("init", &["init"], "", "Create .luuna/atlas/ in the current project"),
+            atlas("config", &["config"], " <subcommand>", "Read and write .luuna/atlas/config.yaml"),
+            atlas("onboard", &["onboard"], "", "Add the memory section to CLAUDE.md or AGENTS.md"),
+            atlas("setup", &["setup"], " [provider]", "Install the integration for an agent provider"),
+        ],
+    },
+    Group {
+        word: "prompts",
+        title: "Prompts",
+        blurb: "Versioned prompts (Beacon), selected into plans.",
+        aliases: &["prompt"],
+        note: "save stores a plain prompt body through the runtime. create and update build \
+               structured prompts (sections, inheritance, mixins) in .luuna/beacon/.",
+        verbs: &[
+            rt("list", "prompts"),
+            rt("save", "save-prompt"),
+            rt("render", "render-prompt"),
+            beacon("create", &["create"], "", "Create a structured prompt (sections, inheritance, mixins)"),
+            beacon("update", &["update"], " <name>", "Change a structured prompt; records a new version"),
+            beacon("show", &["show"], " <name>[@version]", "Show a prompt"),
+            beacon("history", &["history"], " <name>", "A prompt's versions, newest first"),
+            beacon("diff", &["diff"], " <name> <from> <to>", "Sections changed between two versions"),
+            beacon("tree", &["tree"], " <name>", "A prompt's ancestors, mixins and children"),
+            beacon("pin", &["pin"], " <name>@<version>", "Pin a prompt to a version"),
+            beacon("unpin", &["unpin"], " <name>", "Unpin a prompt"),
+            beacon("archive", &["archive"], " <name>", "Archive a prompt"),
+            beacon("stats", &["stats"], "", "Prompt counts by status and tag"),
+            beacon("validate", &["validate"], " <name>", "Validate a prompt against its schema"),
+            beacon("schema", &["schema"], " <create|list|show|rule add>", "Manage validation schemas"),
+            beacon("emit", &["emit"], " [name]", "Write rendered prompts to their emit files"),
+            beacon("import", &["import"], " <markdown-file>", "Import a Markdown file as a prompt"),
+            beacon("skill", &["skill"], " <subcommand>", "Store and export agent skills"),
+            beacon("agent", &["agent"], " <subcommand>", "Store and export agent definitions"),
+            beacon("bundle", &["bundle"], " <subcommand>", "Store and export plugin bundles"),
+            beacon("prime", &["prime"], "", "Print agent context for prompts"),
+            beacon("sync", &["sync"], "", "Stage and commit .luuna/beacon/ changes"),
+            beacon("doctor", &["doctor"], "", "Check the prompt store's health"),
+            beacon("init", &["init"], "", "Create .luuna/beacon/ in the current folder"),
+            beacon("config", &["config"], " <subcommand>", "Read and write .luuna/beacon/config.yaml"),
+            beacon("onboard", &["onboard"], "", "Add the prompts section to CLAUDE.md or AGENTS.md"),
+        ],
+    },
+    Group {
+        word: "repos",
+        title: "Repositories",
+        blurb: "Every repository of a project at once, and a shell that reaches only them (ADR 0036).",
+        aliases: &["orbit"],
+        note: "repos sandbox takes the project from the current folder only when nothing follows \
+               it; with a command after it, name the project first: repos sandbox <project> <command…>.",
+        verbs: &[
+            rt("list", "orbit"),
+            rt("exec", "orbit-exec"),
+            rt("run", "orbit-run"),
+            rt("sync", "orbit-sync"),
+            rt("sandbox", "sbx"),
+        ],
+    },
+    Group {
+        word: "plan",
+        title: "Plans and approval",
+        blurb: "Immutable plan revisions; approval binds to one exact hash.",
+        aliases: &[],
+        note: "",
+        verbs: &[
+            rt("create", "plan"),
+            rt("list", "plans"),
+            rt("show", "show-plan"),
+            rt("approve", "approve"),
+        ],
+    },
+    Group {
+        word: "run",
+        title: "Runs and candidates",
+        blurb: "Implement, follow, validate and review a candidate.",
+        aliases: &[],
+        note: "",
+        verbs: &[
+            rt("list", "runs"),
+            rt("show", "run"),
+            rt("events", "events"),
+            rt("follow", "follow"),
+            rt("implement", "implement"),
+            rt("candidate", "candidate"),
+            rt("diff", "diff"),
+            rt("validate", "validate"),
+            rt("repair", "repair"),
+            rt("tasks", "tasks"),
+            rt("attempts", "attempts"),
+            rt("worktrees", "worktrees"),
+            rt("artifact", "artifact"),
+            rt("cancel", "cancel"),
+            rt("dismiss", "dismiss"),
+        ],
+    },
+];
+
+/// The group a word opens: its own word or one of its aliases.
+pub fn group(word: &str) -> Option<&'static Group> {
+    GROUPS
+        .iter()
+        .find(|g| g.word == word || g.aliases.contains(&word))
+}
+
+impl Group {
+    pub fn verb(&self, word: &str) -> Option<&'static Verb> {
+        // GROUPS is 'static, so every Group reached through `group` is too.
+        let verbs: &'static [Verb] = self.verbs;
+        verbs.iter().find(|v| v.word == word)
+    }
+}
+
+/// The group and verb a runtime command is listed under, if any.
+pub fn home_of(flat: &str) -> Option<(&'static Group, &'static Verb)> {
+    GROUPS.iter().find_map(|g| {
+        g.verbs
+            .iter()
+            .find(|v| matches!(v.target, Target::Runtime(f) if f == flat))
+            .map(|v| (g, v))
+    })
+}
+
+/// The program name a component's own help and messages use.
+pub fn component_program(component: &str) -> &'static str {
+    match component {
+        "missions" => "luuna-missions",
+        "atlas" => "luuna-atlas",
+        _ => "luuna-beacon",
+    }
+}
+
+/// The component argv a component verb runs with the user's arguments.
+pub fn component_argv(head: &[&str], tail: &[&str], args: &[String]) -> Vec<String> {
+    // The tail is an option, so it goes before a `--` the user typed, never after it.
+    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    head.iter()
+        .map(|s| s.to_string())
+        .chain(args[..split].iter().cloned())
+        .chain(tail.iter().map(|s| s.to_string()))
+        .chain(args[split..].iter().cloned())
+        .collect()
+}
+
+/// `lu <group> <verb> …` for a component verb: the component and its argv, or None when the
+/// words are not a component verb (a runtime verb, a group page, or not a group at all).
+pub fn component_call(
+    argv: &[String],
+) -> Option<(&'static str, Vec<String>, &'static Group, &'static Verb)> {
+    let group = group(argv.first()?)?;
+    let verb = group.verb(argv.get(1)?)?;
+    match verb.target {
+        Target::Component {
+            component,
+            head,
+            tail,
+        } => Some((
+            component,
+            component_argv(head, tail, &argv[2..]),
+            group,
+            verb,
+        )),
+        Target::Runtime(_) => None,
+    }
+}
+
+/// The component's help text rewritten as a `lu` page: the usage line names the lu verb, and
+/// every `luuna-<component> <command>` the map knows becomes `lu <group> <verb>`.
+pub fn component_page(
+    program: &str,
+    group: &Group,
+    verb: &Verb,
+    sub: &[String],
+    component_help: &str,
+) -> String {
+    let mut out = if sub.is_empty() {
+        format!(
+            "{program} {} {}{} [options]\n\n  {}\n",
+            group.word, verb.word, verb.args, verb.summary
+        )
+    } else {
+        // A subcommand's page (`lu tickets dep add --help`): the component's own usage line with
+        // its program and command words replaced, and its own description.
+        let lu = format!("{program} {} {} {}", group.word, verb.word, sub.join(" "));
+        let lines: Vec<&str> = component_help.lines().collect();
+        let usage = lines.iter().find_map(|l| l.strip_prefix("Usage: "));
+        let rest = usage
+            .and_then(|u| {
+                let words = u.split_whitespace().collect::<Vec<_>>();
+                let skip = words
+                    .iter()
+                    .position(|w| sub.last().is_some_and(|s| s == w))?;
+                Some(words[skip + 1..].join(" "))
+            })
+            .unwrap_or_else(|| "[options]".into());
+        let described = lines
+            .iter()
+            .skip_while(|l| !l.starts_with("Usage: "))
+            .skip(1)
+            .find(|l| !l.trim().is_empty() && !l.trim_end().ends_with(':'))
+            .map(|l| l.trim())
+            .unwrap_or(verb.summary);
+        format!("{lu} {rest}\n\n  {described}\n")
+    };
+    // Keep the component's own sections (options, subcommands, notes) from its first
+    // "Options:" or "Commands:" line on; the usage and description above it are replaced.
+    let lines: Vec<&str> = component_help.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| matches!(l.trim_end(), "Arguments:" | "Options:" | "Commands:"));
+    if let Some(start) = start {
+        let component = match verb.target {
+            Target::Component { component, .. } => component,
+            Target::Runtime(_) => "",
+        };
+        let own = component_program(component);
+        out.push('\n');
+        for line in &lines[start..] {
+            let trimmed = line.trim_start();
+            // The component's help-for-help and "Run '… --help'" lines name its own program.
+            if trimmed.starts_with("-h, --help")
+                || trimmed.starts_with("help [command]")
+                || trimmed.starts_with("Run '")
+            {
+                continue;
+            }
+            let line = match line.trim_end() {
+                "Arguments:" => "ARGUMENTS".to_string(),
+                "Options:" => "OPTIONS".to_string(),
+                "Commands:" => "COMMANDS".to_string(),
+                other => rename(other, own, program, component),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    // A section the filtering emptied (only `-h, --help` was in it) is left out.
+    let mut kept: Vec<&str> = Vec::new();
+    let lines: Vec<&str> = out.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let header = matches!(*line, "ARGUMENTS" | "OPTIONS" | "COMMANDS");
+        let next = lines.get(i + 1).copied().unwrap_or("");
+        if header
+            && (next.trim().is_empty() || matches!(next, "ARGUMENTS" | "OPTIONS" | "COMMANDS"))
+        {
+            if kept.last().is_some_and(|l| l.is_empty()) {
+                kept.pop();
+            }
+            continue;
+        }
+        if line.is_empty() && kept.last().is_some_and(|l| l.is_empty()) {
+            continue;
+        }
+        kept.push(line);
+    }
+    let mut out = kept.join("\n");
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out.push('\n');
+    out.push_str(&format!(
+        "\nRuns {} {} on the current folder's .luuna/{component}/ store. No runtime needed.\n",
+        own_name(verb),
+        match verb.target {
+            Target::Component { head, tail, .. } => {
+                let mut words = head.join(" ");
+                if !tail.is_empty() {
+                    words.push_str(" … ");
+                    words.push_str(&tail.join(" "));
+                }
+                words
+            }
+            Target::Runtime(_) => String::new(),
+        },
+        component = match verb.target {
+            Target::Component { component, .. } => component,
+            Target::Runtime(_) => "",
+        }
+    ));
+    out
+}
+
+fn own_name(verb: &Verb) -> &'static str {
+    match verb.target {
+        Target::Component {
+            component: "missions",
+            ..
+        } => "Missions",
+        Target::Component {
+            component: "atlas", ..
+        } => "Atlas",
+        Target::Component { .. } => "Beacon",
+        Target::Runtime(_) => "the runtime",
+    }
+}
+
+/// `luuna-atlas record` → `lu memory record`, for every command word the map gives a verb.
+fn rename(line: &str, own: &str, program: &str, component: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let needle = format!("{own} ");
+    while let Some(at) = rest.find(&needle) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + needle.len()..];
+        let word: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let mapped = GROUPS.iter().find_map(|g| {
+            g.verbs.iter().find_map(|v| match v.target {
+                Target::Component {
+                    component: c,
+                    head,
+                    tail: &[],
+                } if c == component && head == [word.as_str()] => Some((g.word, v.word)),
+                _ => None,
+            })
+        });
+        match mapped {
+            Some((group, verb)) => {
+                out.push_str(&format!("{program} {group} {verb}"));
+                rest = &after[word.len()..];
+            }
+            None => {
+                out.push_str(&needle);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_word_is_used_twice() {
+        let mut words = std::collections::HashSet::new();
+        for g in GROUPS {
+            for w in std::iter::once(g.word).chain(g.aliases.iter().copied()) {
+                assert!(words.insert(w), "group word {w} is used twice");
+            }
+            let mut verbs = std::collections::HashSet::new();
+            for v in g.verbs {
+                assert!(
+                    verbs.insert(v.word),
+                    "{} {} is mapped twice",
+                    g.word,
+                    v.word
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_runtime_target_is_a_catalog_command_and_mapped_once() {
+        let mut seen = std::collections::HashSet::new();
+        for g in GROUPS {
+            for v in g.verbs {
+                if let Target::Runtime(flat) = v.target {
+                    assert!(
+                        crate::commands::by_name(flat).is_some(),
+                        "{flat} is not a command"
+                    );
+                    assert!(seen.insert(flat), "{flat} has two verbs");
+                    assert!(v.summary.is_empty() && v.args.is_empty());
+                } else {
+                    assert!(
+                        !v.summary.is_empty(),
+                        "{} {} has no summary",
+                        g.word,
+                        v.word
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_component_command_has_one_verb_and_overlaps_go_to_the_runtime() {
+        let mut seen = std::collections::HashSet::new();
+        for g in GROUPS {
+            for v in g.verbs {
+                if let Target::Component {
+                    component,
+                    head,
+                    tail,
+                } = v.target
+                {
+                    if tail.is_empty() {
+                        assert!(
+                            seen.insert((component, head[0])),
+                            "{component} {} twice",
+                            head[0]
+                        );
+                    }
+                }
+            }
+        }
+        // The component commands whose job a runtime verb does are not mapped (ADR 0076).
+        for (component, command) in [
+            ("missions", "list"),
+            ("missions", "create"),
+            ("beacon", "list"),
+            ("beacon", "render"),
+        ] {
+            assert!(
+                !seen.contains(&(component, command)),
+                "{component} {command} is mapped"
+            );
+        }
+    }
+
+    #[test]
+    fn component_calls_put_the_users_words_between_head_and_tail() {
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let (component, args, _, _) = component_call(&argv("tickets claim lu-12 --json")).unwrap();
+        assert_eq!(component, "missions");
+        assert_eq!(args, argv("update lu-12 --json --claim"));
+        let (component, args, _, _) = component_call(&argv("memory recent")).unwrap();
+        assert_eq!((component, args), ("atlas", argv("ready")));
+        let (_, args, _, _) = component_call(&argv("ticket breakdown show lu-1")).unwrap();
+        assert_eq!(args, argv("plan show lu-1"));
+        // A `--` the user typed stays last, so the tail is still read as an option.
+        let (_, args, _, _) = component_call(&argv("tickets claim -- lu-12")).unwrap();
+        assert_eq!(args, argv("update --claim -- lu-12"));
+        assert!(component_call(&argv("tickets list")).is_none());
+        assert!(component_call(&argv("tickets")).is_none());
+        assert!(component_call(&argv("missions ready")).is_none());
+    }
+
+    #[test]
+    fn component_pages_name_the_lu_verbs() {
+        let group = group("memory").unwrap();
+        let verb = group.verb("record").unwrap();
+        let help = "record v0.11.0 — x\n\nUsage: record <command> [options]\n\nOptions:\n  --type <type>  record type\n  -h, --help  display help\n\nRun 'record <command> --help' for help.\n\nBatch:\n  luuna-atlas record cli --batch r.json\n  luuna-atlas hook\n";
+        let page = component_page("lu", group, verb, &[], help);
+        assert!(
+            page.starts_with("lu memory record <domain> [content] [options]\n"),
+            "{page}"
+        );
+        assert!(page.contains("OPTIONS\n  --type <type>"));
+        assert!(page.contains("lu memory record cli --batch r.json"));
+        assert!(
+            page.contains("luuna-atlas hook"),
+            "unmapped words keep their name"
+        );
+        assert!(!page.contains("--help") && !page.contains("Run '"));
+        assert!(page.ends_with("on the current folder's .luuna/atlas/ store. No runtime needed.\n"));
+    }
+}

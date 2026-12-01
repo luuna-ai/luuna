@@ -8,6 +8,7 @@ use crate::failures::{explain_failure, Failure};
 use crate::format::{colour_enabled, format};
 use crate::help::{self, command_help, help_command, overview, reference, suggestions, Options};
 use crate::js::J;
+use crate::map;
 use std::io::{IsTerminal, Read, Write};
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:4242";
@@ -437,42 +438,83 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
             }
         }
     }
-    if let Some(group) = name.as_deref().and_then(help::command_group).map(|g| g.0) {
-        // `plan`, `run` and `memory` are flat commands too: only a known verb regroups them.
-        let flat_too = by_name(group).is_some();
+    // The command map (ADR 0076): `<group> <verb>` runs the one target the map gives it.
+    // A group word that is also a flat command (tickets, memory, prompts, plan, run, orbit)
+    // still runs that command when the next word is not a verb, so `lu tickets <project>` works.
+    let mut grouped = false;
+    let mut grouped_usage: Option<String> = None;
+    if let Some(group) = name.as_deref().and_then(map::group) {
+        let flat_too = name.as_deref().and_then(by_name).is_some();
         match rest.first().map(String::as_str) {
-            Some(verb) if help::grouped_command(group, verb).is_some() => {
-                name = help::grouped_command(group, verb).map(str::to_owned);
-                rest.remove(0);
-            }
-            _ if flat_too => {}
-            None => {
-                process.out(&help::group_page(group, &options).unwrap_or_default());
-                return Next::Exit(2);
-            }
-            Some("--help" | "-h") => {
-                process.out(&help::group_page(group, &options).unwrap_or_default());
+            Some(word) if group.verb(word).is_some() => match group.verb(word).unwrap().target {
+                map::Target::Runtime(flat) => {
+                    let verb = group.verb(word).unwrap();
+                    name = Some(flat.to_owned());
+                    rest.remove(0);
+                    grouped = true;
+                    grouped_usage = help_command(flat).map(|c| help::grouped_usage(group, verb, c));
+                }
+                map::Target::Component {
+                    component,
+                    head,
+                    tail,
+                } => {
+                    // main.rs runs these before any runtime setting is loaded; this path is
+                    // only reached when cli::main is called directly.
+                    let before = rest.iter().position(|t| t == "--").unwrap_or(rest.len());
+                    let verb = group.verb(word).unwrap();
+                    if rest[..before].iter().any(|t| t == "--help" || t == "-h") {
+                        let sub = crate::components::help_subcommand(&rest[1..before]);
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &sub).await);
+                        return Next::Exit(0);
+                    }
+                    let argv = map::component_argv(head, tail, &rest[1..]);
+                    return Next::Exit(crate::components::dispatch(component, &argv).await);
+                }
+            },
+            None | Some("--help" | "-h") => {
+                process.out(&help::group_page(group.word, &options).unwrap_or_default());
                 return Next::Exit(0);
             }
-            Some(verb) => return unknown(process, &format!("{group} {verb}")),
+            _ if flat_too => {}
+            Some(word) => return unknown(process, &format!("{} {word}", group.word)),
         }
     }
     if name.as_deref() == Some("help") {
-        if let Some(group) = rest
-            .first()
-            .and_then(|topic| help::command_group(topic))
-            .map(|g| g.0)
-        {
-            if rest.len() == 2 {
-                if let Some(command) = help::grouped_command(group, &rest[1]).and_then(help_command)
-                {
-                    process.out(&command_help(command, &options));
-                    return Next::Exit(0);
+        if let Some(group) = rest.first().and_then(|topic| map::group(topic)) {
+            if rest.len() >= 3 {
+                // `help <group> <verb> <subcommand…>`: a component verb's subcommand page.
+                if let Some(verb) = group.verb(&rest[1]) {
+                    if matches!(verb.target, map::Target::Component { .. }) {
+                        let sub = rest[2..].to_vec();
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &sub).await);
+                        return Next::Exit(0);
+                    }
                 }
                 return unknown(process, &rest.join(" "));
             }
-            if rest.len() == 1 && by_name(group).is_none() {
-                process.out(&help::group_page(group, &options).unwrap_or_default());
+            if rest.len() == 2 {
+                match group.verb(&rest[1]).map(|v| (v, v.target)) {
+                    Some((verb, map::Target::Runtime(flat))) => {
+                        if let Some(command) = help_command(flat) {
+                            process
+                                .out(&help::grouped_command_help(group, verb, command, &options));
+                            return Next::Exit(0);
+                        }
+                    }
+                    Some((verb, map::Target::Component { .. })) => {
+                        process
+                            .out(&crate::components::verb_page(&program, group, verb, &[]).await);
+                        return Next::Exit(0);
+                    }
+                    None => {}
+                }
+                return unknown(process, &rest.join(" "));
+            }
+            if rest.len() == 1 {
+                process.out(&help::group_page(group.word, &options).unwrap_or_default());
                 return Next::Exit(0);
             }
         }
@@ -533,7 +575,16 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         .map(|at| &rest[..at])
         .unwrap_or(&rest[..]);
     if before.iter().any(|t| t == "--help" || t == "-h") {
-        process.out(&command_help(command, &options));
+        let page = match argv.first().and_then(|w| map::group(w)).and_then(|g| {
+            argv.get(1)
+                .and_then(|v| g.verb(v))
+                .filter(|_| grouped)
+                .map(|v| (g, v))
+        }) {
+            Some((group, verb)) => help::grouped_command_help(group, verb, command, &options),
+            None => command_help(command, &options),
+        };
+        process.out(&page);
         return Next::Exit(0);
     }
     let input = match parse_arguments(&rest, Some(command)) {
@@ -606,10 +657,116 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         let _ = stderr.write_all(text.as_bytes());
         let _ = stderr.flush();
     };
+    let mut input = input;
+    if grouped {
+        let shown = grouped_usage.clone().unwrap_or_else(|| usage(command));
+        match default_project(command, &input, &client, &io, &shown).await {
+            Ok(Some(project)) => input.args.insert(0, project),
+            Ok(None) => {}
+            Err((message, code)) => {
+                if json {
+                    out(&format!(
+                        "{}\n",
+                        crate::obj![("error", message.clone())].stringify().unwrap()
+                    ));
+                }
+                err(&format!("{message}\n"));
+                interrupt.abort();
+                return Next::Exit(code);
+            }
+        }
+    }
     let code = run_command(
         command, &input, &client, &io, json, colour, &mut out, &mut err,
     )
     .await;
     interrupt.abort();
     Next::Exit(code)
+}
+
+/// The project a grouped runtime verb runs on when none is named (ADR 0076): the project whose
+/// registered checkout holds the current folder (the deepest one wins). Only for a command whose
+/// first argument is the project, and only when the words given do not already name one.
+/// Ok(None) leaves the arguments as they are; Err carries the message and the exit code.
+async fn default_project(
+    command: &Command,
+    input: &Input,
+    client: &Client,
+    io: &dyn Io,
+    shown: &str,
+) -> Result<Option<String>, (String, i32)> {
+    if command.args.first().is_none_or(|a| a.name != "project") {
+        return Ok(None);
+    }
+    // Every argument given: nothing to add. A command with a trailing command (`repos sandbox
+    // [project] [command…]`) takes its first word as the project, so only a bare call infers.
+    if input.args.len() >= command.args.len() {
+        return Ok(None);
+    }
+    let failed = |failure: Failure| {
+        (
+            explain_failure("Finding this folder's project", &failure),
+            1,
+        )
+    };
+    let signal = io.signal();
+    let listed = client.get("/projects", &signal).await.map_err(failed)?;
+    let ids: Vec<String> = listed
+        .as_arr()
+        .ok_or_else(|| failed(Failure::type_error()))?
+        .iter()
+        .map(|p| p.get("id").js())
+        .collect();
+    if input.args.first().is_some_and(|first| ids.contains(first)) {
+        return Ok(None);
+    }
+    let dir =
+        std::env::current_dir().map_err(|e| (format!("Finding this folder's project: {e}"), 1))?;
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    let mut holding: Vec<(usize, String)> = Vec::new();
+    for id in &ids {
+        let view = client
+            .get(
+                &format!("/projects/{}", crate::client::encode_component(id)),
+                &signal,
+            )
+            .await
+            .map_err(failed)?;
+        for repository in view.get("repositories").items() {
+            let path = repository.get("local_path").js();
+            if path.is_empty() {
+                continue;
+            }
+            let path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.into());
+            if dir.starts_with(&path) {
+                holding.push((path.components().count(), id.clone()));
+            }
+        }
+    }
+    holding.sort_by(|a, b| b.0.cmp(&a.0));
+    let deepest = holding.first().map(|(depth, _)| *depth);
+    let mut chosen: Vec<&String> = holding
+        .iter()
+        .filter(|(depth, _)| Some(*depth) == deepest)
+        .map(|(_, id)| id)
+        .collect();
+    chosen.dedup();
+    match chosen.as_slice() {
+        [id] => Ok(Some((*id).clone())),
+        [] => Err((
+            format!(
+                "{} is not inside a registered project's checkout. Run lu init here to set it up, or name the project: {shown}",
+                dir.display()
+            ),
+            2,
+        )),
+        several => Err((
+            format!(
+                "{} is inside more than one project's checkout ({}). Name the project: {shown}",
+                dir.display(),
+                several.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+            2,
+        )),
+    }
 }

@@ -1,0 +1,9 @@
+PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
+
+  luuna-tui plan create <ticket>  Record the next immutable plan revision
+  luuna-tui plan list <ticket>    List a ticket's plan revisions
+  luuna-tui plan show <plan>      Show one plan revision with its hash
+  luuna-tui plan approve <plan>   Approve exactly one plan revision by its full hash
+
+luuna-tui plan <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.

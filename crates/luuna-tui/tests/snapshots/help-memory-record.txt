@@ -1,0 +1,52 @@
+luuna-tui memory record <domain> [content] [options]
+
+  Record a typed expertise record
+
+OPTIONS
+  --type <type>       record type (choices: "convention", "pattern", "failure", "decision", "reference", "guide")
+  --classification <classification>  classification level (choices: "foundational", "tactical", "observational", default: "tactical")
+  --name <name>       name of the convention or pattern
+  --content <content>  content for convention records (explicit flag wins over positional [content])
+  --description <description>  description of the record
+  --resolution <resolution>  resolution for failure records
+  --title <title>     title for decision records
+  --rationale <rationale>  rationale for decision records
+  --files <files>     related files (comma-separated)
+  --dir-anchor <path>  repo-relative directory the record applies to (repeatable; auto-populated from changed files when omitted) (default: [])
+  --tags <tags>       comma-separated tags
+  --evidence-commit <commit>  evidence: commit hash (auto-populated from git if omitted)
+  --evidence-issue <issue>  evidence: issue reference
+  --evidence-file <file>  evidence: file path
+  --evidence-bead <bead>  evidence: bead ID
+  --evidence-missions <id>  evidence: missions issue ID
+  --evidence-gh <ref>  evidence: GitHub issue or PR reference
+  --evidence-linear <ticket>  evidence: Linear ticket reference
+  --relates-to <ids>  comma-separated record IDs this relates to
+  --supersedes <ids>  comma-separated record IDs this supersedes
+  --outcome-status <status>  outcome status (choices: "success", "failure", "partial")
+  --outcome-duration <ms>  outcome duration in milliseconds
+  --outcome-test-results <text>  outcome test results summary
+  --outcome-agent <agent>  outcome agent name
+  --force             force recording even if duplicate exists
+  --stdin             read JSON record(s) from stdin (single object or array)
+  --batch <file>      read JSON record(s) from file (single object or array)
+  --dry-run           preview what would be recorded without writing
+
+Required fields per record type:
+  convention   --content (or positional [content])
+  pattern      --name, --description (or [content])
+  failure      --description, --resolution
+  decision     --title, --rationale
+  reference    --name, --description (or [content])
+  guide        --name, --description (or [content])
+
+--description alone works for every type except failure (needs --resolution):
+it fills convention content, a derived pattern/reference/guide name, and a
+decision title (first sentence) + rationale. Explicit flags win.
+
+Batch recording examples:
+  luuna-tui memory record cli --batch records.json
+  luuna-tui memory record cli --batch records.json --dry-run
+  echo '[{"type":"convention","content":"test"}]' > batch.json && luuna-tui memory record cli --batch batch.json
+
+Runs Atlas record on the current folder's .luuna/atlas/ store. No runtime needed.

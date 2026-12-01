@@ -1,0 +1,26 @@
+RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
+
+  luuna-tui run list                        List runs, newest first
+  luuna-tui run show <run>                  Show one run's authoritative state
+  luuna-tui run events <run>                Replay a run's durable events after a cursor
+  luuna-tui run follow <run>                Follow a run's events live, resuming from the last
+                                            sequence
+  luuna-tui run implement <run>             Start the approved workflow's scoped writer
+  luuna-tui run candidate <run>             Show the candidate, its evidence and the runtime's
+                                            decisions
+  luuna-tui run diff <run>                  Inspect the candidate diff bound to its hash
+  luuna-tui run validate <run>              Validate (or re-validate) the exact candidate and start
+                                            an independent review
+  luuna-tui run repair <run>                Request a bounded writer repair under the existing
+                                            approval
+  luuna-tui run tasks <run>                 List the workflow's task graph: per-task state, attempt
+                                            and exact candidate commit
+  luuna-tui run attempts <run>              List the workflow's writer attempts
+  luuna-tui run worktrees <run>             List the workflow's Luuna-owned worktree leases
+  luuna-tui run artifact <run> <artifact-id>
+                                            Read a private check log by record identity
+  luuna-tui run cancel <run>                Cancel a run or workflow
+  luuna-tui run dismiss <run>               Dismiss a stopped workflow from the attention list
+
+luuna-tui run <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
