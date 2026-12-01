@@ -31,15 +31,7 @@ pub(super) fn render_collection(frame: &mut Frame, app: &AppState, area: Rect, t
             if app.workbench.searching { "_" } else { "" }
         )
     } else {
-        format!(
-            "{} recorded {}",
-            records.len(),
-            if screen == Screen::Projects {
-                "projects"
-            } else {
-                "runs"
-            }
-        )
+        format!("{} recorded runs", records.len())
     };
     frame.render_widget(Paragraph::new(title).style(theme.muted()), search);
     if records.is_empty() {
@@ -58,17 +50,6 @@ pub(super) fn render_collection(frame: &mut Frame, app: &AppState, area: Rect, t
         .iter()
         .map(|record| {
             let mut lines = match screen {
-                Screen::Projects => vec![
-                    heading(
-                        &text(record.get("project").unwrap_or(record), "name"),
-                        theme,
-                    ),
-                    field(
-                        "id",
-                        text(record.get("project").unwrap_or(record), "id"),
-                        theme,
-                    ),
-                ],
                 // What a record says leads; its short id (ADR 0042) is what an argument accepts.
                 Screen::Memory => vec![
                     heading(

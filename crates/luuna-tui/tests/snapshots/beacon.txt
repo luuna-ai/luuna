@@ -1,8 +1,8 @@
- 1 Home  2 Projects  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
- LUUNA  ▸ demo (2 switch)  connected
+ 1 Home  2 Project  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
+ LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Prompt ═════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Next plan: does not use it (s adds)                                                    ║
-║   2 Projects                ║║review                                                                                 ║
+║   2 Project                 ║║review                                                                                 ║
 ║   3 Orbit                   ║║Version: 2                                                                             ║
 ║   4 Missions                ║║Hash: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa          ║
 ║   5 Atlas                   ║║                                                                                       ║

@@ -85,7 +85,6 @@ fn event(app: &mut AppState, value: Value) {
 fn every_view_has_content_at_every_supported_size_in_color_and_plain() {
     for screen in [
         Screen::Home,
-        Screen::Projects,
         Screen::Project,
         Screen::Missions,
         Screen::Ticket,
@@ -292,7 +291,6 @@ fn exact_six_tones_and_monochrome_preserve_status_semantics() {
 fn empty_error_loading_and_end_scrolling_remain_visible() {
     for screen in [
         Screen::Home,
-        Screen::Projects,
         Screen::Missions,
         Screen::Memory,
         Screen::Prompts,
@@ -687,13 +685,13 @@ fn cells_fit(painted: &str, h: u16) -> bool {
 }
 
 #[test]
-fn orbit_is_in_navigation_after_projects_and_loads_the_context_project() {
+fn orbit_is_in_navigation_after_project_and_loads_the_context_project() {
     let labels = views::NAV.iter().map(|(l, ..)| *l).collect::<Vec<_>>();
     let at = labels
         .iter()
         .position(|l| *l == "Orbit")
         .expect("Orbit in NAV");
-    assert_eq!(labels[at - 1], "Projects");
+    assert_eq!(labels[at - 1], "Project");
     assert_eq!(views::NAV[at].1, Screen::Orbit);
     let mut a = orbit_app();
     a.workbench.screen = Screen::Home;

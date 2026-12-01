@@ -1,8 +1,8 @@
- 1 Home  2 Projects  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
- LUUNA  ▸ demo (2 switch)  connected
+ 1 Home  2 Project  3 Orbit  4 Missions  5 Atlas  6 Beacon  7 Runs  : Commands  ? Help
+ LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Atlas ══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
-║   2 Projects                ║║User memory: excluded (u switches)                                                     ║
+║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
 ║   3 Orbit                   ║║> [project] Use structured errors  ║mem-1                                              ║
 ║   4 Missions                ║║  id: mem-1                        ║Full id: mem-1                                     ║
 ║   5 Atlas *                 ║║                                   ║Scope: project                                     ║

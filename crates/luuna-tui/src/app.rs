@@ -77,6 +77,8 @@ pub struct AppState {
     pub bridge_failed: bool,
     pub approval_visible: bool,
     pub guide: Option<crate::guide::GuideState>,
+    /// The one project the workbench works on (ADR 0074); `None` only in tests of the unscoped views.
+    pub scope: Option<crate::scope::LaunchScope>,
     next_id: u64,
 }
 
@@ -107,6 +109,7 @@ impl Default for AppState {
             bridge_failed: false,
             approval_visible: false,
             guide: None,
+            scope: None,
             next_id: 0,
         }
     }
@@ -150,6 +153,10 @@ impl AppState {
         self.commands
             .iter()
             .filter(|c| self.filter.is_empty() || c.context == self.filter)
+            .filter(|c| {
+                self.scope.is_none()
+                    || !crate::scope::OTHER_PROJECT_COMMANDS.contains(&c.name.as_str())
+            })
             .filter(|c| {
                 self.workbench.query.is_empty()
                     || format!("{} {}", c.name, c.action)
@@ -202,6 +209,13 @@ impl AppState {
             self.status = "Another action is still active.".into();
             return;
         }
+        let (args, flags) = match self.scoped(name, args, flags) {
+            Ok(scoped) => scoped,
+            Err(refusal) => {
+                self.status = refusal;
+                return;
+            }
+        };
         let id = self.id();
         let request = ClientCommand::new(
             &id,
@@ -227,6 +241,65 @@ impl AppState {
         self.mode = Mode::Result;
         self.status = format!("{name} · waiting for the runtime · Esc stops waiting");
         self.queue.push_back(request);
+    }
+    /// Holds every request to the launch folder's project (ADR 0074): an action that lists, adds
+    /// or names another project is refused before it is sent, and a read that would list every
+    /// project is told which one. Unscoped (tests only), the request is unchanged.
+    fn scoped(
+        &self,
+        name: &str,
+        args: Vec<String>,
+        mut flags: Map<String, Value>,
+    ) -> Result<(Vec<String>, Map<String, Value>), String> {
+        let Some(scope) = &self.scope else {
+            return Ok((args, flags));
+        };
+        if crate::scope::OTHER_PROJECT_COMMANDS.contains(&name) {
+            return Err(format!(
+                "{name} works across projects. This workbench stays on the project of {}; run lu in another folder to work there.",
+                scope.dir.display()
+            ));
+        }
+        let position = self
+            .commands
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| c.args.iter().position(|a| a.name == "project"));
+        let named = position
+            .and_then(|i| args.get(i))
+            .cloned()
+            .into_iter()
+            .chain(
+                flags
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>();
+        let filtered = crate::scope::PROJECT_FILTERED_READS.contains(&name);
+        match scope.locked() {
+            Some(locked) => {
+                for project in named {
+                    if project != locked {
+                        return Err(format!(
+                            "This workbench works only on {locked} (opened in {}). Run lu in {project}'s folder to work on it.",
+                            scope.dir.display()
+                        ));
+                    }
+                }
+                if filtered {
+                    flags.insert("project".into(), json!(locked));
+                }
+                Ok((args, flags))
+            }
+            // Home is how the folder's project is found; nothing else runs until it is.
+            None if name == "home" && flags.is_empty() => Ok((args, flags)),
+            None if filtered || position.is_some() || !named.is_empty() => {
+                Err(scope.problem().unwrap_or_default())
+            }
+            None => Ok((args, flags)),
+        }
     }
     pub fn submit(&mut self) {
         let Some(form) = &self.form else {

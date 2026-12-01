@@ -128,7 +128,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
     let shortcut = match key.code {
         KeyCode::F(1) => Some(Screen::Help),
         KeyCode::F(2) => Some(Screen::Commands),
-        KeyCode::F(3) => Some(Screen::Projects),
+        KeyCode::F(3) => Some(Screen::Project),
         KeyCode::F(4) => Some(Screen::Missions),
         KeyCode::F(6) => Some(Screen::Memory),
         KeyCode::F(7) => Some(Screen::Prompts),
@@ -305,7 +305,6 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
             load(app);
         }
         KeyCode::Char('n') => match screen {
-            Screen::Projects => app.begin("register"),
             Screen::Missions => app.begin("create-ticket"),
             Screen::Memory => prefill(app, "remember", vec![("scope", "project".into())]),
             Screen::Prompts => prompt_form(app, false),
@@ -347,9 +346,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
                 _ => {}
             }
         }
-        KeyCode::Char('s') if matches!(screen, Screen::Home | Screen::Projects) => {
-            guide::begin(app, "init", Map::new())
-        }
+        KeyCode::Char('s') if screen == Screen::Home => guide::begin(app, "init", Map::new()),
         // ADR 0059: review a starter set, keeping or skipping each proposed fact.
         KeyCode::Char('s') if screen == Screen::Memory => app.begin("memory-starter"),
         KeyCode::Char('s') => {
@@ -527,7 +524,7 @@ pub(super) fn orbit_key(app: &mut AppState, code: KeyCode) -> bool {
     }
     let p = project(app);
     if p.is_empty() {
-        app.status = "Select a project or record first (F3 Projects).".into();
+        app.status = no_project(app);
         return true;
     }
     match code {

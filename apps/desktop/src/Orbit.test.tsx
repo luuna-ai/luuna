@@ -138,7 +138,7 @@ describe("Orbit rendering", () => {
     for (const id of ["orbit.exec", "orbit.run", "orbit.sync"]) expect(html).toContain(`data-capability="${id}"`);
     expect(html).toMatch(/<input type="checkbox" id="[^"]+" name="fetch-present-checkouts" checked=""\/> Fetch present checkouts/);
     expect(html).toContain('<option value="test" selected="">test</option><option value="lint">lint</option>');
-    const page = renderToStaticMarkup(<Orbit client={null} />);
+    const page = renderToStaticMarkup(<Orbit client={null} projectId={null} />);
     expect(page).toContain('aria-labelledby="orbit-heading"');
     expect(page).toContain("Connect to the runtime");
     const source = readFileSync(new URL("./Orbit.tsx", import.meta.url), "utf8");

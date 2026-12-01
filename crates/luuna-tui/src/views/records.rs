@@ -30,6 +30,25 @@ pub fn snapshot(app: &AppState, key: &str) -> Value {
     }
     app.snapshots.get(key).cloned().unwrap_or(Value::Null)
 }
+/// The Home summary as the workbench may show it (ADR 0074): only the launch folder's project and
+/// its blockers, and nothing while that project is not known. Unscoped (tests), the whole summary.
+pub fn scoped_home(app: &AppState) -> Value {
+    let mut home = snapshot(app, "home");
+    let Some(scope) = &app.scope else {
+        return home;
+    };
+    let locked = scope.locked().unwrap_or_default().to_string();
+    let keep = |list: &mut Value, key: &str| {
+        if let Some(items) = list.as_array_mut() {
+            items.retain(|item| !locked.is_empty() && text(item, key) == locked);
+        }
+    };
+    if home.is_object() {
+        keep(&mut home["projects"], "id");
+        keep(&mut home["blockers"], "project_id");
+    }
+    home
+}
 pub(super) fn array(value: Value) -> Vec<Value> {
     value
         .as_array()
@@ -39,8 +58,7 @@ pub(super) fn array(value: Value) -> Vec<Value> {
 }
 pub fn rows(app: &AppState) -> Vec<Value> {
     match app.workbench.screen {
-        Screen::Home => array(snapshot(app, "home")["projects"].clone()),
-        Screen::Projects => array(snapshot(app, "projects")),
+        Screen::Home => array(scoped_home(app)["projects"].clone()),
         Screen::Orbit => array(snapshot(app, "orbit")["repositories"].clone()),
         Screen::Missions => {
             array(snapshot(app, "board")["columns"][app.workbench.column]["cards"].clone())

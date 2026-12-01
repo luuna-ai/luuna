@@ -59,6 +59,12 @@ into its checkout with `lu migrate` ([ADR 0073](decisions/0073-migrate-runtime-s
 the stores are copied whole into `.luuna/`, never merged with records already
 there, the mode is switched last, and the runtime copy stays as a backup.
 
+The terminal workbench works on one project: the one whose checkout holds the
+folder `lu` was opened in ([ADR 0074](decisions/0074-one-project-per-window.md)).
+It has no project list or switcher and refuses requests that name another
+project. The desktop shows the project chosen in its switcher, and Home, Board,
+Orbit and Sessions show only that project's records.
+
 Windows native development startup invokes a fixed local bootstrap command,
 starts or authenticates/reuses the independent runtime and connects without
 manual token entry. DPAPI records live in `%USERPROFILE%\.luuna\credentials`;

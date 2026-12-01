@@ -4,11 +4,11 @@
  * sidebar, the shortcuts and the page template read one source.
  */
 export const VIEWS = [
-  { id: "home", label: "Home", description: "What needs your attention, and how each project's checks stand." },
-  { id: "board", label: "Board", description: "Every ticket, in the column of its latest plan's state. Select a card to open it." },
+  { id: "home", label: "Home", description: "What needs your attention in the chosen project, and how its checks stand." },
+  { id: "board", label: "Board", description: "The chosen project's tickets, in the column of their latest plan's state. Select a card to open it." },
   { id: "projects", label: "Projects", description: "Add a repository to plan, implement and review changes. Luuna reads your checkout but never changes it." },
   { id: "orbit", label: "Orbit", description: "Every repository of a project at once: status, one command across all of them, and the sandbox that reaches only them." },
-  { id: "sessions", label: "Sessions", description: "Every run the runtime recorded, with its live output and durable event record." },
+  { id: "sessions", label: "Sessions", description: "The chosen project's runs and your free-form sessions, with live output and the durable event record." },
   { id: "settings", label: "Settings", description: "The connected runtime and its environment." },
   { id: "help", label: "Help", description: "How Luuna works, what each status means and where its evidence is kept." },
 ] as const;

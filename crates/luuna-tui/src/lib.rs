@@ -22,6 +22,7 @@ pub mod projections;
 pub mod protocol;
 pub mod refs;
 pub mod sandbox;
+pub mod scope;
 pub mod scroll;
 pub mod setup;
 pub mod terminal;

@@ -446,12 +446,24 @@ pub fn wrapped_lines(text: &str, width: u16) -> Vec<String> {
     rows
 }
 
-/// The project the workbench is scoped to, and the key that switches it (owner feedback D1).
+/// The project the workbench works on (ADR 0074): the launch folder's, never switched here.
 pub fn project_switcher(app: &AppState) -> String {
-    let key = crate::keys::keymap().hint("projects");
+    if let Some(scope) = &app.scope {
+        let dir = safe_text(&scope.dir.display().to_string());
+        return match &scope.state {
+            crate::scope::ScopeState::Locked(id) => format!(" ▸ {} · {dir}", safe_text(id)),
+            crate::scope::ScopeState::Resolving => format!(" ▸ finding the project of {dir}"),
+            crate::scope::ScopeState::Unregistered => {
+                format!(" ▸ {dir} is not a Luuna project (s sets it up)")
+            }
+            crate::scope::ScopeState::Ambiguous(_) => {
+                format!(" ▸ {dir} holds several projects (run lu in one)")
+            }
+        };
+    }
     match app.context.get("project").filter(|id| !id.is_empty()) {
-        Some(id) => format!(" ▸ {} ({key} switch)", safe_text(id)),
-        None => format!(" ▸ no project ({key} pick one)"),
+        Some(id) => format!(" ▸ {}", safe_text(id)),
+        None => " ▸ no project".into(),
     }
 }
 
