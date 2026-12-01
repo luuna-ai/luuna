@@ -255,12 +255,20 @@ fn settings(cwd: &Path) -> Value {
 }
 
 /// The settings with each event's groups in a fixed order: the two setups append their own
-/// PreToolUse group, so the order of those depends on which ran first.
+/// PreToolUse group, so the order of those depends on which ran first. The order is by the
+/// group's commands, which (unlike its serialised text) does not depend on its key order.
 fn sorted(mut v: Value) -> Value {
     if let Some(hooks) = v.get_mut("hooks").and_then(Value::as_object_mut) {
         for groups in hooks.values_mut() {
             if let Some(groups) = groups.as_array_mut() {
-                groups.sort_by_key(|g| g.to_string());
+                groups.sort_by_key(|g| {
+                    g["hooks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|h| h["command"].as_str().unwrap_or_default().to_string())
+                        .collect::<Vec<_>>()
+                });
             }
         }
     }
