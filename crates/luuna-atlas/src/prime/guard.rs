@@ -203,17 +203,19 @@ pub fn shell_segment_writes(segment: &str) -> bool {
         .next()
         .unwrap_or_default();
     let args = words.get(1..).unwrap_or_default();
-    // The store's own commands (`lu memory …`, and the names it had before) lock and validate.
-    if ["luuna-atlas", "ml", "mulch"].contains(&name)
-        || (name == "lu" && args.first() == Some(&"memory"))
-    {
-        return false;
-    }
+    // A shell redirection into the store is a write whatever the command (ADR 0078 moved this
+    // check before the exemption below, so `lu memory … > expertise/x.jsonl` is refused).
     if redirects(segment)
         .into_iter()
         .any(|target| expertise_mention(unquote(target)))
     {
         return true;
+    }
+    // The store's own commands (`lu memory …`, and the names it had before) lock and validate.
+    if ["luuna-atlas", "ml", "mulch"].contains(&name)
+        || (name == "lu" && args.first() == Some(&"memory"))
+    {
+        return false;
     }
     let paths = args
         .iter()

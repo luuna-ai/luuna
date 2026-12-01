@@ -174,3 +174,79 @@ fn removed_component_names_say_what_replaced_them() {
         "a removed name runs nothing"
     );
 }
+
+/// What an earlier `luuna-atlas setup` wrote is replaced, not duplicated (ADR 0078): the Codex
+/// block (a second one would declare `[features]` twice) and the pre-commit section (the old one
+/// checks for `luuna-atlas` and would skip validation silently).
+#[cfg(unix)]
+#[test]
+fn memory_setup_replaces_what_the_old_name_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(cwd)
+        .status()
+        .unwrap()
+        .success());
+    assert!(run(cwd, &["memory", "init"]).status.success());
+    std::fs::create_dir(cwd.join(".codex")).unwrap();
+    std::fs::write(
+        cwd.join(".codex/config.toml"),
+        "[model]\nname = \"x\"\n\n# luuna-atlas:start — managed by `luuna-atlas setup codex`\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"luuna-atlas prime\"\nstatusMessage = \"Loading luuna-atlas expertise\"\n# luuna-atlas:end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cwd.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\necho mine\n\n# luuna-atlas:start\nif command -v luuna-atlas >/dev/null 2>&1; then\n  luuna-atlas validate\nfi\n# luuna-atlas:end\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(run(cwd, &["memory", "setup", "codex"]).status.success());
+        assert!(run(cwd, &["memory", "setup", "--hooks"]).status.success());
+    }
+    let toml = std::fs::read_to_string(cwd.join(".codex/config.toml")).unwrap();
+    assert_eq!(toml.matches("[features]").count(), 1, "{toml}");
+    assert_eq!(toml.matches("# luuna-atlas:start").count(), 1, "{toml}");
+    assert!(toml.contains("command = \"lu memory prime\"") && !toml.contains("luuna-atlas prime"));
+    assert!(toml.starts_with("[model]\nname = \"x\"\n"), "{toml}");
+    let hook = std::fs::read_to_string(cwd.join(".git/hooks/pre-commit")).unwrap();
+    assert!(hook.starts_with("#!/bin/sh\necho mine\n"), "{hook}");
+    assert!(
+        hook.contains("command -v lu ") && !hook.contains("luuna-atlas validate"),
+        "{hook}"
+    );
+    assert_eq!(hook.matches("# luuna-atlas:start").count(), 1, "{hook}");
+}
+
+/// A shell redirection into the expertise store is refused even behind `lu memory` (ADR 0078).
+#[test]
+fn the_memory_hook_refuses_a_redirection_into_the_store() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let hook = |command: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_luuna-tui"))
+            .args(["memory", "hook"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path().join("absent-home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    assert!(
+        hook("lu memory query core --json > .luuna/atlas/expertise/core.jsonl")
+            .contains("\"deny\"")
+    );
+    assert!(!hook("lu memory record core --type convention x").contains("\"deny\""));
+}

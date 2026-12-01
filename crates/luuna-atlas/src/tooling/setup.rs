@@ -27,6 +27,9 @@ impl Recipe {
     }
 }
 const CODEX_START: &str = "# luuna-atlas:start — managed by `lu memory setup codex`";
+/// What every managed Codex block starts with, including those `luuna-atlas setup codex` wrote
+/// before ADR 0078, so setup and `--remove` find and replace them.
+const CODEX_MARK: &str = "# luuna-atlas:start";
 const CODEX_END: &str = "# luuna-atlas:end";
 fn codex_block() -> String {
     format!("{CODEX_START}\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"lu memory prime\"\nstatusMessage = \"Loading lu memory expertise\"\n{CODEX_END}")
@@ -42,7 +45,7 @@ fn append(c: &str, section: &str) -> String {
     }
 }
 fn remove_codex(c: &str) -> String {
-    let Some(start) = c.find(CODEX_START) else {
+    let Some(start) = c.find(CODEX_MARK) else {
         return c.into();
     };
     let Some(end) = c[start..].find(CODEX_END) else {
@@ -123,7 +126,9 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                 onboard::read(&toml)?
             };
             let aa = onboard::has_marker_section(&ac);
-            let ta = tc.contains(CODEX_START);
+            let ta = tc.contains(CODEX_MARK);
+            // A block from before ADR 0078 (or any other edit) is replaced by the current one.
+            let stale = ta && !tc.contains(&codex_block());
             if check {
                 return Ok(if !agents.exists() {
                     Recipe::result(false, "AGENTS.md not found.")
@@ -134,7 +139,7 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                 } else if !ta {
                     Recipe::result(
                         false,
-                        ".codex/config.toml exists but has no luuna-atlas SessionStart hook.",
+                        ".codex/config.toml exists but has no lu memory SessionStart hook.",
                     )
                 } else {
                     Recipe::result(
@@ -165,7 +170,14 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                     r = r.write(agents, Some(append(&ac, &section)), false);
                     items.push("AGENTS.md lu memory section")
                 }
-                if !ta {
+                if stale {
+                    r = r.write(
+                        toml.clone(),
+                        Some(append(&remove_codex(&tc), &codex_block())),
+                        false,
+                    );
+                    items.push(".codex/config.toml SessionStart hook (replaced)")
+                } else if !ta {
                     let next = if tc.trim().is_empty() {
                         format!("{}\n", codex_block())
                     } else {
@@ -238,11 +250,25 @@ fn git_hook(cwd: &Path, action: &str) -> Result<Recipe> {
             "Not a git repository — .git directory not found.",
         ));
     }
-    if has {
+    if has && content.contains(crate::assets::get("git_hook")) {
         return Ok(Recipe::result(
             true,
             "Git pre-commit hook already installed.",
         ));
+    }
+    if has {
+        // A section from before ADR 0078 checks for `luuna-atlas`, which no longer exists, so
+        // it would skip validation silently: replace it with the current one.
+        let rest = onboard::collapse(&super::text_bytes::remove_git_section(&content));
+        let rest = rest.trim();
+        let rest = if rest.is_empty() { "#!/bin/sh" } else { rest };
+        return Ok(
+            Recipe::result(true, "Updated lu memory pre-commit git hook.").write(
+                path,
+                Some(append(rest, crate::assets::get("git_hook"))),
+                true,
+            ),
+        );
     }
     let next = if content.is_empty() {
         format!("#!/bin/sh\n\n{}\n", crate::assets::get("git_hook"))
