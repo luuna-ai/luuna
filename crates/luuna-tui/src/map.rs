@@ -265,6 +265,24 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        word: "explore",
+        title: "Exploration",
+        blurb: "Opt-in, read-only agents explore a project and propose checks, memory and tickets (ADR 0088).",
+        aliases: &[],
+        note: "explore followed by anything that is not a verb starts an exploration: explore [project] \
+               --area testing,config. Each proposal is accepted or rejected one by one with --by <your name>; \
+               nothing is recorded, run or confirmed before that.",
+        verbs: &[
+            rt("start", "explore"),
+            rt("list", "explorations"),
+            rt("show", "explore-show"),
+            rt("proposals", "explore-proposals"),
+            rt("accept", "explore-accept"),
+            rt("reject", "explore-reject"),
+            rt("cancel", "explore-cancel"),
+        ],
+    },
+    Group {
         word: "plan",
         title: "Plans and approval",
         blurb: "Immutable plan revisions; approval binds to one exact hash.",
@@ -315,6 +333,16 @@ impl Group {
         // GROUPS is 'static, so every Group reached through `group` is too.
         let verbs: &'static [Verb] = self.verbs;
         verbs.iter().find(|v| v.word == word)
+    }
+}
+
+/// The verb a group runs when the word after it is not one of its verbs (a project, a flag):
+/// `lu explore app --area testing` is `lu explore start app --area testing` (ADR 0088). A bare
+/// group word still prints its page.
+pub fn default_verb(group: &str) -> Option<&'static str> {
+    match group {
+        "explore" => Some("start"),
+        _ => None,
     }
 }
 
@@ -640,6 +668,17 @@ mod tests {
                 Target::Runtime(_)
             ));
         }
+    }
+
+    #[test]
+    fn a_default_verb_is_one_of_its_groups_runtime_verbs() {
+        for g in GROUPS {
+            if let Some(word) = default_verb(g.word) {
+                assert!(matches!(g.verb(word).unwrap().target, Target::Runtime(_)));
+            }
+        }
+        assert_eq!(default_verb("explore"), Some("start"));
+        assert_eq!(default_verb("tickets"), None);
     }
 
     #[test]

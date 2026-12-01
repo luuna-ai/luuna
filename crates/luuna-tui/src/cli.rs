@@ -445,6 +445,13 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
     let mut grouped_usage: Option<String> = None;
     if let Some(group) = name.as_deref().and_then(map::group) {
         let flat_too = name.as_deref().and_then(by_name).is_some();
+        // A group with a default verb runs it when the next word is not a verb (ADR 0088).
+        if let Some(verb) = map::default_verb(group.word).filter(|_| {
+            rest.first()
+                .is_some_and(|w| group.verb(w).is_none() && w != "--help" && w != "-h")
+        }) {
+            rest.insert(0, verb.to_owned());
+        }
         match rest.first().map(String::as_str) {
             Some(word) if group.verb(word).is_some() => match group.verb(word).unwrap().target {
                 map::Target::Runtime(flat) => {

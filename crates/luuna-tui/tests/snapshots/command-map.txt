@@ -107,6 +107,14 @@ repos (also orbit)
   repos sync             -> runtime orbit-sync
   repos tidy             -> runtime orbit-tidy
   repos sandbox          -> runtime sbx
+explore
+  explore start            -> runtime explore
+  explore list             -> runtime explorations
+  explore show             -> runtime explore-show
+  explore proposals        -> runtime explore-proposals
+  explore accept           -> runtime explore-accept
+  explore reject           -> runtime explore-reject
+  explore cancel           -> runtime explore-cancel
 plan
   plan create           -> runtime plan
   plan list             -> runtime plans

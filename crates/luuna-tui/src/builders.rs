@@ -28,6 +28,101 @@ pub fn js_trim(text: &str) -> String {
         .to_string()
 }
 
+/// The fixed exploration areas, in the runtime's scheduling order (`EXPLORATION_AREAS`).
+pub const EXPLORATION_AREAS: [&str; 6] = [
+    "architecture",
+    "dependencies",
+    "testing",
+    "apis",
+    "config",
+    "implicit",
+];
+
+/// What `explorationRequest(form)` reads: the command line's flags as given.
+#[derive(Debug, Default, Clone)]
+pub struct ExplorationForm {
+    pub areas: Vec<String>,
+    pub repositories: Vec<String>,
+    pub max_explorers: Option<String>,
+    pub timeout_seconds: Option<String>,
+    pub cost_usd_micros: Option<String>,
+    pub max_tokens: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub idempotency_key: Option<String>,
+}
+
+/// `explorationRequest(form)`: the start body of `lu explore` and the desktop panel (ADR 0088).
+/// Areas and repositories may be repeated or comma-separated and are deduplicated in the order
+/// given; an unknown area or a budget that is not a positive whole number is refused.
+pub fn exploration_request(form: &ExplorationForm) -> Result<J, Failure> {
+    let list = |values: &[String]| {
+        let mut out: Vec<String> = Vec::new();
+        for item in values.iter().flat_map(|v| v.split(',')).map(js_trim) {
+            if !item.is_empty() && !out.contains(&item) {
+                out.push(item);
+            }
+        }
+        out
+    };
+    let areas = list(&form.areas);
+    if let Some(unknown) = areas
+        .iter()
+        .find(|area| !EXPLORATION_AREAS.contains(&area.as_str()))
+    {
+        return Err(Failure::error(format!(
+            "Unknown area {unknown}; the areas are {}.",
+            EXPLORATION_AREAS.join(", ")
+        )));
+    }
+    let repositories = list(&form.repositories);
+    let mut budgets = J::obj();
+    for (field, name, value) in [
+        ("max_explorers", "max explorers", &form.max_explorers),
+        ("timeout_seconds", "timeout", &form.timeout_seconds),
+        ("cost_usd_micros", "cost", &form.cost_usd_micros),
+        ("max_tokens", "max tokens", &form.max_tokens),
+    ] {
+        let Some(text) = value.as_deref().map(js_trim).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let number = J::Str(text).to_number();
+        if !safe_integer(number) || number < 1.0 {
+            return Err(Failure::error(format!(
+                "The {name} must be a positive whole number."
+            )));
+        }
+        budgets.set(field, J::Num(number));
+    }
+    let mut request = J::obj();
+    if let Some(key) = form
+        .idempotency_key
+        .as_deref()
+        .map(js_trim)
+        .filter(|k| !k.is_empty())
+    {
+        request.set("idempotency_key", J::Str(key));
+    }
+    if !areas.is_empty() {
+        request.set("areas", J::Arr(areas.into_iter().map(J::Str).collect()));
+    }
+    if !repositories.is_empty() {
+        request.set(
+            "repositories",
+            J::Arr(repositories.into_iter().map(J::Str).collect()),
+        );
+    }
+    if budgets.as_obj().is_some_and(|entries| !entries.is_empty()) {
+        request.set("budgets", budgets);
+    }
+    for (field, value) in [("provider", &form.provider), ("model", &form.model)] {
+        if let Some(text) = value.as_deref().map(js_trim).filter(|t| !t.is_empty()) {
+            request.set(field, J::Str(text));
+        }
+    }
+    Ok(request)
+}
+
 /// `registerProjectRequest(name, repositories, id)`.
 pub fn register_project_request(
     name: &str,

@@ -24,6 +24,7 @@ const KINDS: &[&str] = &[
     "ticket-",
     "plan-",
     "workflow-",
+    "exploration-",
     "mem-",
     "run-",
     "#",
@@ -231,6 +232,27 @@ async fn run_id(client: &Client, text: &str, signal: &Signal) -> Result<String, 
     Ok(pick("run", text, &all, label)?.get("id").js())
 }
 
+/// The exploration of `project` a reference names: `latest` is the newest (the runtime lists
+/// them newest first), anything else an exact id, short id or unique prefix (ADR 0088).
+async fn exploration_id(
+    client: &Client,
+    project: &str,
+    text: &str,
+    signal: &Signal,
+) -> Result<String, Failure> {
+    let path = format!("/projects/{}/explorations", encode_component(project));
+    let all = records(client.get(&path, signal).await?);
+    if text.trim().eq_ignore_ascii_case("latest") {
+        let newest = all
+            .iter()
+            .max_by(|a, b| a.get("created_at").js().cmp(&b.get("created_at").js()))
+            .ok_or_else(|| Failure::Refusal(format!("No explorations of {project} yet.")))?;
+        return Ok(newest.get("id").js());
+    }
+    let label = |r: &J| r.get("state").js();
+    Ok(pick("exploration", text, &all, label)?.get("id").js())
+}
+
 fn memory_label(record: &J) -> String {
     let content = record.get("content").as_str().unwrap_or("").to_string();
     content.chars().take(40).collect()
@@ -290,6 +312,22 @@ pub async fn resolve(
             resolved.args[0] = run_id(client, &first, signal).await?;
         }
         _ => {}
+    }
+    // An exploration argument (after the project) takes `latest` and short ids too.
+    if matches!(
+        command.id.as_str(),
+        "explorations.show"
+            | "explorations.proposals"
+            | "explorations.cancel"
+            | "explorations.proposals.accept"
+            | "explorations.proposals.reject"
+    ) && input.args.len() >= 2
+    {
+        let text = &input.args[1];
+        if text.trim().eq_ignore_ascii_case("latest") || is_short_reference(text) {
+            same_kind(text, "exploration", &[])?;
+            resolved.args[1] = exploration_id(client, &input.args[0], text, signal).await?;
+        }
     }
     // Lists print short ids, so the flags that take a run or memory id accept them too.
     if command.id == "runs.list" {

@@ -1428,6 +1428,167 @@ fn format_plan_record(plan: &J) -> R<String> {
     .join("\n"))
 }
 
+/// The items of an array, or none: exploration views are read leniently, so a missing field
+/// prints as absent rather than failing the command (ADR 0088).
+fn items(value: &J) -> &[J] {
+    value.as_arr().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// One exploration proposal: id, kind, repository, status and what it proposes, then its
+/// evidence and any decision.
+fn exploration_proposal(proposal: &J) -> String {
+    let summary = match o(proposal, "kind").as_str() {
+        Some("check") => {
+            let check = o(proposal, "check");
+            let mut command = vec![or(o(check, "executable"), "")];
+            command.extend(items(o(check, "args")).iter().map(J::js_or_empty));
+            format!(
+                "{} ({}, profile {}) as check {}",
+                command.join(" "),
+                if o(check, "required").truthy() {
+                    "required"
+                } else {
+                    "optional"
+                },
+                or(o(check, "profile"), "?"),
+                or(o(check, "id"), "?")
+            )
+        }
+        Some("memory") => {
+            let memory = o(proposal, "memory");
+            format!(
+                "[{}, {}] {}",
+                or(o(memory, "type"), "?"),
+                or(o(memory, "classification"), "?"),
+                or(o(memory, "content"), "")
+            )
+        }
+        Some("ticket") => or(o(o(proposal, "ticket"), "title"), ""),
+        _ => String::new(),
+    };
+    let evidence: Vec<String> = items(o(proposal, "evidence"))
+        .iter()
+        .map(
+            |item| match (o(item, "line").nullish(), o(item, "key").nullish()) {
+                (false, _) => format!("{}:{}", or(o(item, "path"), "?"), s(o(item, "line"))),
+                (true, false) => format!("{} key {}", or(o(item, "path"), "?"), s(o(item, "key"))),
+                _ => or(o(item, "path"), "?"),
+            },
+        )
+        .collect();
+    let mut lines = vec![format!(
+        "{}  {}  {}  {}  {}",
+        or(o(proposal, "id"), "?"),
+        or(o(proposal, "kind"), "?"),
+        or(o(proposal, "repository_id"), "?"),
+        or(o(proposal, "status"), "open"),
+        summary
+    )];
+    if !evidence.is_empty() {
+        lines.push(format!("    evidence: {}", evidence.join(", ")));
+    }
+    let decision = o(proposal, "decision");
+    if decision.truthy() {
+        let result = o(decision, "result");
+        let recorded = ["discovery_id", "memory_id", "ticket_id"]
+            .iter()
+            .find(|field| o(result, field).truthy())
+            .map(|field| format!(" · {field} {}", s(o(result, field))))
+            .unwrap_or_default();
+        lines.push(format!(
+            "    {} by {} at {}{recorded}{}",
+            or(o(decision, "decision"), "?"),
+            or(o(decision, "by"), "?"),
+            or(o(decision, "at"), "?"),
+            if o(decision, "reason").truthy() {
+                format!(" · {}", s(o(decision, "reason")))
+            } else {
+                String::new()
+            }
+        ));
+    }
+    lines.join("\n")
+}
+
+/// One exploration on a line, as `explore list` shows it.
+fn exploration_line(view: &J) -> String {
+    format!(
+        "{}  {}  {} explorer(s) · {} proposal(s)  {}",
+        crate::refs::short_id(&or(o(view, "id"), "?")),
+        or(o(view, "state"), "?"),
+        items(o(view, "explorers")).len(),
+        items(o(view, "proposals")).len(),
+        or(o(view, "created_at"), "")
+    )
+}
+
+/// An exploration: state, budgets and spend, each explorer's outcome and the proposals.
+fn format_exploration(view: &J) -> String {
+    let id = or(o(view, "id"), "?");
+    let mut lines = vec![format!(
+        "Exploration {id} ({}){}",
+        or(o(view, "state"), "?"),
+        if o(view, "active").truthy() {
+            " · running"
+        } else {
+            ""
+        }
+    )];
+    if o(view, "reason").truthy() {
+        lines.push(format!("  {}", s(o(view, "reason"))));
+    }
+    let budgets = o(view, "budgets");
+    let usage = o(view, "usage");
+    if budgets.truthy() {
+        lines.push(format!(
+            "  budgets: {} at once · {}s and {} tokens per explorer · cost {} µ$ in all; spent {}s · {} tokens · {} µ$",
+            or(o(budgets, "max_explorers"), "?"),
+            or(o(budgets, "timeout_seconds"), "?"),
+            or(o(budgets, "max_tokens"), "?"),
+            or(o(budgets, "cost_usd_micros"), "?"),
+            or(o(usage, "elapsed_seconds"), "0"),
+            or(o(usage, "tokens"), "0"),
+            or(o(usage, "cost_usd_micros"), "0")
+        ));
+    }
+    let explorers = items(o(view, "explorers"));
+    if !explorers.is_empty() {
+        lines.push("  explorers:".into());
+        for explorer in explorers {
+            lines.push(format!(
+                "    {}/{}  {}{}",
+                or(o(explorer, "repository_id"), "?"),
+                or(o(explorer, "area"), "?"),
+                or(o(explorer, "outcome"), "?"),
+                if o(explorer, "reason").truthy() {
+                    format!(" · {}", s(o(explorer, "reason")))
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    let proposals = items(o(view, "proposals"));
+    if proposals.is_empty() {
+        if o(view, "state").as_str() == Some("completed") {
+            lines.push("  No proposals.".into());
+        }
+    } else {
+        lines.push("  proposals:".into());
+        for proposal in proposals {
+            for line in exploration_proposal(proposal).lines() {
+                lines.push(format!("    {line}"));
+            }
+        }
+        lines.push(format!(
+            "  Decide each one: lu explore accept|reject {} {} <proposal> --by <your name>",
+            or(o(view, "project_id"), "<project>"),
+            crate::refs::short_id(&id)
+        ));
+    }
+    lines.join("\n")
+}
+
 /// Renders one command result for a terminal; `id` is the catalog id; `colour` paints the tones.
 pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
     if value.nullish() {
@@ -1569,6 +1730,16 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
             }
             lines.join("\n")
         }
+        "explorations.start" | "explorations.show" | "explorations.cancel" => format_exploration(v),
+        "explorations.list" => {
+            let all = items(v);
+            if all.is_empty() { "No explorations.".into() } else { all.iter().map(exploration_line).collect::<Vec<_>>().join("\n") }
+        }
+        "explorations.proposals" => {
+            let all = items(v);
+            if all.is_empty() { "No proposals.".into() } else { all.iter().map(exploration_proposal).collect::<Vec<_>>().join("\n") }
+        }
+        "explorations.proposals.accept" | "explorations.proposals.reject" => exploration_proposal(v),
         "memory.retention.apply" => {
             let deleted = f(v, "deleted")?;
             if len(deleted)?.truthy() {
