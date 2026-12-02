@@ -260,6 +260,7 @@ fn answers_parse_and_refuse_bad_flags() {
             repository_id: Some("demo".into()),
             checks: vec!["cargo test --workspace".into(), "npm test".into()],
             confirm_manifest: true,
+            explore: false,
             baseline: true,
             suite: true,
             claude: true,
@@ -301,7 +302,18 @@ fn answers_parse_and_refuse_bad_flags() {
         unattended_answers(&argv(&["--yes=false", "--baseline", "run"])),
         None
     );
-    assert_eq!(unattended_answers(&argv(&["--yes", "--unknown"])), None);
+    // Arguments that do not parse are a usage error before the private setup, with or without
+    // --yes: they never pass for an interactive init (ADR 0085 decision 7).
+    for (args, named) in [
+        (vec!["--yes", "--unknown"], "Unknown option --unknown"),
+        (vec!["--yes", "--check"], "--check needs a value"),
+        (vec!["--unknown"], "Unknown option --unknown"),
+    ] {
+        match unattended_answers(&argv(&args)) {
+            Some(Err(message)) => assert!(message.contains(named), "{args:?}: {message}"),
+            other => panic!("{args:?} is a usage error, not {other:?}"),
+        }
+    }
     assert_eq!(
         unattended_answers(&argv(&["--yes", "--baseline", "run"])),
         Some(Ok(Answers {
@@ -331,7 +343,10 @@ async fn unattended_defaults_register_and_discover_and_change_nothing_else() {
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     assert_eq!(
         outcome.states,
-        ["done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped"]
+        [
+            "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
+            "skipped"
+        ]
     );
     let requests = mock.take();
     assert_eq!(
@@ -401,7 +416,7 @@ async fn unattended_answers_run_each_requested_step() {
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     assert_eq!(
         outcome.states,
-        ["done", "done", "done", "done", "done", "done", "done", "skipped"]
+        ["done", "done", "done", "done", "skipped", "done", "done", "done", "skipped"]
     );
     assert_eq!(outcome.ticket, None);
     for done in [
@@ -512,7 +527,7 @@ async fn a_refused_skippable_step_is_skipped_and_exits_one() {
     );
     assert!(!made.iter().any(|c| c.ends_with("/baselines")));
     assert_eq!(outcome.states[3], "skipped");
-    assert_eq!(outcome.states[4], "skipped");
+    assert_eq!(outcome.states[5], "skipped");
     assert!(
         outcome
             .problems
@@ -655,6 +670,7 @@ async fn the_interactive_agents_step_offers_codex_last() {
                 Answer::Default,
                 Answer::Pick("No, one"),
                 Answer::Pick("Skip"),
+                Answer::Pick("Not now"),
                 Answer::Pick("Skip"),
                 Answer::Marks(vec![false, false, false, false, true]),
                 Answer::Pick("Skip"),
@@ -771,7 +787,7 @@ fn init_yes_runs_the_private_setup_without_a_terminal_and_skips_only_the_key_pro
     );
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.contains("Registered demo"), "{out}");
-    assert!(out.contains("Step 8 of 8: Ticket"), "{out}");
+    assert!(out.contains("Step 9 of 9: Ticket"), "{out}");
     assert!(!out.contains('\u{1b}'), "plain text only:\n{out:?}");
     assert!(!out.contains('\u{E000}'), "no style markers:\n{out:?}");
     assert!(err.contains("lu init --yes asks nothing"), "{err}");
@@ -802,9 +818,9 @@ fn init_yes_json_prints_one_object() {
     assert_eq!(result["project"], "demo");
     assert_eq!(result["ticket"], Value::Null);
     let steps = result["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 8);
+    assert_eq!(steps.len(), 9);
     assert_eq!(steps[1], json!({"step":"Project","state":"done"}));
-    assert_eq!(steps[6], json!({"step":"Agents","state":"skipped"}));
+    assert_eq!(steps[7], json!({"step":"Agents","state":"skipped"}));
     assert_eq!(result["done"], json!(["registered demo"]));
     assert_eq!(result["problems"], json!([]));
     assert!(
@@ -846,4 +862,103 @@ fn usage_errors_exit_two_before_setup() {
         mock.take().iter().all(|r| r.method == "GET"),
         "usage errors change nothing"
     );
+}
+
+/// `init --yes` with arguments that do not parse, in a real terminal. The parse failure used to
+/// make the invocation look interactive, so the private setup ran there (saving settings and
+/// asking for a provider key) before the usage error. It now exits 2 at once: nothing is
+/// saved, asked or sent.
+#[test]
+fn a_parse_error_under_yes_in_a_terminal_exits_two_before_any_setup() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    for (args, named) in [
+        (&["init", "--yes", "--check"][..], "--check needs a value"),
+        (
+            &["init", "--yes", "--unknown"][..],
+            "Unknown option --unknown",
+        ),
+    ] {
+        let (dir, root) = checkout();
+        let mock = runtime(&root, Refuse::default());
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 100,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a real PTY");
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_luuna-tui"));
+        command.args(args);
+        command.cwd(dir.path());
+        command.env("HOME", dir.path().join("home"));
+        command.env("LUUNA_TUI_CONFIG", dir.path().join("config/tui.json"));
+        command.env("LUUNA_KEYCHAIN", "off");
+        command.env("LUUNA_URL", mock.url());
+        command.env("LUUNA_API_TOKEN", "init-yes-fixture-token");
+        command.env("LUUNA_PI_COMMAND", "synthetic-pi");
+        command.env("LUUNA_CLI_NAME", "lu");
+        for name in [
+            "XDG_CONFIG_HOME",
+            "LUUNA_PI_ARGS_JSON",
+            "LUUNA_PI_AUTH_FILE",
+            "LUUNA_DATA_DIR",
+            "LUUNA_PRIVATE_SETTINGS_LOADED",
+        ] {
+            command.env_remove(name);
+        }
+        for key in PROVIDER_KEYS {
+            command.env_remove(key);
+            command.env_remove(format!("LUUNA_PI_{key}"));
+        }
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let output = captured.clone();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(n) = reader.read(&mut bytes) {
+                if n == 0 {
+                    break;
+                }
+                output.lock().unwrap().extend_from_slice(&bytes[..n]);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!(
+                    "{args:?} did not exit within 20 s; it ran the private setup: {}",
+                    String::from_utf8_lossy(&captured.lock().unwrap())
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // The reader may still be draining the PTY.
+        let wait = Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(&captured.lock().unwrap()).contains(named)
+            && Instant::now() < wait
+        {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let text = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
+        assert_eq!(status.exit_code(), 2, "{args:?}: {text}");
+        assert!(text.contains("lu init: "), "{args:?}: {text}");
+        assert!(text.contains(named), "{args:?}: {text}");
+        assert!(!text.contains("Provider key"), "{args:?} asked: {text}");
+        assert!(
+            !dir.path().join("config/private").exists(),
+            "{args:?} saved settings"
+        );
+        assert!(
+            !dir.path().join("home").exists(),
+            "{args:?} wrote to its home"
+        );
+        assert!(mock.take().is_empty(), "{args:?} reached the runtime");
+    }
 }
