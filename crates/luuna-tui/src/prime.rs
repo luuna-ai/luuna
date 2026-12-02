@@ -637,10 +637,16 @@ impl Answers {
 }
 
 /// The answers of `init <args>` when `--yes` is given: None without `--yes` (or with
-/// `--yes=false`) and when the arguments do not parse (the command line reports that itself).
+/// `--yes=false`). Arguments that do not parse (an unknown option, a flag without its value)
+/// are an Err whether or not `--yes` is among them: the command line refuses them with exit 2
+/// anyway, and the caller reports them before the private setup, so a usage error installs,
+/// saves and asks nothing (ADR 0085 decision 7).
 pub fn unattended_answers(args: &[String]) -> Option<Result<Answers, String>> {
     let command = crate::help::help_command("init")?;
-    let input = crate::cli::parse_arguments(args, Some(command)).ok()?;
+    let input = match crate::cli::parse_arguments(args, Some(command)) {
+        Ok(input) => input,
+        Err(failure) => return Some(Err(failure.message())),
+    };
     input.truthy("yes").then(|| Answers::from_input(&input))
 }
 

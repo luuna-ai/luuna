@@ -53,12 +53,12 @@ An agent can set up a repository in one command, for example `lu init --yes --co
 
 `crates/luuna-tui/tests/init_unattended.rs`, against a mock runtime and synthetic fixtures only:
 
-- `answers_parse_and_refuse_bad_flags`: defaults, a full set of answers, and each usage error named above; `--yes=false` and unparsable arguments are not unattended.
+- `answers_parse_and_refuse_bad_flags`: defaults, a full set of answers, and each usage error named above; `--yes=false` is not unattended, and unparsable arguments (an unknown option, a flag without its value) are a usage error with or without `--yes`.
 - `unattended_defaults_register_and_discover_and_change_nothing_else`: only registration and discovery change anything; no component runs; no question is asked.
 - `unattended_answers_run_each_requested_step`: the registration name, the confirmed manifest with the added check beside the discovered one (and a duplicate not added), one baseline, the suite, and the exact component runs including `atlas setup codex`; no memory or ticket.
 - `a_refused_skippable_step_is_skipped_and_exits_one` and `a_refused_registration_stops_with_code_one`: no retry, later steps still run after a skippable refusal, a registration refusal or a missing folder stops the run with code 1.
 - `codex_alone_writes_agents_md_and_the_codex_hook`: with the real component runner, AGENTS.md holds the one Luuna section and none of the old per-component sections, and `.codex/config.toml` the `lu prime` hook (ADR 0086); no CLAUDE.md or `.claude/`.
 - `the_interactive_agents_step_offers_codex_last`: the fifth checklist option, unchecked, runs only `atlas setup codex`.
-- Binary tests with an isolated home, settings folder and keychain, no terminal and a mock runtime: `init --yes` runs the private setup, skips only the provider-key prompt with its message and prints plain text; `--json` prints one object; usage errors exit 2 before any setup.
+- Binary tests with an isolated home, settings folder and keychain, no terminal and a mock runtime: `init --yes` runs the private setup, skips only the provider-key prompt with its message and prints plain text; `--json` prints one object; usage errors exit 2 before any setup; `a_parse_error_under_yes_in_a_terminal_exits_two_before_any_setup` runs `init --yes --check` and `init --yes --unknown` in a real PTY, where they exit 2 without saving settings, asking for a provider key or reaching the runtime (before this fix a parse failure looked interactive, so the private setup ran first).
 
 The frozen interactive tests (`guide_flow.rs`, `guide.rs`, `guide_pty.rs`, `cli.rs`, `setup.rs`) are unchanged. Not established here: a real Pi install or update without a terminal, a real provider, and the interactive terminal audit.
