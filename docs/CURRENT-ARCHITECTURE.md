@@ -177,7 +177,11 @@ cataloged commands and streams `guide` frames to the guide screen; it is not a c
 and its agent-onboarding step runs the component CLIs only in the developer's checkout, only as
 chosen, without the runtime's credentials. `lu init --yes` runs the same flow without questions
 or a terminal, taking each answer from a flag and skipping any step left unanswered
-([ADR 0085](decisions/0085-unattended-init.md)).
+([ADR 0085](decisions/0085-unattended-init.md)). Its optional Explore step, after Manifest,
+starts or follows an exploration ([ADR 0088](decisions/0088-lu-explore.md)) and walks the
+developer through the proposals: accepted checks reach one new manifest revision through the
+guide's confirm flow, memory is reviewed once the suite is enabled and tickets at the last step;
+lu init --yes --explore only reports the proposals.
 
 ## Runtime ownership
 

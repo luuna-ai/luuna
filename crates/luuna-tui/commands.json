@@ -2587,7 +2587,7 @@
       "action": "Project setup",
       "context": "runtime",
       "title": "Set up a project with the Luuna suite, step by step",
-      "detail": "Opens the workbench's guided setup: registers the repository, confirms its manifest, runs a baseline, enables Missions, Atlas and Beacon, onboards and primes the coding agents that work in the repository, and opens the first ticket. Each runtime step is the action named below; skip any and run it later. With --yes it asks nothing and needs no terminal: the flags below answer the questions, and a step without an answer is skipped, so nothing runs checks or writes outside .luuna/ unless a flag asks for it.",
+      "detail": "Opens the workbench's guided setup: registers the repository, confirms its manifest, can explore it with read-only agents and walk you through their proposals, runs a baseline, enables Missions, Atlas and Beacon, onboards and primes the coding agents that work in the repository, and opens the first ticket. Each runtime step is the action named below; skip any and run it later. With --yes it asks nothing and needs no terminal: the flags below answer the questions, and a step without an answer is skipped, so nothing runs checks or writes outside .luuna/ unless a flag asks for it; --explore reports an exploration's proposals and accepts none.",
       "uses": [
         "health",
         "projects.list",
@@ -2595,6 +2595,12 @@
         "projects.register",
         "projects.discover",
         "projects.manifest.confirm",
+        "explorations.list",
+        "explorations.start",
+        "explorations.show",
+        "explorations.proposals",
+        "explorations.proposals.accept",
+        "explorations.proposals.reject",
         "baselines.start",
         "runs.show",
         "baselines.list",
@@ -2627,6 +2633,10 @@
         },
         "confirm-manifest": {
           "description": "with --yes: confirm the discovered manifest (default: leave it unconfirmed)",
+          "boolean": true
+        },
+        "explore": {
+          "description": "with --yes: explore the repository with read-only agents (uses your model provider; in the OS sandbox when it is available, and each explorer's recorded sandbox status is reported), follow the exploration and report its proposals, accepting none (default: skip)",
           "boolean": true
         },
         "baseline": {

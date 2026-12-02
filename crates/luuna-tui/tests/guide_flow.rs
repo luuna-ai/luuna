@@ -240,6 +240,7 @@ async fn the_guide_runs_every_step_with_the_commands_bodies() {
         Answer::Pick("Review"),
         Answer::Pick("Confirm"),
         Answer::Pick("Try again"),
+        Answer::Pick("Not now"),
         Answer::Pick("Run it now"),
         Answer::Pick("Enable"),
         Answer::Pick("Record"),
@@ -340,7 +341,7 @@ async fn the_guide_runs_every_step_with_the_commands_bodies() {
         .unwrap();
     assert_eq!(
         finish["states"],
-        json!(["done", "done", "done", "done", "done", "done", "done", "done"])
+        json!(["done", "done", "done", "done", "skipped", "done", "done", "done", "done"])
     );
     assert_eq!(
         finish["next"][0],
@@ -364,6 +365,7 @@ async fn skipping_runs_nothing_optional_and_leaving_returns_130() {
         Answer::Default,
         Answer::Pick("No, one"),
         Answer::Pick("Skip"),
+        Answer::Pick("Not now"),
         Answer::Pick("Skip"),
         Answer::Marks(vec![false, false, false, false]),
         Answer::Pick("Skip"),
@@ -402,6 +404,7 @@ async fn missing_component_clis_skip_the_agents_step_with_the_install_hint() {
         Answer::Default,
         Answer::Pick("No, one"),
         Answer::Pick("Skip"),
+        Answer::Pick("Not now"),
         Answer::Pick("Skip"),
         Answer::Pick("Skip"),
     ]);
@@ -416,5 +419,5 @@ async fn missing_component_clis_skip_the_agents_step_with_the_install_hint() {
         .find(|f| f["ui"] == "finish")
         .cloned()
         .unwrap();
-    assert_eq!(finish["states"][6], "skipped");
+    assert_eq!(finish["states"][7], "skipped");
 }
