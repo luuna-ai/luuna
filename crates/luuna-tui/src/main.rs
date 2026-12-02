@@ -16,9 +16,13 @@ async fn main() -> std::process::ExitCode {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     // `--component-verb <group> <verb> …` (hidden) answers whether the words are a component
-    // verb, so the Windows launcher can run those without starting the runtime (ADR 0078).
+    // verb or a local word such as `prime`, so the Windows launcher can run those without
+    // starting the runtime (ADR 0078, 0086).
     if argv.first().map(String::as_str) == Some("--component-verb") {
-        return if luuna_tui::map::component_call(&argv[1..]).is_some() {
+        let local = argv
+            .get(1)
+            .is_some_and(|word| luuna_tui::map::local(word).is_some());
+        return if local || luuna_tui::map::component_call(&argv[1..]).is_some() {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::from(1)
@@ -51,6 +55,28 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::SUCCESS;
         }
         return exit_code(luuna_tui::components::dispatch(component, &args).await);
+    }
+    // `lu prime` (ADR 0086) is the agent hooks' session start: like a component verb it runs
+    // before private settings, the runtime or stdin are touched. Through a removed program name
+    // (`luuna-atlas prime` from an old hook) it still only says what replaced that name.
+    let help_prime = argv.len() == 2 && argv[0] == "help" && argv[1] == "prime";
+    if (argv.first().map(String::as_str) == Some("prime") || help_prime)
+        && luuna_tui::components::removed_name(basename).is_none()
+    {
+        let program = std::env::var("LUUNA_CLI_NAME")
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+        let args = if help_prime {
+            vec!["--help".to_string()]
+        } else {
+            argv[1..].to_vec()
+        };
+        let report = luuna_tui::agent_context::main(&args, &program).await;
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        return exit_code(report.code);
     }
     // The component names (`luuna-missions`, `lbc`, `lu missions`, the short aliases) were
     // removed (ADR 0078): say what replaced them instead of reporting an unknown command.
@@ -145,9 +171,26 @@ async fn main() -> std::process::ExitCode {
     // Load saved private settings by relaunching, without changing environment
     // variables from a multi-threaded async process. Explicit overrides win.
     if std::env::var_os("LUUNA_PRIVATE_SETTINGS_LOADED").is_none() {
-        let init = argv.first().map(String::as_str) == Some("init")
-            && io::stdin().is_terminal()
-            && io::stdout().is_terminal();
+        let init = argv.first().map(String::as_str) == Some("init") && !offline(&argv);
+        // `init --yes` (ADR 0085) runs the private setup without a terminal; its answers are
+        // checked first, so a usage error installs and saves nothing.
+        let unattended = if init {
+            luuna_tui::prime::unattended_answers(&argv[1..])
+        } else {
+            None
+        };
+        if let Some(Err(message)) = &unattended {
+            let program = std::env::var("LUUNA_CLI_NAME")
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+            eprintln!("{program} init: {message}");
+            return std::process::ExitCode::from(2);
+        }
+        let unattended = unattended.is_some();
+        let init =
+            init && (unattended || (io::stdin().is_terminal() && io::stdout().is_terminal()));
         let prepared = async {
             let mut vars = match luuna_tui::setup::directory() {
                 Ok(directory) => luuna_tui::setup::load(&directory.join("environment.json"))?,
@@ -155,9 +198,18 @@ async fn main() -> std::process::ExitCode {
                 Err(_) => std::collections::BTreeMap::new(),
             };
             if init {
+                // One identity (ADR 0089): what this shell supplies is saved
+                // first, so adopting the running runtime's never restarts it.
+                for note in luuna_tui::setup::adopt_identity(&mut vars).await? {
+                    eprintln!("{note}");
+                }
                 let before = vars.clone();
-                luuna_tui::setup::prepare(&luuna_tui::components::install_root(), &mut vars)
-                    .await?;
+                luuna_tui::setup::prepare_with(
+                    &luuna_tui::components::install_root(),
+                    &mut vars,
+                    !unattended,
+                )
+                .await?;
                 // A runtime started on an earlier launch keeps the settings
                 // it started with; restart it when init changed them.
                 if vars != before {
@@ -182,6 +234,13 @@ async fn main() -> std::process::ExitCode {
                 if default_url && vars.contains_key("LUUNA_API_TOKEN") {
                     if let Err(error) = luuna_tui::setup::start_runtime(&vars).await {
                         eprintln!("Luuna runtime: {error}");
+                    }
+                }
+                // Which Pi, and whether the runtime that answers is the one the
+                // saved settings name (ADR 0089): only this block has them.
+                if argv.first().map(String::as_str) == Some("doctor") {
+                    for note in luuna_tui::setup::doctor_notes(&vars).await {
+                        eprintln!("{note}");
                     }
                 }
             }

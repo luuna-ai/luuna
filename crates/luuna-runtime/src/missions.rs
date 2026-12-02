@@ -1,11 +1,13 @@
 //! The Missions CLI owns ticket intent. SQLite retains only a revision-aware
 //! projection and a durable delivery reservation for uncertain external writes.
 //! Imported stores are never read: this module uses the explicitly enabled
-//! project's private component workspace exclusively.
+//! project's private component workspace exclusively. The projection carries
+//! the record's status (ADR 0082), and a ticket is closed and reopened through
+//! its Missions record, never in SQLite.
 use crate::{integrations, internal, projects::storage_error, ApiError, AppState};
 use axum::http::StatusCode;
 use luuna_domain::{
-    Ticket, TicketSource, TicketType, DEFAULT_TICKET_PRIORITY, RESERVED_LABEL_PREFIX,
+    Ticket, TicketSource, TicketStatus, TicketType, DEFAULT_TICKET_PRIORITY, RESERVED_LABEL_PREFIX,
 };
 use luuna_storage::{MissionsBinding, TicketRevision};
 use serde::{Deserialize, Serialize};
@@ -172,7 +174,8 @@ fn source_hash(issue: &Value, all: &[Value]) -> Result<String, ApiError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn projection(ticket: &Ticket, issue: &Value) -> Result<Ticket, ApiError> {
+/// The projection of a Missions record and the snapshots of its blockers.
+fn projection(ticket: &Ticket, issue: &Value, dependencies: &[Value]) -> Result<Ticket, ApiError> {
     let description = issue["description"].as_str().ok_or_else(malformed)?;
     let intent: Intent = serde_json::from_str(description).map_err(|_| malformed())?;
     if intent.luuna_ticket_schema != 1
@@ -211,6 +214,21 @@ fn projection(ticket: &Ticket, issue: &Value) -> Result<Ticket, ApiError> {
                 .is_ok_and(|label| label.starts_with(RESERVED_LABEL_PREFIX))
         })
         .collect::<Result<_, _>>()?;
+    // Missions stores open, in_progress and closed (ADR 0082). Blocked is
+    // derived, by the same test planning applies: a blocker that is not closed.
+    let status = match issue.get("status") {
+        None | Some(Value::Null) => "",
+        Some(value) => value.as_str().ok_or_else(malformed)?,
+    };
+    result.status = match status {
+        "closed" => TicketStatus::Closed,
+        "" | "open" | "in_progress" if open_dependency(issue, dependencies) => {
+            TicketStatus::Blocked
+        }
+        "in_progress" => TicketStatus::InProgress,
+        "" | "open" => TicketStatus::Open,
+        _ => return Err(malformed()),
+    };
     result.validate().map_err(|_| malformed())?;
     Ok(result)
 }
@@ -272,17 +290,24 @@ fn matches_delivery(issue: &Value, ticket: &Ticket) -> bool {
         })
 }
 
+/// Whether a blocker of `issue` is not closed in the dependency snapshots.
+fn open_dependency(issue: &Value, all: &[Value]) -> bool {
+    issue["blockedBy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|dependency| {
+            !all.iter()
+                .any(|other| other["id"] == *dependency && other["status"] == "closed")
+        })
+}
+
 fn ready(issue: &Value, all: &[Value]) -> Result<(), ApiError> {
     if !matches!(issue["status"].as_str(), Some("open" | "in_progress")) {
         return Err(conflict("Missions ticket is closed or has an unsupported state; reopen it and reconcile before planning"));
     }
-    for dependency in issue["blockedBy"].as_array().into_iter().flatten() {
-        if !all
-            .iter()
-            .any(|other| other["id"] == *dependency && other["status"] == "closed")
-        {
-            return Err(conflict("Missions ticket has an unresolved dependency; resolve it and reconcile before planning"));
-        }
+    if open_dependency(issue, all) {
+        return Err(conflict("Missions ticket has an unresolved dependency; resolve it and reconcile before planning"));
     }
     Ok(())
 }
@@ -339,7 +364,7 @@ async fn deliver(state: &AppState, ticket: &Ticket) -> Result<Ticket, ApiError> 
     }
     let id = found[0]["id"].as_str().ok_or_else(malformed)?;
     let (issue, dependencies) = source_snapshot(state, &ticket.project_id, id).await?;
-    let projected = projection(expected, &issue)?;
+    let projected = projection(expected, &issue, &dependencies)?;
     if !projected.same_content(expected) {
         return Err(conflict("Missions delivery changed before acknowledgement; restore the reserved content before retrying"));
     }
@@ -462,8 +487,8 @@ pub(crate) async fn reconcile(
             "enable components before reconciling Missions tickets",
         ));
     }
-    let (binding, issue, _, hash) = current(state, ticket).await?;
-    let projected = projection(ticket, &issue)?;
+    let (binding, issue, all, hash) = current(state, ticket).await?;
+    let projected = projection(ticket, &issue, &all)?;
     state
         .store
         .lock()
@@ -502,7 +527,7 @@ pub(crate) async fn update(
             ticket.revision
         )));
     }
-    let (binding, issue, _all, hash) = current(state, ticket).await?;
+    let (binding, issue, all, hash) = current(state, ticket).await?;
     let source_id = binding.source_id.clone().ok_or_else(malformed)?;
     // The edit applies to the projection Luuna reconciled last, not to whatever
     // the source holds now: a retry after an uncertain write must compute the
@@ -563,7 +588,7 @@ pub(crate) async fn update(
     wanted_labels.extend(desired.labels.iter().cloned());
     let written = issue["title"].as_str() == Some(desired.title.as_str())
         && issue["description"].as_str() == Some(description.as_str())
-        && projection(ticket, &issue).is_ok_and(|now| {
+        && projection(ticket, &issue, &all).is_ok_and(|now| {
             now.ticket_type == desired.ticket_type && now.priority == desired.priority
         })
         && source_labels(&issue) == wanted_labels;
@@ -622,6 +647,150 @@ pub(crate) async fn update(
     Ok(reconciled)
 }
 
+/// Which way a status change goes (ADR 0082).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusChange {
+    /// To closed.
+    Close,
+    /// To anything but closed: open, in progress, or blocked when one of the
+    /// ticket's own blockers is still open (Missions close keeps them).
+    Reopen,
+}
+
+/// Close or reopen an enabled project's ticket through its Missions record,
+/// then reconcile, so the revision advances and plans made for the earlier
+/// revision are stale. Setting a status is idempotent and the source is
+/// observed before anything is written, so a retry never writes twice and the
+/// change needs no component-operation ledger entry: the Missions write runs
+/// only when the source is not already where the change leads. A move into or
+/// out of closed is recorded as `ticket.closed` or `ticket.reopened`, with the
+/// reason; a call that moves nothing records nothing.
+pub(crate) async fn change_status(
+    state: &AppState,
+    ticket: &Ticket,
+    expected_revision: u64,
+    change: StatusChange,
+    reason: Option<&str>,
+) -> Result<Ticket, ApiError> {
+    let reason = luuna_domain::ticket_status_reason(reason)
+        .map_err(|error| ApiError(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    if !integrations::enabled(state, &ticket.project_id)? {
+        return Err(conflict(
+            "enable components before closing or reopening tickets",
+        ));
+    }
+    if ticket.revision != expected_revision {
+        return Err(conflict(&format!(
+            "revision conflict: expected {expected_revision}, current {}",
+            ticket.revision
+        )));
+    }
+    let (binding, issue, all, _) = current(state, ticket).await?;
+    let source_id = binding.source_id.clone().ok_or_else(malformed)?;
+    // An unsupported status or envelope is refused here, before any write.
+    let source = projection(ticket, &issue, &all)?;
+    match change {
+        StatusChange::Close if !source.status.is_closed() => {
+            let mut args = vec!["close".to_owned(), source_id.clone()];
+            if let Some(reason) = &reason {
+                args.push(format!("--reason={reason}"));
+            }
+            call(state, &ticket.project_id, &args).await?;
+        }
+        StatusChange::Reopen if source.status.is_closed() => {
+            call(
+                state,
+                &ticket.project_id,
+                &["update".into(), source_id.clone(), "--status=open".into()],
+            )
+            .await?;
+        }
+        _ => {}
+    }
+    let reconciled = reconcile(state, ticket, expected_revision).await?;
+    let (arrived, moved, event) = match change {
+        StatusChange::Close => (
+            reconciled.status.is_closed(),
+            !ticket.status.is_closed(),
+            "ticket.closed",
+        ),
+        StatusChange::Reopen => (
+            !reconciled.status.is_closed(),
+            ticket.status.is_closed(),
+            "ticket.reopened",
+        ),
+    };
+    if !arrived {
+        return Err(conflict(
+            "Missions ticket changed during the status change; reconcile the source before continuing",
+        ));
+    }
+    if moved {
+        let mut payload = json!({
+            "ticket_id": ticket.id,
+            "previous_revision": ticket.revision,
+            "revision": reconciled.revision,
+            "source_id": source_id,
+            "status": reconciled.status.as_str(),
+        });
+        if let Some(reason) = reason {
+            payload["reason"] = json!(reason);
+        }
+        state
+            .store
+            .lock()
+            .map_err(internal)?
+            .record_project_event(&ticket.project_id, event, payload)
+            .map_err(storage_error)?;
+    }
+    Ok(reconciled)
+}
+
+/// Reconcile every ticket of an enabled project at its stored revision, for
+/// a store edited outside Luuna (ADR 0082). One ticket's failure is reported
+/// with its reason and the others go on; an unusable store refuses the whole
+/// call before any ticket is read.
+pub(crate) async fn reconcile_all(state: &AppState, project: &str) -> Result<Value, ApiError> {
+    if !integrations::enabled(state, project)? {
+        return Err(conflict(
+            "enable components before reconciling Missions tickets",
+        ));
+    }
+    let workspace = integrations::workspace(state, project)?;
+    integrations::require_store(&workspace, "missions")?;
+    let tickets = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .tickets(project)
+        .map_err(internal)?;
+    let mut reconciled = Vec::new();
+    let mut unchanged = 0usize;
+    let mut failed = Vec::new();
+    for ticket in tickets {
+        match reconcile(state, &ticket, ticket.revision).await {
+            Ok(after) if after.revision == ticket.revision => unchanged += 1,
+            Ok(after) => reconciled.push(json!({
+                "ticket_id": ticket.id,
+                "previous_revision": ticket.revision,
+                "revision": after.revision,
+                "status": after.status.as_str(),
+            })),
+            Err(ApiError(_, reason)) => failed.push(json!({
+                "ticket_id": ticket.id,
+                "revision": ticket.revision,
+                "reason": reason,
+            })),
+        }
+    }
+    Ok(json!({
+        "project_id": project,
+        "reconciled": reconciled,
+        "unchanged": unchanged,
+        "failed": failed,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,6 +825,7 @@ mod tests {
             ticket_type: Default::default(),
             priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
             labels: vec![],
+            status: Default::default(),
             created_at: "2026-10-21T00:00:00.000Z".into(),
             updated_at: "2026-10-21T00:00:00.000Z".into(),
         }
@@ -1290,3 +1460,7 @@ mod tests {
 #[cfg(test)]
 #[path = "missions_source_hash_tests.rs"]
 mod source_hash_tests;
+
+#[cfg(test)]
+#[path = "missions_status_tests.rs"]
+mod status_tests;

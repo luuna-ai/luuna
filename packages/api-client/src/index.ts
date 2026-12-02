@@ -211,6 +211,27 @@ export interface ProjectView {
   prerequisites?: TestingPrerequisite[];
 }
 
+/** A registered checkout a purge left exactly where and as it was (ADR 0087). */
+export interface KeptCheckout {
+  repository_id: string;
+  local_path: string;
+}
+
+/** What a purge deleted for good, and where the backup of all of it is (ADR 0087). */
+export interface ProjectPurgeResult {
+  purged: string;
+  was_removed: boolean;
+  /** The backup folder under the data folder's backups: a database snapshot, the moved folders and purge.json. */
+  backup: string;
+  /** Rows deleted per table; tables without a deleted row are left out. */
+  deleted: Record<string, number>;
+  /** Data-folder-relative folders moved into the backup. */
+  moved: string[];
+  kept_checkouts: KeptCheckout[];
+  /** The checkout whose .luuna stores (tickets, memory, prompts) stay where they are, in repository store mode. */
+  repository_store: KeptCheckout | null;
+}
+
 export type CheckStatus = "passed" | "failed" | "blocked" | "cancelled" | "interrupted";
 export type BaselineStatus = "running" | CheckStatus;
 
@@ -305,6 +326,12 @@ export type TicketPurpose = "feature" | "testing_setup";
 /** The Missions issue type (ADR 0058); `task`, the default, is omitted from serialization. */
 export type TicketType = "task" | "bug" | "feature" | "epic";
 
+/**
+ * Where a ticket's work stands, as its Missions record says (ADR 0082); `open`, the default, is
+ * omitted from serialization. `blocked` is derived: a blocker of the record is not closed.
+ */
+export type TicketStatus = "open" | "in_progress" | "blocked" | "closed";
+
 export interface Ticket {
   usage?: TicketUsage;
   schema_version: string;
@@ -324,6 +351,8 @@ export interface Ticket {
   priority?: number;
   /** Lowercase labels; absent means none. */
   labels?: string[];
+  /** The Missions status, projected when the ticket is reconciled; absent means open (ADR 0082). */
+  status?: TicketStatus;
   created_at: string;
   updated_at: string;
 }
@@ -361,6 +390,24 @@ export interface UpdateTicketRequest {
   priority?: number;
   /** The whole new list; `[]` removes every label. */
   labels?: string[];
+}
+
+/** The longest reason a close or a reopen may record, in UTF-8 bytes after trimming (ADR 0082). */
+export const MAX_TICKET_STATUS_REASON_BYTES = 1000;
+
+/** `POST /tickets/{id}/close` and `/reopen`: the revision the client read, and why. */
+export interface TicketStatusRequest {
+  expected_revision: number;
+  /** One line; kept in the project's events and, for a close, in the Missions record. */
+  reason?: string;
+}
+
+/** `POST /projects/{id}/tickets/reconcile`: what reconciling every ticket of a project changed. */
+export interface TicketsReconciled {
+  project_id: string;
+  reconciled: { ticket_id: string; previous_revision: number; revision: number; status: TicketStatus }[];
+  unchanged: number;
+  failed: { ticket_id: string; revision: number; reason: string }[];
 }
 
 export interface ComponentStatus {
@@ -1531,6 +1578,86 @@ export interface IntentRejectRequest extends IntentHumanRequest { reason?: strin
 export interface IntentAcceptRequest extends IntentRejectRequest { rel?: string; keep?: string }
 export interface IntentDecision { id: string; action: string; proposals: IntentProposal[]; edge: IntentEdge | null; statusChanges: { node: string; from: string; to: string }[]; think: { node: string; guidance: string } | null }
 
+/** The fixed exploration areas, in the order the runtime schedules them (ADR 0088). */
+export const EXPLORATION_AREAS = ["architecture", "dependencies", "testing", "apis", "config", "implicit"] as const;
+export type ExplorationArea = (typeof EXPLORATION_AREAS)[number];
+export interface ExplorationBudgetsRequest { max_explorers?: number; timeout_seconds?: number; cost_usd_micros?: number; max_tokens?: number }
+export interface StartExplorationRequest { idempotency_key?: string; areas?: ExplorationArea[]; repositories?: string[]; budgets?: ExplorationBudgetsRequest; provider?: string; model?: string }
+/** What a form or a command line collects; `explorationRequest` turns it into the request both clients send. */
+export interface ExplorationForm { areas?: string[]; repositories?: string[]; maxExplorers?: number | string; timeoutSeconds?: number | string; costUsdMicros?: number | string; maxTokens?: number | string; provider?: string; model?: string; idempotencyKey?: string }
+export interface ExplorationEvidence { path: string; line?: number; key?: string }
+export interface ExplorationDecision { decision: "accepted" | "rejected"; by: string; at: string; reason?: string; result?: { discovery_id?: string; memory_id?: string; hash?: string; ticket_id?: string } }
+export interface ExplorationProposal {
+  id: string;
+  kind: "check" | "memory" | "ticket";
+  repository_id: string;
+  areas: string[];
+  explorers: string[];
+  status: "open" | "accepted" | "rejected";
+  evidence: ExplorationEvidence[];
+  check?: { id: string; executable: string; args: string[]; cwd: string; required: boolean; timeout_seconds: number; capabilities: string[]; profile: string; rationale: string };
+  memory?: { type: "convention" | "pattern" | "reference" | "guide" | "decision"; classification: "foundational" | "tactical" | "observational"; content: string; files: string[] };
+  ticket?: { title: string; intent: string; acceptance_criteria: string[] };
+  decision?: ExplorationDecision;
+}
+export interface ExplorationUsage { elapsed_seconds: number; cost_usd_micros: number; tokens: number; cost_unreported?: boolean }
+export interface ExplorerRecord { id: string; repository_id: string; area: string; outcome: string; reason?: string; budget?: string; usage: ExplorationUsage; findings: string[]; offered: { checks: number; memory: number; tickets: number }; rejected_output?: { artifact: string; digest: string }; sandbox?: Record<string, unknown>; tools: string[]; started_at?: string; finished_at?: string }
+export interface ExplorationView {
+  id: string;
+  run_id: string;
+  project_id: string;
+  /** queued, running, completed, failed, cancelled or interrupted. */
+  state: string;
+  reason?: string;
+  /** The runtime still owns the exploration's worker. */
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+  provider: string | null;
+  model: string | null;
+  policy: { max_explorers: number; source: string; manifest_revision: number | null };
+  budgets: { max_explorers: number; timeout_seconds: number; cost_usd_micros: number; max_tokens: number };
+  usage: ExplorationUsage;
+  repositories: { repository_id: string; head_commit: string; dirty: boolean; worktree?: string }[];
+  explorers: ExplorerRecord[];
+  synthesis?: { valid_outputs: number; checks: number; memory: number; tickets: number; merged: number; already_in_manifest: number; truncated: boolean };
+  proposals: ExplorationProposal[];
+}
+export interface ExplorationDecisionRequest extends IntentHumanRequest { reason?: string }
+
+/**
+ * The start request of `lu explore` and the desktop panel (ADR 0088): areas and repositories may
+ * be repeated or comma-separated and are deduplicated in the order given; an unknown area or a
+ * budget that is not a positive whole number is refused before anything is sent. The runtime
+ * validates everything again.
+ */
+export function explorationRequest(form: ExplorationForm): StartExplorationRequest {
+  const list = (values?: string[]) => [...new Set((values ?? []).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean))];
+  const areas = list(form.areas);
+  const unknown = areas.find((area) => !(EXPLORATION_AREAS as readonly string[]).includes(area));
+  if (unknown !== undefined) throw new Error(`Unknown area ${unknown}; the areas are ${EXPLORATION_AREAS.join(", ")}.`);
+  const repositories = list(form.repositories);
+  const budgets: ExplorationBudgetsRequest = {};
+  for (const [field, name, value] of [["max_explorers", "max explorers", form.maxExplorers], ["timeout_seconds", "timeout", form.timeoutSeconds], ["cost_usd_micros", "cost", form.costUsdMicros], ["max_tokens", "max tokens", form.maxTokens]] as const) {
+    if (value === undefined || (typeof value === "string" && value.trim() === "")) continue;
+    const number = typeof value === "number" ? value : Number(value.trim());
+    if (!Number.isSafeInteger(number) || number < 1) throw new Error(`The ${name} must be a positive whole number.`);
+    budgets[field] = number;
+  }
+  const request: StartExplorationRequest = {};
+  const key = form.idempotencyKey?.trim();
+  if (key) request.idempotency_key = key;
+  if (areas.length) request.areas = areas as ExplorationArea[];
+  if (repositories.length) request.repositories = repositories;
+  if (Object.keys(budgets).length) request.budgets = budgets;
+  const provider = form.provider?.trim();
+  if (provider) request.provider = provider;
+  const model = form.model?.trim();
+  if (model) request.model = model;
+  return request;
+}
+
 function intentHuman<T extends IntentHumanRequest>(request: T): T {
   const by = request.by.trim();
   if (!by || new TextEncoder().encode(by).length > 200 || by.startsWith("agent:") || by.startsWith("roots:") || by === "roots") throw new Error("Supply your explicit human name, at most 200 UTF-8 bytes; agent identities and the reserved roots identity are refused.");
@@ -1719,9 +1846,19 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repositoryId)}/rebind`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
-  /** Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk; registering the same repositories at the same folders brings it back. */
-  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }> {
-    return this.request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", signal });
+  /**
+   * Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk;
+   * registering the same repositories at the same folders brings it back. With `{ purge: true }`
+   * (ADR 0087) the project, listed or removed, is purged instead: its records are deleted for good
+   * after a backup, the request restating the project ID as its confirmation, and its registered
+   * checkouts and their .luuna stores are not touched.
+   */
+  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }>;
+  removeProject(projectId: string, signal: AbortSignal | undefined, options: { purge: true }): Promise<ProjectPurgeResult>;
+  removeProject(projectId: string, signal?: AbortSignal, options?: { purge: true }): Promise<{ removed: string } | ProjectPurgeResult> {
+    const id = encodeURIComponent(projectId);
+    const query = options?.purge ? `?purge=true&confirm=${id}` : "";
+    return this.request(`/projects/${id}${query}`, { method: "DELETE", signal });
   }
 
   listBaselines(id: string, signal?: AbortSignal): Promise<BaselineEvidence[]> {
@@ -1752,6 +1889,21 @@ export class LuunaClient {
     return this.request(`/tickets/${encodeURIComponent(id)}/reconcile`, {
       method: "POST", body: JSON.stringify({ expected_revision: expectedRevision }), signal,
     });
+  }
+
+  /** Closes a ticket through its source; the runtime advances the revision and stales earlier plans (ADR 0082). */
+  closeTicket(id: string, request: TicketStatusRequest, signal?: AbortSignal): Promise<Ticket> {
+    return this.request(`/tickets/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify(ticketStatusBody(request)), signal });
+  }
+
+  /** Reopens a closed ticket through its source; it comes back blocked while one of its own blockers is open (ADR 0082). */
+  reopenTicket(id: string, request: TicketStatusRequest, signal?: AbortSignal): Promise<Ticket> {
+    return this.request(`/tickets/${encodeURIComponent(id)}/reopen`, { method: "POST", body: JSON.stringify(ticketStatusBody(request)), signal });
+  }
+
+  /** Reconciles every ticket of a project edited outside Luuna, each at its current revision (ADR 0082). */
+  reconcileTickets(projectId: string, signal?: AbortSignal): Promise<TicketsReconciled> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/tickets/reconcile`, { method: "POST", signal });
   }
 
   /** Edits a ticket at the revision the client read; the runtime advances the revision and stales earlier plans. */
@@ -1964,6 +2116,31 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/intent/sprouts/${encodeURIComponent(sproutId)}/reject`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
   }
 
+  /** Starts an exploration (ADR 0088): the runtime alone starts its sandboxed, read-only explorers. */
+  startExploration(projectId: string, request: StartExplorationRequest, signal?: AbortSignal): Promise<ExplorationView> {
+    if (request.idempotency_key !== undefined && !validIdempotencyKey(request.idempotency_key)) throw new Error("An idempotency key is 1 to 128 visible ASCII characters.");
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+  listExplorations(projectId: string, signal?: AbortSignal): Promise<ExplorationView[]> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations`, { signal });
+  }
+  showExploration(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}`, { signal });
+  }
+  listExplorationProposals(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationProposal[]> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals`, { signal });
+  }
+  cancelExploration(projectId: string, explorationId: string, signal?: AbortSignal): Promise<ExplorationView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/cancel`, { method: "POST", signal });
+  }
+  /** Accepts one proposal under an explicit human name: an unconfirmed manifest proposal, a memory or a ticket. */
+  acceptExplorationProposal(projectId: string, explorationId: string, proposalId: string, request: ExplorationDecisionRequest, signal?: AbortSignal): Promise<ExplorationProposal> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals/${encodeURIComponent(proposalId)}/accept`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
+  }
+  rejectExplorationProposal(projectId: string, explorationId: string, proposalId: string, request: ExplorationDecisionRequest, signal?: AbortSignal): Promise<ExplorationProposal> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/explorations/${encodeURIComponent(explorationId)}/proposals/${encodeURIComponent(proposalId)}/reject`, { method: "POST", body: JSON.stringify(intentHuman(request)), signal });
+  }
+
   listPlans(ticketId: string, signal?: AbortSignal): Promise<PlanRevision[]> {
     return this.request(`/tickets/${encodeURIComponent(ticketId)}/plans`, { signal });
   }
@@ -2095,6 +2272,18 @@ async function failureOf(response: Response): Promise<ApiError> {
   };
   const refusal = [400, 409, 413, 415, 422, 503].includes(response.status) ? await runtimeRefusal(response) : undefined;
   return new ApiError(response.status, refusal?.reason ?? messages[response.status] ?? `Runtime request failed (HTTP ${response.status}).`, refusal !== undefined, refusal?.prerequisite);
+}
+
+/**
+ * A close or reopen body: the revision, and the trimmed reason only when one is given. A bad
+ * revision or an over-long reason is refused before sending; the runtime remains the authority.
+ */
+function ticketStatusBody(request: TicketStatusRequest): TicketStatusRequest {
+  if (!Number.isSafeInteger(request.expected_revision) || request.expected_revision < 1) throw new Error("Invalid ticket revision.");
+  const reason = request.reason?.trim() ?? "";
+  const bytes = new TextEncoder().encode(reason).length;
+  if (bytes > MAX_TICKET_STATUS_REASON_BYTES) throw new Error(`The reason is ${bytes} bytes; the runtime accepts at most ${MAX_TICKET_STATUS_REASON_BYTES} (UTF-8).`);
+  return reason ? { expected_revision: request.expected_revision, reason } : { expected_revision: request.expected_revision };
 }
 
 /**

@@ -22,6 +22,8 @@ pub const LIMIT_TITLE: usize = 200;
 pub const LIMIT_INTENT: usize = 16_000;
 pub const LIMIT_CRITERION: usize = 16_000;
 pub const LIMIT_APPROVER: usize = 200;
+/// A close or reopen reason, after trimming (ADR 0082).
+pub const LIMIT_REASON: usize = 1000;
 
 /// The command table and the capability catalog, parsed once.
 pub struct Table {
@@ -1025,6 +1027,21 @@ pub async fn run(
                 .await
         }
         "projects.remove" => {
+            // ADR 0087: --purge deletes the records for good; the runtime
+            // requires the project ID restated as confirm.
+            if input.truthy("purge") {
+                if !input.truthy("confirm") {
+                    return Err(refusal("Purging deletes the project's records for good: its tickets, runs, evidence and history. A backup of everything deleted goes to the data folder's backups first, and its registered checkouts and their .luuna stores are not touched. Repeat with --purge --confirm to purge it."));
+                }
+                return client
+                    .request(
+                        "DELETE",
+                        &format!("/projects/{}?purge=true&confirm={}", e(0), e(0)),
+                        None,
+                        s,
+                    )
+                    .await;
+            }
             if !input.truthy("confirm") {
                 return Err(refusal("Removing takes the project off every list and frees its folders; its records stay on disk, and registering the same folders brings it back. Repeat with --confirm to remove it."));
             }
@@ -1401,6 +1418,124 @@ pub async fn run(
             set.set("kept", J::Arr(kept));
             Ok(set)
         }
+        "explorations.start" => {
+            // ADR 0088: the runtime alone starts the explorers; this sends the shared builder's
+            // body, then follows the run's events until it settles and shows the exploration.
+            let form = builders::ExplorationForm {
+                areas: input.list("area"),
+                repositories: input.list("repository"),
+                max_explorers: input.text_if("max-explorers"),
+                timeout_seconds: input.text_if("timeout"),
+                cost_usd_micros: input.text_if("cost"),
+                max_tokens: input.text_if("max-tokens"),
+                provider: input.text_if("provider"),
+                model: input.text_if("model"),
+                idempotency_key: input.text_if("key"),
+            };
+            let request = builders::exploration_request(&form).map_err(|f| refusal(f.message()))?;
+            let started = client
+                .post(
+                    &format!("/projects/{}/explorations", e(0)),
+                    Some(&request),
+                    s,
+                )
+                .await?;
+            let Some(id) = started
+                .get("id")
+                .as_str()
+                .map(str::to_owned)
+                .filter(|_| !input.truthy("no-follow"))
+            else {
+                return Ok(started);
+            };
+            let last = std::sync::Mutex::new(J::Num(0.0));
+            client
+                .follow_events(
+                    &id,
+                    0.0,
+                    s,
+                    &mut |event| {
+                        *last.lock().unwrap() = event.get("sequence").clone();
+                        io.emit(&event);
+                    },
+                    &mut |failure, _| {
+                        let seen = last.lock().unwrap().js();
+                        io.note(&format!("Runtime outage while following {id}: {} Reconnecting; replay resumes after sequence {seen}.", describe_failure(failure)));
+                    },
+                    &mut |_| io.note(&format!("Reconnected to the runtime; following {id}.")),
+                )
+                .await?;
+            client
+                .get(
+                    &format!("/projects/{}/explorations/{}", e(0), encode_component(&id)),
+                    s,
+                )
+                .await
+        }
+        "explorations.list" => {
+            client
+                .get(&format!("/projects/{}/explorations", e(0)), s)
+                .await
+        }
+        "explorations.show" => {
+            client
+                .get(&format!("/projects/{}/explorations/{}", e(0), e(1)), s)
+                .await
+        }
+        "explorations.proposals" => {
+            client
+                .get(
+                    &format!("/projects/{}/explorations/{}/proposals", e(0), e(1)),
+                    s,
+                )
+                .await
+        }
+        "explorations.cancel" => {
+            client
+                .post(
+                    &format!("/projects/{}/explorations/{}/cancel", e(0), e(1)),
+                    None,
+                    s,
+                )
+                .await
+        }
+        "explorations.proposals.accept" | "explorations.proposals.reject" => {
+            let by = js_trim(
+                &input
+                    .flag("by")
+                    .map(FlagValue::text)
+                    .unwrap_or_else(|| "developer".into()),
+            );
+            if by.is_empty()
+                || bytes(&by) > LIMIT_APPROVER
+                || by.starts_with("agent:")
+                || by.starts_with("roots:")
+                || by == "roots"
+            {
+                return Err(refusal("Supply your explicit human name, at most 200 UTF-8 bytes; agent and Roots identities are refused."));
+            }
+            let mut body = obj![("by", by)];
+            if let Some(reason) = input.flag("reason") {
+                body.set("reason", J::from(reason.text()));
+            }
+            let verb = if command.id == "explorations.proposals.accept" {
+                "accept"
+            } else {
+                "reject"
+            };
+            client
+                .post(
+                    &format!(
+                        "/projects/{}/explorations/{}/proposals/{}/{verb}",
+                        e(0),
+                        e(1),
+                        e(2)
+                    ),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "memory.retention.show" => {
             client
                 .get(&format!("/projects/{}/memory/retention", e(0)), s)
@@ -1650,6 +1785,50 @@ pub async fn run(
                     Some(&obj![("expected_revision", revision)]),
                     s,
                 )
+                .await
+        }
+        "tickets.close" | "tickets.reopen" => {
+            // The reason is checked before anything is read or sent; the runtime remains the authority.
+            let reason = input
+                .text_if("reason")
+                .map(|r| js_trim(&r))
+                .unwrap_or_default();
+            if bytes(&reason) > LIMIT_REASON {
+                return Err(refusal(format!(
+                    "The reason is {} bytes; the runtime accepts at most {LIMIT_REASON} (UTF-8).",
+                    bytes(&reason)
+                )));
+            }
+            let revision = match integer(input.flag("revision"), "revision", 1.0)? {
+                Some(r) => J::Num(r),
+                None => field(
+                    &client.get(&format!("/tickets/{}", e(0)), s).await?,
+                    "revision",
+                )?
+                .clone(),
+            };
+            if !revision
+                .as_f64()
+                .is_some_and(|r| safe_integer(r) && r >= 1.0)
+            {
+                return Err(Failure::error("Invalid ticket revision."));
+            }
+            let mut body = obj![("expected_revision", revision)];
+            if !reason.is_empty() {
+                body.set("reason", J::str(reason));
+            }
+            let verb = if command.id == "tickets.close" {
+                "close"
+            } else {
+                "reopen"
+            };
+            client
+                .post(&format!("/tickets/{}/{verb}", e(0)), Some(&body), s)
+                .await
+        }
+        "tickets.reconcile.all" => {
+            client
+                .post(&format!("/projects/{}/tickets/reconcile", e(0)), None, s)
                 .await
         }
         "tickets.update" => {
@@ -2036,6 +2215,8 @@ pub async fn run(
         "artifacts.read" => client.artifact(&a(0), &a(1), s).await,
         "projection.home" | "projection.board" => {
             let only = input.text_if("project");
+            // Closed tickets are left out unless --closed is given (ADR 0082).
+            let closed = input.truthy("closed");
             let (projects, runs) = tokio::join!(
                 read_projects(client, only.as_deref(), s),
                 client.get("/runs", s)
@@ -2044,8 +2225,9 @@ pub async fn run(
             let runs = runs?;
             let runs = runs.as_arr().ok_or_else(Failure::type_error)?.clone();
             if command.id == "projection.home" {
-                let mut summary =
-                    crate::projections::home_summary(&views, &baselines, &tickets, &runs)?;
+                let mut summary = crate::projections::home_summary_with(
+                    &views, &baselines, &tickets, &runs, closed,
+                )?;
                 explain_blockers(client, &mut summary, s).await;
                 Ok(summary)
             } else {
@@ -2056,7 +2238,7 @@ pub async fn run(
                         other => all.push(other.clone()),
                     }
                 }
-                crate::projections::board_projection(&views, &all, &runs)
+                crate::projections::board_projection_with(&views, &all, &runs, closed)
             }
         }
         _ => Err(Failure::error(format!("Unknown command {}.", command.name))),
@@ -2570,7 +2752,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 81);
+        assert_eq!(table.commands.len(), 91);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

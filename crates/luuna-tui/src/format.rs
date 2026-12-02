@@ -966,13 +966,19 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                 ));
             } else {
                 let purpose = f(&card, "purpose")?;
+                let status = card.get("status");
                 let run = f(&card, "run_id")?;
                 lines.push(format!(
-                    "  [ticket] {} · {} · {} r{}{}{}",
+                    "  [ticket] {} · {} · {} r{}{}{}{}{}",
                     s(f(&card, "title")?),
                     s(f(&card, "project_id")?),
                     sid(f(&card, "ticket_id")?),
                     s(f(&card, "ticket_revision")?),
+                    if status.truthy() {
+                        format!(" · {}", s(status).replace('_', " "))
+                    } else {
+                        String::new()
+                    },
                     if purpose.truthy() {
                         format!(" · {}", reason_text(purpose)?.replace('_', " "))
                     } else {
@@ -987,6 +993,11 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                         )
                     } else {
                         " · no plan yet".into()
+                    },
+                    if matches!(f(&card, "stale")?, J::Bool(true)) {
+                        " · stale: the ticket changed after this plan; plan again"
+                    } else {
+                        ""
                     }
                 ));
             }
@@ -1276,6 +1287,40 @@ pub fn format_doctor(report: &J) -> R<String> {
     Ok(lines.join("\n"))
 }
 
+/// A purge's answer (ADR 0087): what was deleted, where the backup is, and
+/// the checkouts and `.luuna` stores it left alone.
+fn format_purge(v: &J) -> R<String> {
+    let deleted = f(v, "deleted")?;
+    let rows: f64 = entries(deleted)?.iter().map(|(_, n)| n.to_number()).sum();
+    let mut lines = vec![
+        format!(
+            "Purged project {}; its records are deleted for good.",
+            s(f(v, "purged")?)
+        ),
+        format!(
+            "Deleted {rows} rows ({} runs) and moved {} folders into the backup.",
+            or(o(deleted, "runs"), "0"),
+            count(f(v, "moved")?)
+        ),
+        format!("Backup of everything deleted: {}", s(f(v, "backup")?)),
+    ];
+    for checkout in iterate(f(v, "kept_checkouts")?)? {
+        lines.push(format!(
+            "Not touched: {} at {}",
+            s(f(&checkout, "repository_id")?),
+            s(f(&checkout, "local_path")?)
+        ));
+    }
+    let store = o(v, "repository_store");
+    if !store.nullish() {
+        lines.push(format!(
+            "Tickets, memory and prompts in {}/.luuna stay there.",
+            s(f(store, "local_path")?)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn format_ticket(ticket: &J) -> R<String> {
     let usage = f(ticket, "usage")?;
     let usage_text = if usage.truthy() {
@@ -1290,8 +1335,13 @@ fn format_ticket(ticket: &J) -> R<String> {
     } else {
         String::new()
     };
-    // Type, priority and labels only when they differ from task, P2 and none.
+    // The status first, then type, priority and labels, each only when it
+    // differs from open, task, P2 and none (ADR 0058, ADR 0082).
     let mut triage = Vec::new();
+    let status = f(ticket, "status")?;
+    if !status.nullish() && status.as_str() != Some("open") {
+        triage.push(s(status).replace('_', " "));
+    }
     let priority = f(ticket, "priority")?;
     if !priority.nullish() {
         triage.push(format!("P{}", s(priority)));
@@ -1318,6 +1368,38 @@ fn format_ticket(ticket: &J) -> R<String> {
         s(f(ticket, "intent")?),
         join(f(ticket, "acceptance_criteria")?, " | ")?
     ))
+}
+
+/// What reconciling every ticket of a project changed (ADR 0082): one line per changed ticket with
+/// its new status, the unchanged count, and each failure with its reason.
+fn format_reconciled_tickets(summary: &J) -> R<String> {
+    let reconciled = f(summary, "reconciled")?;
+    let failed = f(summary, "failed")?;
+    let mut lines = vec![format!(
+        "{}: {} ticket(s) reconciled, {} unchanged, {} failed",
+        s(f(summary, "project_id")?),
+        s(&len(reconciled)?),
+        s(f(summary, "unchanged")?),
+        s(&len(failed)?)
+    )];
+    for row in iterate(reconciled)? {
+        lines.push(format!(
+            "  {}  r{} -> r{}  {}",
+            sid(f(&row, "ticket_id")?),
+            s(f(&row, "previous_revision")?),
+            s(f(&row, "revision")?),
+            s(f(&row, "status")?).replace('_', " ")
+        ));
+    }
+    for row in iterate(failed)? {
+        lines.push(format!(
+            "  {}  r{}  failed: {}",
+            sid(f(&row, "ticket_id")?),
+            s(f(&row, "revision")?),
+            s(f(&row, "reason")?)
+        ));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn format_discovery(discovery: &J) -> R<String> {
@@ -1428,6 +1510,167 @@ fn format_plan_record(plan: &J) -> R<String> {
     .join("\n"))
 }
 
+/// The items of an array, or none: exploration views are read leniently, so a missing field
+/// prints as absent rather than failing the command (ADR 0088).
+fn items(value: &J) -> &[J] {
+    value.as_arr().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// One exploration proposal: id, kind, repository, status and what it proposes, then its
+/// evidence and any decision.
+fn exploration_proposal(proposal: &J) -> String {
+    let summary = match o(proposal, "kind").as_str() {
+        Some("check") => {
+            let check = o(proposal, "check");
+            let mut command = vec![or(o(check, "executable"), "")];
+            command.extend(items(o(check, "args")).iter().map(J::js_or_empty));
+            format!(
+                "{} ({}, profile {}) as check {}",
+                command.join(" "),
+                if o(check, "required").truthy() {
+                    "required"
+                } else {
+                    "optional"
+                },
+                or(o(check, "profile"), "?"),
+                or(o(check, "id"), "?")
+            )
+        }
+        Some("memory") => {
+            let memory = o(proposal, "memory");
+            format!(
+                "[{}, {}] {}",
+                or(o(memory, "type"), "?"),
+                or(o(memory, "classification"), "?"),
+                or(o(memory, "content"), "")
+            )
+        }
+        Some("ticket") => or(o(o(proposal, "ticket"), "title"), ""),
+        _ => String::new(),
+    };
+    let evidence: Vec<String> = items(o(proposal, "evidence"))
+        .iter()
+        .map(
+            |item| match (o(item, "line").nullish(), o(item, "key").nullish()) {
+                (false, _) => format!("{}:{}", or(o(item, "path"), "?"), s(o(item, "line"))),
+                (true, false) => format!("{} key {}", or(o(item, "path"), "?"), s(o(item, "key"))),
+                _ => or(o(item, "path"), "?"),
+            },
+        )
+        .collect();
+    let mut lines = vec![format!(
+        "{}  {}  {}  {}  {}",
+        or(o(proposal, "id"), "?"),
+        or(o(proposal, "kind"), "?"),
+        or(o(proposal, "repository_id"), "?"),
+        or(o(proposal, "status"), "open"),
+        summary
+    )];
+    if !evidence.is_empty() {
+        lines.push(format!("    evidence: {}", evidence.join(", ")));
+    }
+    let decision = o(proposal, "decision");
+    if decision.truthy() {
+        let result = o(decision, "result");
+        let recorded = ["discovery_id", "memory_id", "ticket_id"]
+            .iter()
+            .find(|field| o(result, field).truthy())
+            .map(|field| format!(" · {field} {}", s(o(result, field))))
+            .unwrap_or_default();
+        lines.push(format!(
+            "    {} by {} at {}{recorded}{}",
+            or(o(decision, "decision"), "?"),
+            or(o(decision, "by"), "?"),
+            or(o(decision, "at"), "?"),
+            if o(decision, "reason").truthy() {
+                format!(" · {}", s(o(decision, "reason")))
+            } else {
+                String::new()
+            }
+        ));
+    }
+    lines.join("\n")
+}
+
+/// One exploration on a line, as `explore list` shows it.
+fn exploration_line(view: &J) -> String {
+    format!(
+        "{}  {}  {} explorer(s) · {} proposal(s)  {}",
+        crate::refs::short_id(&or(o(view, "id"), "?")),
+        or(o(view, "state"), "?"),
+        items(o(view, "explorers")).len(),
+        items(o(view, "proposals")).len(),
+        or(o(view, "created_at"), "")
+    )
+}
+
+/// An exploration: state, budgets and spend, each explorer's outcome and the proposals.
+fn format_exploration(view: &J) -> String {
+    let id = or(o(view, "id"), "?");
+    let mut lines = vec![format!(
+        "Exploration {id} ({}){}",
+        or(o(view, "state"), "?"),
+        if o(view, "active").truthy() {
+            " · running"
+        } else {
+            ""
+        }
+    )];
+    if o(view, "reason").truthy() {
+        lines.push(format!("  {}", s(o(view, "reason"))));
+    }
+    let budgets = o(view, "budgets");
+    let usage = o(view, "usage");
+    if budgets.truthy() {
+        lines.push(format!(
+            "  budgets: {} at once · {}s and {} tokens per explorer · cost {} µ$ in all; spent {}s · {} tokens · {} µ$",
+            or(o(budgets, "max_explorers"), "?"),
+            or(o(budgets, "timeout_seconds"), "?"),
+            or(o(budgets, "max_tokens"), "?"),
+            or(o(budgets, "cost_usd_micros"), "?"),
+            or(o(usage, "elapsed_seconds"), "0"),
+            or(o(usage, "tokens"), "0"),
+            or(o(usage, "cost_usd_micros"), "0")
+        ));
+    }
+    let explorers = items(o(view, "explorers"));
+    if !explorers.is_empty() {
+        lines.push("  explorers:".into());
+        for explorer in explorers {
+            lines.push(format!(
+                "    {}/{}  {}{}",
+                or(o(explorer, "repository_id"), "?"),
+                or(o(explorer, "area"), "?"),
+                or(o(explorer, "outcome"), "?"),
+                if o(explorer, "reason").truthy() {
+                    format!(" · {}", s(o(explorer, "reason")))
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    let proposals = items(o(view, "proposals"));
+    if proposals.is_empty() {
+        if o(view, "state").as_str() == Some("completed") {
+            lines.push("  No proposals.".into());
+        }
+    } else {
+        lines.push("  proposals:".into());
+        for proposal in proposals {
+            for line in exploration_proposal(proposal).lines() {
+                lines.push(format!("    {line}"));
+            }
+        }
+        lines.push(format!(
+            "  Decide each one: lu explore accept|reject {} {} <proposal> --by <your name>",
+            or(o(view, "project_id"), "<project>"),
+            crate::refs::short_id(&id)
+        ));
+    }
+    lines.join("\n")
+}
+
 /// Renders one command result for a terminal; `id` is the catalog id; `colour` paints the tones.
 pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
     if value.nullish() {
@@ -1508,6 +1751,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
             Ok(format!("{}  {}  {}\n  {}\n  provenance: {}", sid(f(r, "id")?), s(f(r, "scope")?), shash(f(r, "hash")?), s(f(r, "content")?), s(f(r, "provenance")?)))
         })?,
         "memory.create" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?)),
+        "projects.remove" if !o(v, "purged").nullish() => format_purge(v)?,
         "projects.remove" => format!("Removed project {}. Its records stay on disk; register the same folders again to bring it back.", s(f(v, "removed")?)),
         "memory.delete" => if f(v, "deleted")?.truthy() { "Memory deleted." } else { "Memory not deleted." }.into(),
         "prompts.list" => listed(v, "No prompts.", |prompt| {
@@ -1521,7 +1765,8 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         })?,
         "intent.proposals.accept" | "intent.proposals.reject" => listed(f(v, "proposals")?, "No proposals decided.", |r| Ok(format!("{}  {}  {}", s(f(r, "id")?), s(f(r, "status")?), s(f(r, "decidedBy")?))))?,
         "intent.sprouts.reject" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "status")?), s(f(v, "decidedBy")?)),
-        "tickets.create" | "tickets.show" | "tickets.reconcile" | "tickets.update" => format_ticket(v)?,
+        "tickets.create" | "tickets.show" | "tickets.reconcile" | "tickets.update" | "tickets.close" | "tickets.reopen" => format_ticket(v)?,
+        "tickets.reconcile.all" => format_reconciled_tickets(v)?,
         "memory.update" => format!("{}  {}  {}\n  {}\n  provenance: {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?), s(f(v, "content")?), s(f(v, "provenance")?)),
         "memory.user.export" => {
             let memory = f(v, "memory")?;
@@ -1569,6 +1814,16 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
             }
             lines.join("\n")
         }
+        "explorations.start" | "explorations.show" | "explorations.cancel" => format_exploration(v),
+        "explorations.list" => {
+            let all = items(v);
+            if all.is_empty() { "No explorations.".into() } else { all.iter().map(exploration_line).collect::<Vec<_>>().join("\n") }
+        }
+        "explorations.proposals" => {
+            let all = items(v);
+            if all.is_empty() { "No proposals.".into() } else { all.iter().map(exploration_proposal).collect::<Vec<_>>().join("\n") }
+        }
+        "explorations.proposals.accept" | "explorations.proposals.reject" => exploration_proposal(v),
         "memory.retention.apply" => {
             let deleted = f(v, "deleted")?;
             if len(deleted)?.truthy() {

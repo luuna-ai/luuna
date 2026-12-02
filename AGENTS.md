@@ -26,99 +26,14 @@ Package-local instructions apply to work within the relevant component, not to L
 
 Record material architecture changes in an ADR and update the current architecture. Ask only for missing information that prevents useful progress; continue independent checks when provider access or a release prerequisite is unavailable.
 
-<!-- missions:start -->
-## Issue Tracking (Missions)
+<!-- luuna:start -->
+## Luuna: tickets, memory and prompts
+<!-- luuna-onboard:v1 -->
 <!-- missions-onboard:v0.6.0 -->
-<!-- missions-onboard-schema:9 -->
 
-This project uses [Missions](https://github.com/luuna-ai/luuna-missions) (`lu tickets`) for git-native issue tracking. Run `lu tickets prime` at session start for the workflow and live state (in-progress and ready issues), or run `lu tickets setup claude` once to do it automatically.
+Run `lu prime` at the start of every session and after compaction. It prints the context of each Luuna store in this folder: open work from Missions (`lu tickets prime --compact`), a budget-capped index of project expertise, with any session-close reminder the project configures, from Atlas (`lu memory prime`), and the prompt workflow from Beacon (`lu prompts prime --compact`). `lu tickets setup claude`, `lu memory setup claude` and `lu memory setup codex` install a session-start hook that runs it.
 
-- `lu tickets ready` — Find unblocked work
-- `lu tickets update <id> --claim` — Claim work (atomic)
-- `lu tickets new-issue --title "..." [--from <id>]` — File work
-- `lu tickets close <id>` — Complete work
-- `lu tickets breakdown prompt <id>` — Decompose large or ambiguous work
-- `lu tickets sync` — Commit `.luuna/missions/` changes
-
-Never hand-edit `.luuna/missions/*.jsonl`; `lu tickets` locks and validates the store.
-<!-- missions:end -->
-
-<!-- luuna-atlas:start -->
-## Project Expertise (Atlas)
-<!-- atlas-onboard:v0.11.0-lu -->
-
-This project uses [Atlas](https://github.com/luuna-ai/luuna-atlas) for structured expertise management.
-
-**At the start of every session**, run:
-```bash
-lu memory prime
-```
-
-Prints a budget-capped index of project expertise: one line per record (id, type, summary,
-anchors), failures first. Run `lu memory show <id>` for a full record and `lu memory prime --files src/foo.ts`
-before editing a file to load only records relevant to that path.
-
-**Record only what a future agent would get wrong without it.** Prefer `failure` records
-(symptom -> root cause -> preventive check); anchor conventions and patterns with `--files` or
-`--dir-anchor`. `lu memory record` blocks exact duplicates and flags near-duplicates of existing
-records (suggesting `--supersedes <id>`; `--force` records anyway):
-```bash
-lu memory record <domain> --type <convention|pattern|failure|decision|reference|guide> --description "..."
-```
-
-Evidence auto-populates from git (current commit + changed files). Link explicitly with
-`--evidence-missions <id>` / `--evidence-gh <id>` / `--evidence-linear <id>` / `--evidence-bead <id>`,
-`--evidence-commit <sha>`, or `--relates-to <mx-id>`. Upserts of named records merge outcomes
-instead of replacing them; validation failures print a copy-paste retry hint with missing fields
-pre-filled.
-
-Run `lu memory status` for domain health, `lu memory doctor` to check record integrity (add `--fix` to strip
-broken file anchors), `lu memory --help` for the full command list. Write commands use file locking and
-atomic writes, so multiple agents can record concurrently. Expertise survives `git worktree`
-cleanup — `.luuna/atlas/` resolves to the main repo.
-
-`lu memory prune` soft-archives stale records to `.luuna/atlas/archive/` instead of deleting them; pass
-`--hard` for true deletion. Restore an archived record with `lu memory restore <id>`. Do not read
-`.luuna/atlas/archive/` directly — those records are stale by definition. If you need historical
-context, run `lu memory search --archived <query>`.
-
-### Before You Finish
-
-Record only what a future agent would get wrong without it. Prefer a `failure` record
-(symptom -> root cause -> preventive check). Do not restate code, CLAUDE.md, or existing
-records; if an existing record helped, confirm it instead:
-
-```bash
-lu memory learn                                                                    # see what files changed
-lu memory record <domain> --type <convention|pattern|failure|decision|reference|guide> --description "..."
-lu memory outcome <domain> <id> --status success                                   # confirm a record that helped
-lu memory sync                                                                     # validate, stage, commit
-```
-
-Skip if nothing qualifies. Filler records are noise every future session pays to read.
-<!-- luuna-atlas:end -->
-
-<!-- luuna-beacon:start -->
-## Prompt Management (Luuna Beacon)
-<!-- luuna-beacon-onboard-v:4 -->
-
-This project uses Luuna Beacon (`lu prompts`) for git-native prompt management.
-
-**At the start of every session**, run:
-```
-lu prompts prime
-```
-
-This injects prompt workflow context: commands, conventions, and common workflows.
-
-**Quick reference:**
-- `lu prompts query` — List all prompts
-- `lu prompts resolve <name>` — View rendered prompt (resolves inheritance)
-- `lu prompts emit --all` — Render prompts to files
-- `lu prompts update <name>` — Update a prompt (creates new version)
-- `lu prompts sync` — Stage and commit .luuna/beacon/ changes
-
-**Do not manually edit emitted files.** Use `lu prompts update` to modify prompts, then `lu prompts emit` to regenerate.
-
-**Atlas metadata:** Prompts can declare expertise dependencies via `atlas.prime.domains`, `atlas.prime.files`, `atlas.budget`, `atlas.on_empty`, plus a top-level `extends_atlas` flag (override-by-default; merge with parent when `true`). Luuna Beacon never shells out to `lu memory` — `lu prompts resolve --json` surfaces the resolved declaration in a top-level `atlas` field for consumers to act on. See SPEC.md "Atlas Metadata".
-<!-- luuna-beacon:end -->
+- **Tickets.** This project uses Missions (`lu tickets`) v0.6.0 for git-native issue tracking. `lu tickets ready` finds unblocked work, `lu tickets claim <issue>` claims it, `lu tickets new-issue --title "..."` files new work, `lu tickets breakdown prompt <issue>` decomposes large or ambiguous work, `lu tickets close <issue>` completes it and `lu tickets sync` commits `.luuna/missions/`. Never hand-edit `.luuna/missions/*.jsonl`.
+- **Memory.** This project uses Atlas (`lu memory`) v0.11.0 for structured expertise. Run `lu memory prime --files <path>` before editing a file and `lu memory search "<query>"` before implementing. Record only what a future agent would get wrong without it, preferably as a `failure` record (symptom, root cause, preventive check): `lu memory record <domain> --type <convention|pattern|failure|decision|reference|guide> --description "..."`.
+- **Prompts.** This project uses Beacon (`lu prompts`) for versioned prompts. Change one with `lu prompts update <name>`, then `lu prompts emit`; never edit emitted files.
+<!-- luuna:end -->

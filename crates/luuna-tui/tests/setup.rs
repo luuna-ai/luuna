@@ -706,3 +706,725 @@ async fn minting_the_first_token_keeps_credentials_saved_meanwhile() {
     assert_eq!(saved["LUUNA_DATA_DIR"], "/elsewhere");
     assert_eq!(saved["LUUNA_API_TOKEN"].len(), 64);
 }
+
+// ADR 0089: one local identity, and OpenAI OAuth as a mode of Luuna's own Pi.
+// Every value is synthetic; no note or error may contain a token.
+const SHELL_TOKEN: &str = "shell-service-token-0123456789abcdef0123456789abcdef";
+const SAVED_TOKEN: &str = "saved-service-token-0123456789abcdef0123456789abcdef";
+
+fn assert_no_token(texts: &[String]) {
+    for text in texts {
+        assert!(
+            !text.contains(SHELL_TOKEN) && !text.contains(SAVED_TOKEN),
+            "a token value was printed: {text}"
+        );
+    }
+}
+
+/// Private settings as an earlier `lu init` left them (0600 in a 0700 folder).
+fn write_settings(private: &std::path::Path, vars: &[(&str, &str)]) {
+    std::fs::create_dir_all(private).unwrap();
+    let vars: std::collections::BTreeMap<_, _> = vars.iter().copied().collect();
+    let path = private.join("environment.json");
+    std::fs::write(&path, serde_json::to_vec(&vars).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// Settings that run Luuna's own Pi from `tools`, as `lu init` saves them.
+fn owned_pi_settings(tools: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let entry = tools.join("pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+    std::collections::BTreeMap::from([
+        (
+            "LUUNA_PI_COMMAND".to_owned(),
+            "/usr/local/bin/node".to_owned(),
+        ),
+        (
+            "LUUNA_PI_ARGS_JSON".to_owned(),
+            serde_json::to_string(&[entry]).unwrap(),
+        ),
+    ])
+}
+
+/// A runtime that answers health and lists projects only for `token`.
+fn runtime_accepting(token: &'static str, other: u16) -> support::Mock {
+    support::serve(move |request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => support::json(serde_json::json!({"status":"ok"})),
+        "/api/v1/projects"
+            if other == 0
+                && request.header("authorization") == Some(&format!("Bearer {token}")) =>
+        {
+            support::json(serde_json::json!({"projects":[]}))
+        }
+        "/api/v1/projects" => support::status(other.max(401), "{\"error\":\"refused\"}"),
+        path => panic!("unexpected request: {path}"),
+    })
+}
+
+#[tokio::test]
+async fn init_saves_the_identity_the_environment_supplies_instead_of_minting() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let data = dir
+        .path()
+        .join("launcher-data")
+        .to_string_lossy()
+        .into_owned();
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let url = closed_url();
+    let env = |name: &str| match name {
+        "LUUNA_API_TOKEN" => Some(SHELL_TOKEN.to_owned()),
+        "LUUNA_DATA_DIR" => Some(data.clone()),
+        "LUUNA_PI_AUTH_FILE" => Some(auth.clone()),
+        _ => None,
+    };
+    let mut vars = BTreeMap::new();
+    let notes =
+        luuna_tui::setup::adopt_environment_identity(&mut vars, env, &url, || Ok(private.clone()))
+            .await
+            .unwrap();
+    let saved = luuna_tui::setup::load(&private.join("environment.json")).unwrap();
+    assert_eq!(saved["LUUNA_API_TOKEN"], SHELL_TOKEN);
+    assert_eq!(saved["LUUNA_DATA_DIR"], data);
+    assert_eq!(saved["LUUNA_PI_AUTH_FILE"], auth);
+    assert_eq!(saved, vars);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert_no_token(&notes);
+    // No second identity: a later launch keeps the adopted token.
+    assert!(!luuna_tui::setup::mint_service_token(
+        &mut vars,
+        |_| None,
+        &url,
+        || Ok(private.clone())
+    )
+    .await
+    .unwrap());
+    let saved = luuna_tui::setup::load(&private.join("environment.json")).unwrap();
+    assert_eq!(saved["LUUNA_API_TOKEN"], SHELL_TOKEN);
+    assert_eq!(saved["LUUNA_DATA_DIR"], data);
+}
+
+#[tokio::test]
+async fn init_adopts_the_token_and_data_folder_of_the_runtime_that_accepts_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let old = dir.path().join("old-data");
+    std::fs::create_dir_all(&old).unwrap();
+    let old = old.to_string_lossy().into_owned();
+    let new = dir
+        .path()
+        .join("launcher-data")
+        .to_string_lossy()
+        .into_owned();
+    write_settings(
+        &private,
+        &[("LUUNA_API_TOKEN", SAVED_TOKEN), ("LUUNA_DATA_DIR", &old)],
+    );
+    let server = runtime_accepting(SHELL_TOKEN, 0);
+    let mut vars = luuna_tui::setup::load(&private.join("environment.json")).unwrap();
+    let env = |name: &str| match name {
+        "LUUNA_API_TOKEN" => Some(SHELL_TOKEN.to_owned()),
+        "LUUNA_DATA_DIR" => Some(new.clone()),
+        _ => None,
+    };
+    let notes = luuna_tui::setup::adopt_environment_identity(&mut vars, env, &server.url(), || {
+        Ok(private.clone())
+    })
+    .await
+    .unwrap();
+    let saved = luuna_tui::setup::load(&private.join("environment.json")).unwrap();
+    assert_eq!(saved["LUUNA_API_TOKEN"], SHELL_TOKEN);
+    assert_eq!(saved["LUUNA_DATA_DIR"], new);
+    assert_eq!(saved, vars);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains(&old) && note.contains("left in place")),
+        "{notes:?}"
+    );
+    assert!(std::path::Path::new(&old).is_dir());
+    assert_no_token(&notes);
+}
+
+#[tokio::test]
+async fn init_mints_no_second_identity_beside_a_runtime_started_elsewhere() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let server = support::serve(|request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => support::json(serde_json::json!({"status":"ok"})),
+        other => panic!("unexpected request: {other}"),
+    });
+    let mut vars = BTreeMap::new();
+    let error = luuna_tui::setup::adopt_environment_identity(
+        &mut vars,
+        |_| None,
+        &server.url(),
+        || Ok(private.clone()),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("LUUNA_API_TOKEN") && error.contains("LUUNA_DATA_DIR"),
+        "{error}"
+    );
+    assert!(vars.is_empty());
+    assert!(!private.exists());
+}
+
+#[tokio::test]
+async fn init_refuses_a_supplied_token_the_running_runtime_rejects() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    write_settings(
+        &private,
+        &[
+            ("LUUNA_API_TOKEN", SAVED_TOKEN),
+            ("LUUNA_DATA_DIR", "/luuna-synthetic/data"),
+        ],
+    );
+    let file = private.join("environment.json");
+    let before = std::fs::read(&file).unwrap();
+    let server = runtime_accepting(SAVED_TOKEN, 401);
+    let mut vars = luuna_tui::setup::load(&file).unwrap();
+    let env = |name: &str| (name == "LUUNA_API_TOKEN").then(|| SHELL_TOKEN.to_owned());
+    let error = luuna_tui::setup::adopt_environment_identity(&mut vars, env, &server.url(), || {
+        Ok(private.clone())
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("split identity"), "{error}");
+    assert!(error.contains("Nothing was saved"), "{error}");
+    assert_no_token(&[error]);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn init_saves_nothing_when_the_running_runtime_cannot_confirm_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    write_settings(&private, &[("LUUNA_API_TOKEN", SAVED_TOKEN)]);
+    let file = private.join("environment.json");
+    let before = std::fs::read(&file).unwrap();
+    let server = runtime_accepting(SHELL_TOKEN, 503);
+    let mut vars = luuna_tui::setup::load(&file).unwrap();
+    let env = |name: &str| (name == "LUUNA_API_TOKEN").then(|| SHELL_TOKEN.to_owned());
+    let error = luuna_tui::setup::adopt_environment_identity(&mut vars, env, &server.url(), || {
+        Ok(private.clone())
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("HTTP 503"), "{error}");
+    assert!(error.contains("nothing was saved"), "{error}");
+    assert!(
+        !error.contains("refused"),
+        "the runtime's text was repeated: {error}"
+    );
+    assert_no_token(&[error]);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn init_refuses_a_relative_oauth_auth_file() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let env =
+        |name: &str| (name == "LUUNA_PI_AUTH_FILE").then(|| "relative/pi-auth.json".to_owned());
+    let mut vars = BTreeMap::new();
+    let error = luuna_tui::setup::adopt_environment_identity(&mut vars, env, &closed_url(), || {
+        Ok(private.clone())
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("absolute"), "{error}");
+    assert!(!private.exists());
+    // A relative path saved earlier stops the runtime start instead of
+    // falling back to an API key.
+    let tools = dir.path().join("tools");
+    let mut vars = owned_pi_settings(&tools);
+    vars.insert("LUUNA_PI_AUTH_FILE".into(), "relative/pi-auth.json".into());
+    let error = luuna_tui::setup::owned_pi_launch(&|_: &str| None, &vars, &tools)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("does not fall back to an API key"),
+        "{error}"
+    );
+    assert!(!tools.join("pi-oauth").exists());
+}
+
+/// A runtime whose doctor report answers `doctor` for `token` and 401 otherwise.
+fn runtime_reporting(token: &'static str, doctor: serde_json::Value) -> support::Mock {
+    support::serve(move |request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => support::json(serde_json::json!({"status":"ok"})),
+        "/api/v1/doctor" if request.header("authorization") == Some(&format!("Bearer {token}")) => {
+            support::json(doctor.clone())
+        }
+        "/api/v1/doctor" => support::status(401, "{\"error\":\"authentication required\"}"),
+        path => panic!("unexpected request: {path}"),
+    })
+}
+
+#[tokio::test]
+async fn doctor_names_a_split_identity_when_the_runtime_rejects_the_saved_token() {
+    use std::collections::BTreeMap;
+    let server = runtime_reporting(SHELL_TOKEN, serde_json::json!({"ok":true,"items":[]}));
+    let vars = BTreeMap::from([
+        ("LUUNA_API_TOKEN".to_owned(), SAVED_TOKEN.to_owned()),
+        (
+            "LUUNA_DATA_DIR".to_owned(),
+            "/luuna-synthetic/data".to_owned(),
+        ),
+    ]);
+    let notes = luuna_tui::setup::doctor_notes_for(&vars, |_| None, &server.url(), None).await;
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.starts_with("Split identity") && note.contains("lu init")),
+        "{notes:?}"
+    );
+    assert_no_token(&notes);
+}
+
+#[tokio::test]
+async fn doctor_names_a_split_identity_when_the_data_folders_differ() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let running = dir.path().join("launcher-data");
+    let kept = dir.path().join("luuna-data");
+    std::fs::create_dir_all(&running).unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    let (running, kept) = (
+        running.to_string_lossy().into_owned(),
+        kept.to_string_lossy().into_owned(),
+    );
+    let server = runtime_reporting(
+        SAVED_TOKEN,
+        serde_json::json!({"ok":true,"items":[],"data_dir":running}),
+    );
+    let vars = BTreeMap::from([
+        ("LUUNA_API_TOKEN".to_owned(), SAVED_TOKEN.to_owned()),
+        ("LUUNA_DATA_DIR".to_owned(), kept.clone()),
+    ]);
+    let notes = luuna_tui::setup::doctor_notes_for(&vars, |_| None, &server.url(), None).await;
+    assert!(
+        notes.iter().any(|note| note.starts_with("Split identity")
+            && note.contains(&running)
+            && note.contains(&kept)),
+        "{notes:?}"
+    );
+    assert_no_token(&notes);
+}
+
+#[tokio::test]
+async fn doctor_reports_no_split_identity_when_token_and_data_folder_match() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    // The runtime reports the real path; the settings may name it through a
+    // symbolic link (macOS's /var is /private/var). Both are the same folder.
+    let real = std::fs::canonicalize(&data)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let server = runtime_reporting(
+        SAVED_TOKEN,
+        serde_json::json!({"ok":true,"items":[],"data_dir":real}),
+    );
+    let vars = BTreeMap::from([
+        ("LUUNA_API_TOKEN".to_owned(), SAVED_TOKEN.to_owned()),
+        (
+            "LUUNA_DATA_DIR".to_owned(),
+            data.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let notes = luuna_tui::setup::doctor_notes_for(&vars, |_| None, &server.url(), None).await;
+    assert_eq!(notes.len(), 1, "only the Pi line is expected: {notes:?}");
+    assert!(notes[0].starts_with("Pi:"), "{notes:?}");
+    let doctor: Vec<_> = server
+        .take()
+        .into_iter()
+        .filter(|request| request.path == "/api/v1/doctor")
+        .collect();
+    assert_eq!(doctor.len(), 1);
+    assert_eq!(
+        doctor[0].header("authorization"),
+        Some(format!("Bearer {SAVED_TOKEN}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn doctor_checks_the_shells_token_when_none_is_saved() {
+    use std::collections::BTreeMap;
+    let server = runtime_reporting(
+        SHELL_TOKEN,
+        serde_json::json!({"ok":true,"items":[],"data_dir":"/luuna-synthetic/data"}),
+    );
+    let env = |name: &str| (name == "LUUNA_API_TOKEN").then(|| SHELL_TOKEN.to_owned());
+    let notes =
+        luuna_tui::setup::doctor_notes_for(&BTreeMap::new(), env, &server.url(), None).await;
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("only in this shell") && note.contains("lu init")),
+        "{notes:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.to_lowercase().contains("split identity")),
+        "{notes:?}"
+    );
+    let doctor: Vec<_> = server
+        .take()
+        .into_iter()
+        .filter(|request| request.path == "/api/v1/doctor")
+        .collect();
+    assert_eq!(doctor.len(), 1);
+    assert_eq!(
+        doctor[0].header("authorization"),
+        Some(format!("Bearer {SHELL_TOKEN}").as_str())
+    );
+    assert_no_token(&notes);
+}
+
+#[tokio::test]
+async fn doctor_says_which_pi_luuna_launches_and_in_which_mode() {
+    use std::collections::BTreeMap;
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let url = closed_url();
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut oauth = owned_pi_settings(&tools);
+    oauth.insert("LUUNA_PI_AUTH_FILE".into(), auth);
+    let notes = luuna_tui::setup::doctor_notes_for(&oauth, |_| None, &url, Some(&tools)).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("OpenAI OAuth"),
+        "{notes:?}"
+    );
+    let keys = owned_pi_settings(&tools);
+    let notes = luuna_tui::setup::doctor_notes_for(&keys, |_| None, &url, Some(&tools)).await;
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("provider API keys"),
+        "{notes:?}"
+    );
+    let chosen = |name: &str| (name == "LUUNA_PI_COMMAND").then(|| "/opt/pi/bin/pi".to_owned());
+    let notes = luuna_tui::setup::doctor_notes_for(&keys, chosen, &url, Some(&tools)).await;
+    assert!(
+        notes[0].contains("your own") && notes[0].contains("never updates"),
+        "{notes:?}"
+    );
+    let notes =
+        luuna_tui::setup::doctor_notes_for(&BTreeMap::new(), |_| None, &url, Some(&tools)).await;
+    assert!(notes[0].contains("not set up"), "{notes:?}");
+}
+
+#[test]
+fn owned_pi_with_an_auth_file_launches_through_the_oauth_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut vars = owned_pi_settings(&tools);
+    vars.insert("LUUNA_PI_AUTH_FILE".into(), auth.clone());
+    let before = vars.clone();
+    let launcher = tools.join("pi-oauth/oauth-launch.mjs");
+    let package = tools.join("pi/node_modules/@earendil-works/pi-coding-agent");
+    let expected = |auth: &str| {
+        vec![
+            launcher.to_string_lossy().into_owned(),
+            "--luuna-auth-file".to_owned(),
+            auth.to_owned(),
+            "--luuna-pi-root".to_owned(),
+            package.to_string_lossy().into_owned(),
+        ]
+    };
+    // Saved in the private settings.
+    let args = luuna_tui::setup::owned_pi_launch(&|_: &str| None, &vars, &tools)
+        .unwrap()
+        .unwrap();
+    assert_eq!(args, expected(&auth));
+    let source = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/pi/oauth-launch.mjs"
+    ))
+    .unwrap();
+    assert_eq!(std::fs::read(&launcher).unwrap(), source);
+    assert_eq!(vars, before, "the saved settings keep the plain form");
+    // Or set in the environment, which wins.
+    let exported = dir
+        .path()
+        .join("exported-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let env = |name: &str| (name == "LUUNA_PI_AUTH_FILE").then(|| exported.clone());
+    vars.remove("LUUNA_PI_AUTH_FILE");
+    let args = luuna_tui::setup::owned_pi_launch(&env, &vars, &tools)
+        .unwrap()
+        .unwrap();
+    assert_eq!(args, expected(&exported));
+    // Without an auth file, Luuna's own Pi keeps the plain form.
+    assert_eq!(
+        luuna_tui::setup::owned_pi_launch(&|_: &str| None, &vars, &tools).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_user_chosen_pi_is_never_wrapped() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut owned = owned_pi_settings(&tools);
+    owned.insert("LUUNA_PI_AUTH_FILE".into(), auth.clone());
+    // A Pi named in the environment.
+    for name in ["LUUNA_PI_COMMAND", "LUUNA_PI_ARGS_JSON"] {
+        let env = |asked: &str| (asked == name).then(|| "/opt/pi/bin/pi".to_owned());
+        assert_eq!(
+            luuna_tui::setup::owned_pi_launch(&env, &owned, &tools).unwrap(),
+            None
+        );
+    }
+    // A saved Pi the user chose: their own program, or an OAuth launcher
+    // they configured by hand.
+    let own_program = std::collections::BTreeMap::from([
+        ("LUUNA_PI_COMMAND".to_owned(), "/opt/pi/bin/pi".to_owned()),
+        ("LUUNA_PI_AUTH_FILE".to_owned(), auth.clone()),
+    ]);
+    let hand_made = std::collections::BTreeMap::from([
+        (
+            "LUUNA_PI_COMMAND".to_owned(),
+            "/usr/local/bin/node".to_owned(),
+        ),
+        (
+            "LUUNA_PI_ARGS_JSON".to_owned(),
+            serde_json::to_string(&[
+                "/opt/luuna/tools/pi/oauth-launch.mjs",
+                "--luuna-auth-file",
+                &auth,
+                "--luuna-pi-root",
+                "/opt/pi/node_modules/@earendil-works/pi-coding-agent",
+            ])
+            .unwrap(),
+        ),
+        ("LUUNA_PI_AUTH_FILE".to_owned(), auth.clone()),
+    ]);
+    for vars in [own_program, hand_made] {
+        assert_eq!(
+            luuna_tui::setup::owned_pi_launch(&|_: &str| None, &vars, &tools).unwrap(),
+            None
+        );
+    }
+    assert!(!tools.join("pi-oauth").exists());
+}
+
+/// [`lu`] that also removes the named variables from the inherited environment.
+fn lu_without(
+    home: &std::path::Path,
+    args: &[&str],
+    stdin: &str,
+    env: &[(&str, &str)],
+    remove: &[&str],
+) -> (bool, String) {
+    use std::io::Write as _;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
+    command
+        .args(args)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env_remove("LUUNA_TUI_CONFIG")
+        .env_remove("LUUNA_PRIVATE_SETTINGS_LOADED")
+        .env_remove("OPENROUTER_API_KEY")
+        .env_remove("LUUNA_KEYCHAIN")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for name in remove {
+        command.env_remove(name);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+#[test]
+fn auth_saves_and_forgets_the_oauth_auth_file_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let off = [("LUUNA_KEYCHAIN", "off")];
+    let remove = ["LUUNA_PI_AUTH_FILE"];
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let file = dir.path().join("config/luuna/private/environment.json");
+    let (ok, text) = lu_without(
+        dir.path(),
+        &["auth", "set", "LUUNA_PI_AUTH_FILE"],
+        &format!("{auth}\n"),
+        &off,
+        &remove,
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("private settings file"), "{text}");
+    assert_eq!(
+        luuna_tui::setup::load(&file).unwrap()["LUUNA_PI_AUTH_FILE"],
+        auth
+    );
+    let (ok, text) = lu_without(dir.path(), &["auth", "status"], "", &off, &remove);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("LUUNA_PI_AUTH_FILE   private settings file"),
+        "{text}"
+    );
+    let (ok, text) = lu_without(
+        dir.path(),
+        &["auth", "set", "LUUNA_PI_AUTH_FILE"],
+        "relative/pi-auth.json\n",
+        &off,
+        &remove,
+    );
+    assert!(!ok && text.contains("absolute"), "{text}");
+    assert_eq!(
+        luuna_tui::setup::load(&file).unwrap()["LUUNA_PI_AUTH_FILE"],
+        auth
+    );
+    let (ok, text) = lu_without(
+        dir.path(),
+        &["auth", "remove", "LUUNA_PI_AUTH_FILE"],
+        "",
+        &off,
+        &remove,
+    );
+    assert!(ok, "{text}");
+    assert!(!luuna_tui::setup::load(&file)
+        .unwrap()
+        .contains_key("LUUNA_PI_AUTH_FILE"));
+    let (ok, text) = lu_without(dir.path(), &["auth", "status"], "", &off, &remove);
+    assert!(ok, "{text}");
+    assert!(text.contains("LUUNA_PI_AUTH_FILE   not set"), "{text}");
+}
+
+#[test]
+fn a_blank_pi_override_still_launches_luunas_own_pi_through_the_oauth_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut vars = owned_pi_settings(&tools);
+    vars.insert("LUUNA_PI_AUTH_FILE".into(), auth.clone());
+    let expected = vec![
+        tools
+            .join("pi-oauth/oauth-launch.mjs")
+            .to_string_lossy()
+            .into_owned(),
+        "--luuna-auth-file".to_owned(),
+        auth,
+        "--luuna-pi-root".to_owned(),
+        tools
+            .join("pi/node_modules/@earendil-works/pi-coding-agent")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    // A runtime Luuna starts gets the saved value wherever the environment's
+    // is blank, so it launches Luuna's own Pi, which needs the launcher.
+    for name in ["LUUNA_PI_COMMAND", "LUUNA_PI_ARGS_JSON"] {
+        for blank in ["", "  "] {
+            let env = |asked: &str| (asked == name).then(|| blank.to_owned());
+            assert_eq!(
+                luuna_tui::setup::owned_pi_launch(&env, &vars, &tools).unwrap(),
+                Some(expected.clone()),
+                "{name}={blank:?} skipped the OAuth launcher"
+            );
+        }
+    }
+    // A blank command beside arguments the user exported is still their Pi.
+    let env = |asked: &str| match asked {
+        "LUUNA_PI_COMMAND" => Some(String::new()),
+        "LUUNA_PI_ARGS_JSON" => Some("[\"/opt/pi/cli.js\"]".to_owned()),
+        _ => None,
+    };
+    assert_eq!(
+        luuna_tui::setup::owned_pi_launch(&env, &vars, &tools).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn doctor_describes_the_pi_luuna_launches_beside_a_blank_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let url = closed_url();
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut oauth = owned_pi_settings(&tools);
+    oauth.insert("LUUNA_PI_AUTH_FILE".into(), auth);
+    let blank = |name: &str| (name == "LUUNA_PI_ARGS_JSON").then(String::new);
+    let notes = luuna_tui::setup::doctor_notes_for(&oauth, blank, &url, Some(&tools)).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("OpenAI OAuth"),
+        "{notes:?}"
+    );
+    // The blank override still keeps this shell's init and launches from
+    // updating it, as it always has.
+    assert!(
+        notes[0].contains("empty LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON")
+            && !notes[0].contains("keep it on the latest release"),
+        "{notes:?}"
+    );
+    let keys = owned_pi_settings(&tools);
+    let blank = |name: &str| (name == "LUUNA_PI_COMMAND").then(|| " ".to_owned());
+    let notes = luuna_tui::setup::doctor_notes_for(&keys, blank, &url, Some(&tools)).await;
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("provider API keys"),
+        "{notes:?}"
+    );
+}

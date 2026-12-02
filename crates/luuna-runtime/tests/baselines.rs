@@ -21,17 +21,21 @@ impl Harness {
     fn new() -> Self {
         let root =
             std::env::temp_dir().join(format!("luuna-baseline-test-{}", uuid::Uuid::new_v4()));
-        let state = AppState::open(RuntimeConfig {
-            data_dir: root.clone(),
-            pi_program: python().into(),
-            pi_launcher_args: vec![],
-            git_program: "git".into(),
-            provider: None,
-            model: None,
-            token: TOKEN.into(),
-            max_run_seconds: 10,
-        })
-        .unwrap();
+        let state = AppState::open(runtime_config(&root)).unwrap();
+        Self::serving(state, root)
+    }
+    /// The same data folder opened again, as a restarted runtime opens it.
+    /// The previous runtime releases the folder once its last worker ends.
+    async fn reopen(root: PathBuf) -> Self {
+        for _ in 0..100 {
+            if let Ok(state) = AppState::open(runtime_config(&root)) {
+                return Self::serving(state, root);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the previous runtime did not release its data folder");
+    }
+    fn serving(state: AppState, root: PathBuf) -> Self {
         Self {
             app: router(state.clone()),
             state,
@@ -128,6 +132,18 @@ impl Drop for Harness {
     }
 }
 
+fn runtime_config(root: &Path) -> RuntimeConfig {
+    RuntimeConfig {
+        data_dir: root.to_path_buf(),
+        pi_program: python().into(),
+        pi_launcher_args: vec![],
+        git_program: "git".into(),
+        provider: None,
+        model: None,
+        token: TOKEN.into(),
+        max_run_seconds: 10,
+    }
+}
 fn python() -> String {
     if cfg!(windows) { "python" } else { "python3" }.into()
 }
@@ -205,6 +221,41 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
     walk(dir, dir, &mut out);
     out.sort();
     out
+}
+/// How many worktrees Git lists for the repository, the checkout included.
+fn worktree_count(dir: &Path) -> usize {
+    git(dir, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count()
+}
+/// The payload of the run's first event of `kind`.
+fn payload(events: &[Value], kind: &str) -> Value {
+    events
+        .iter()
+        .find(|e| e["type"] == kind)
+        .map(|e| e["payload"].clone())
+        .unwrap_or_else(|| panic!("{kind} missing from {events:?}"))
+}
+/// The recorded baseline of one run.
+async fn baseline_of(harness: &Harness, run_id: &str) -> Value {
+    let (_, baselines) = harness
+        .request("GET", "/api/v1/projects/fixture/baselines", None)
+        .await;
+    baselines
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["run_id"] == run_id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no baseline for run {run_id}: {baselines}"))
+}
+/// A checkout with a staged new file, an unstaged edit and an untracked file.
+fn developer_changes(dir: &Path) {
+    fs::write(dir.join("staged.txt"), "staged work\n").unwrap();
+    git(dir, &["add", "staged.txt"]);
+    fs::write(dir.join("README.md"), "developer edit in progress\n").unwrap();
+    fs::write(dir.join("work.txt"), "untracked work\n").unwrap();
 }
 
 #[tokio::test]
@@ -456,7 +507,7 @@ async fn failing_missing_empty_and_timed_out_checks_never_pass() {
 }
 
 #[tokio::test]
-async fn dirty_checkout_and_unconfirmed_project_are_rejected_or_blocked() {
+async fn unconfirmed_projects_are_rejected_and_a_dirty_checkout_runs_in_a_luuna_worktree() {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     clean_repository(repo.path());
@@ -500,17 +551,18 @@ async fn dirty_checkout_and_unconfirmed_project_are_rejected_or_blocked() {
     let run = harness.baseline("fixture", false).await;
     let id = run["id"].as_str().unwrap().to_owned();
     let terminal = harness.terminal(&id).await;
-    assert_eq!(terminal["state"], "failed");
+    assert_eq!(terminal["state"], "completed", "{terminal}");
     let events = harness.events(&id).await;
     assert!(
-        !events.iter().any(|e| e["type"] == "check.started"),
-        "no command may run on a dirty checkout"
+        events.iter().any(|e| e["type"] == "check.started"),
+        "the checks of a dirty checkout run in a Luuna-owned worktree"
     );
     let (_, baselines) = harness
         .request("GET", "/api/v1/projects/fixture/baselines", None)
         .await;
-    assert_eq!(baselines[0]["status"], "blocked");
-    assert!(baselines[0]["reason"]
+    assert_eq!(baselines[0]["status"], "passed", "{baselines}");
+    assert_eq!(baselines[0]["checkout"]["kind"], "luuna_worktree");
+    assert!(baselines[0]["checkout"]["reason"]
         .as_str()
         .unwrap()
         .contains("1 unstaged"));
@@ -840,8 +892,9 @@ async fn a_second_baseline_for_a_repository_is_refused_while_one_runs() {
     harness.terminal(&next).await;
 }
 
-/// ADR 0079: Luuna's own `.luuna/` store never blocks a baseline; the
-/// developer's changes do, and the reason names the tidy action that clears them.
+/// ADR 0079: Luuna's own `.luuna/` store never makes a checkout dirty, so its
+/// baseline runs in the checkout; the developer's changes move the checks
+/// into a Luuna-owned worktree (ADR 0084), and the record names them.
 #[tokio::test]
 async fn luunas_own_store_changes_never_block_a_baseline() {
     let harness = Harness::new();
@@ -856,34 +909,33 @@ async fn luunas_own_store_changes_never_block_a_baseline() {
     let first = harness.baseline("fixture", false).await;
     let first = first["id"].as_str().unwrap().to_owned();
     assert_eq!(harness.terminal(&first).await["state"], "completed");
+    let recorded = baseline_of(&harness, &first).await;
+    assert_eq!(
+        recorded["checkout"]["kind"], "developer_checkout",
+        "{recorded}"
+    );
 
     fs::write(repo.path().join("work.txt"), "mine").unwrap();
     let second = harness.baseline("fixture", false).await;
     let second = second["id"].as_str().unwrap().to_owned();
-    assert_eq!(harness.terminal(&second).await["state"], "failed");
-    let (_, baselines) = harness
-        .request("GET", "/api/v1/projects/fixture/baselines", None)
-        .await;
-    let blocked = baselines
+    assert_eq!(harness.terminal(&second).await["state"], "completed");
+    let recorded = baseline_of(&harness, &second).await;
+    assert_eq!(recorded["status"], "passed", "{recorded}");
+    assert_eq!(recorded["checkout"]["kind"], "luuna_worktree", "{recorded}");
+    let paths = recorded["checkout"]["developer_changes"]["paths"]
         .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["run_id"] == second)
         .unwrap();
-    assert_eq!(blocked["status"], "blocked");
-    let reason = blocked["reason"].as_str().unwrap();
+    assert!(paths.iter().any(|p| p == "work.txt"), "{recorded}");
     assert!(
-        reason.contains("work.txt") && !reason.contains(".luuna"),
-        "{reason}"
-    );
-    assert!(
-        reason.contains("lu repos tidy --ignore-untracked"),
-        "{reason}"
+        !paths
+            .iter()
+            .any(|p| p.as_str().unwrap().starts_with(".luuna")),
+        "{recorded}"
     );
 }
 
 #[tokio::test]
-async fn untracked_output_of_an_earlier_baseline_is_named_and_ignoring_it_resolves_the_block() {
+async fn untracked_output_of_an_earlier_baseline_moves_the_next_baseline_into_a_luuna_worktree() {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     clean_repository(repo.path());
@@ -903,33 +955,374 @@ async fn untracked_output_of_an_earlier_baseline_is_named_and_ignoring_it_resolv
     let first = harness.baseline("fixture", false).await;
     let first = first["id"].as_str().unwrap().to_owned();
     assert_eq!(harness.terminal(&first).await["state"], "completed");
-    // The next baseline in a row meets the output the first one wrote.
+    assert_eq!(
+        baseline_of(&harness, &first).await["checkout"]["kind"],
+        "developer_checkout"
+    );
+    // The next baseline in a row meets the output the first one wrote: the
+    // checkout is not an exact commit, so the checks run in a worktree.
     let second = harness.baseline("fixture", false).await;
     let second = second["id"].as_str().unwrap().to_owned();
-    assert_eq!(harness.terminal(&second).await["state"], "failed");
-    let (_, baselines) = harness
-        .request("GET", "/api/v1/projects/fixture/baselines", None)
-        .await;
-    let blocked = baselines
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["run_id"] == second)
-        .unwrap();
-    assert_eq!(blocked["status"], "blocked");
-    let reason = blocked["reason"].as_str().unwrap();
+    assert_eq!(harness.terminal(&second).await["state"], "completed");
+    let recorded = baseline_of(&harness, &second).await;
+    assert_eq!(recorded["status"], "passed", "{recorded}");
+    assert_eq!(recorded["checkout"]["kind"], "luuna_worktree", "{recorded}");
     assert!(
-        reason.contains("__pycache__/") && reason.contains(".gitignore"),
-        "the reason names the paths and the remedy: {reason}"
+        recorded["checkout"]["developer_changes"]["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "__pycache__/"),
+        "the record names the untracked output: {recorded}"
     );
-    assert!(!reason.contains("stash"), "{reason}");
-    // Git-ignored output never blocks a baseline.
+    // Git-ignored output never makes a checkout dirty, so the next baseline
+    // runs in the checkout again.
     fs::write(repo.path().join(".gitignore"), "__pycache__/\n").unwrap();
     git(repo.path(), &["add", ".gitignore"]);
     git(repo.path(), &["commit", "-q", "-m", "ignore build output"]);
     let third = harness.baseline("fixture", false).await;
     let third = third["id"].as_str().unwrap().to_owned();
     assert_eq!(harness.terminal(&third).await["state"], "completed");
+    assert_eq!(
+        baseline_of(&harness, &third).await["checkout"]["kind"],
+        "developer_checkout"
+    );
+}
+
+/// ADR 0084: a checkout with changes outside `.luuna/` is neither refused nor
+/// touched. Its checks run in a temporary Luuna-owned worktree at HEAD, which
+/// is gone before the run settles.
+#[tokio::test]
+async fn a_dirty_checkout_runs_its_baseline_in_a_luuna_worktree_and_is_left_untouched() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    // The check sees the committed README and none of the developer's files.
+    let code = "import os, sys; committed = open('README.md').read() == 'fixture\\n' and not os.path.exists('work.txt') and not os.path.exists('staged.txt'); committed or sys.exit(3); open('check-output.txt', 'w').write('output'); print(os.getcwd())";
+    harness
+        .confirm("fixture", 0, vec![check("unit", code, true, 30)])
+        .await;
+    developer_changes(repo.path());
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let status = git(repo.path(), &["status", "--porcelain"]);
+    let before = snapshot(repo.path());
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let terminal = harness.terminal(&id).await;
+    // Compared before any Git command of this test runs again.
+    assert_eq!(
+        snapshot(repo.path()),
+        before,
+        "the developer's checkout, .git included, is left as it was"
+    );
+    assert_eq!(terminal["state"], "completed", "{terminal}");
+
+    let events = harness.events(&id).await;
+    let checkout = payload(&events, "baseline.started")["checkout"].clone();
+    assert_eq!(checkout["kind"], "luuna_worktree", "{checkout}");
+    assert_eq!(checkout["developer_changes"]["staged"], 1, "{checkout}");
+    assert_eq!(checkout["developer_changes"]["unstaged"], 1, "{checkout}");
+    assert_eq!(checkout["developer_changes"]["untracked"], 1, "{checkout}");
+    let created = payload(&events, "baseline.worktree.created");
+    assert_eq!(created["repository_id"], "app");
+    assert_eq!(created["commit"], head);
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    let removed = payload(&events, "baseline.worktree.removed");
+    assert_eq!(removed["path"], created["path"]);
+    assert_eq!(removed["by"], "baseline");
+    let position = |kind: &str| events.iter().position(|e| e["type"] == kind).unwrap();
+    assert!(position("baseline.worktree.removed") < position("run.completed"));
+    let output = payload(&events, "check.finished")["stdout_excerpt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        output.contains("baseline-worktrees") && output.contains(&id),
+        "the check ran in the run's worktree: {output}"
+    );
+
+    assert!(!path.exists(), "the worktree is removed");
+    assert!(
+        !path.parent().unwrap().exists(),
+        "its run folder is removed"
+    );
+    assert_eq!(git(repo.path(), &["status", "--porcelain"]), status);
+    assert_eq!(worktree_count(repo.path()), 1);
+    assert_eq!(git(repo.path(), &["stash", "list"]), "");
+    let recorded = baseline_of(&harness, &id).await;
+    assert_eq!(recorded["status"], "passed", "{recorded}");
+    assert_eq!(recorded["identity"]["commit"], head);
+    assert_eq!(recorded["checkout"], checkout);
+}
+
+#[tokio::test]
+async fn a_check_that_changes_its_worktree_cannot_produce_passed_evidence() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm(
+            "fixture",
+            0,
+            vec![check(
+                "mutate",
+                "open('README.md', 'a').write('mutated by a check'); print('ran 1 test')",
+                true,
+                30,
+            )],
+        )
+        .await;
+    fs::write(repo.path().join("work.txt"), "untracked work\n").unwrap();
+    let before = snapshot(repo.path());
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let terminal = harness.terminal(&id).await;
+    assert_eq!(snapshot(repo.path()), before);
+    assert_eq!(terminal["state"], "failed", "{terminal}");
+    let recorded = baseline_of(&harness, &id).await;
+    assert_eq!(recorded["status"], "failed", "{recorded}");
+    let reason = recorded["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("changed during the baseline") && reason.contains("README.md"),
+        "{reason}"
+    );
+    // The check itself passed; only the re-inspection withheld the verdict.
+    assert_eq!(recorded["results"][0]["status"], "passed");
+    let events = harness.events(&id).await;
+    let path = PathBuf::from(
+        payload(&events, "baseline.worktree.created")["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(!path.exists(), "the worktree is removed");
+}
+
+#[tokio::test]
+async fn a_check_that_moves_its_worktree_head_cannot_produce_passed_evidence() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm(
+            "fixture",
+            0,
+            vec![check(
+                "commit",
+                "import subprocess; subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'moved by a check'], check=True); print('committed')",
+                true,
+                30,
+            )],
+        )
+        .await;
+    fs::write(repo.path().join("work.txt"), "untracked work\n").unwrap();
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    // The commit the check makes lands in the shared object store, so objects
+    // are left out of the comparison.
+    let files = |dir: &Path| {
+        snapshot(dir)
+            .into_iter()
+            .filter(|(path, _)| !path.starts_with(".git/objects/"))
+            .collect::<Vec<_>>()
+    };
+    let before = files(repo.path());
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let terminal = harness.terminal(&id).await;
+    assert_eq!(files(repo.path()), before);
+    assert_eq!(terminal["state"], "failed", "{terminal}");
+    assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]), head);
+    let recorded = baseline_of(&harness, &id).await;
+    assert_eq!(recorded["status"], "failed", "{recorded}");
+    assert_eq!(recorded["identity"]["commit"], head);
+    let reason = recorded["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(&format!("HEAD moved from {head}")),
+        "{reason}"
+    );
+    assert_eq!(recorded["results"][0]["status"], "passed");
+}
+
+#[tokio::test]
+async fn cancelling_a_worktree_baseline_removes_its_worktree() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm(
+            "fixture",
+            0,
+            vec![check("slow", "import time; time.sleep(60)", true, 120)],
+        )
+        .await;
+    fs::write(repo.path().join("work.txt"), "untracked work\n").unwrap();
+    let before = snapshot(repo.path());
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let mut spawned = false;
+    for _ in 0..200 {
+        if harness
+            .events(&id)
+            .await
+            .iter()
+            .any(|e| e["type"] == "check.spawned")
+        {
+            spawned = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(spawned, "the check started");
+    let path = PathBuf::from(
+        payload(&harness.events(&id).await, "baseline.worktree.created")["path"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(path.exists(), "the check runs in the worktree");
+    let (status, _) = harness
+        .request("POST", &format!("/api/v1/runs/{id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let terminal = harness.terminal(&id).await;
+    assert_eq!(snapshot(repo.path()), before);
+    assert_eq!(terminal["state"], "cancelled", "{terminal}");
+    assert_eq!(baseline_of(&harness, &id).await["status"], "cancelled");
+    assert!(!path.exists(), "the worktree is removed");
+    assert_eq!(
+        payload(&harness.events(&id).await, "baseline.worktree.removed")["by"],
+        "baseline"
+    );
+    assert_eq!(worktree_count(repo.path()), 1);
+}
+
+#[tokio::test]
+async fn restart_removes_baseline_worktrees_a_dead_runtime_left() {
+    let mut harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm("fixture", 0, vec![check("ok", "print('ok')", true, 30)])
+        .await;
+    fs::write(repo.path().join("work.txt"), "untracked work\n").unwrap();
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    assert_eq!(harness.terminal(&id).await["state"], "completed");
+    let created = payload(&harness.events(&id).await, "baseline.worktree.created");
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    assert!(!path.exists());
+    let before = snapshot(repo.path());
+
+    // What a runtime that died mid-baseline leaves: the run's worktree with
+    // Git's record of it, and a folder Git never finished populating. A
+    // writer's worktree beside them is not a baseline's to remove.
+    git(
+        repo.path(),
+        &[
+            "-c",
+            "worktree.useRelativePaths=false",
+            "worktree",
+            "add",
+            "--detach",
+            "--quiet",
+            path.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let partial = harness
+        .root
+        .join("baseline-worktrees")
+        .join(uuid::Uuid::new_v4().to_string())
+        .join("app");
+    fs::create_dir_all(&partial).unwrap();
+    fs::write(partial.join("partial.txt"), "partial").unwrap();
+    let writer = harness
+        .root
+        .join("worktrees")
+        .join(uuid::Uuid::new_v4().to_string())
+        .join("1")
+        .join("app");
+    fs::create_dir_all(&writer).unwrap();
+    fs::write(writer.join("keep.txt"), "a writer's files").unwrap();
+    assert_eq!(worktree_count(repo.path()), 2);
+
+    let root = std::mem::take(&mut harness.root);
+    drop(harness);
+    let harness = Harness::reopen(root).await;
+    assert!(!path.exists(), "the run's worktree is removed");
+    assert!(!partial.exists(), "the unfinished folder is removed");
+    assert_eq!(
+        fs::read_dir(harness.root.join("baseline-worktrees"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(
+        writer.join("keep.txt").exists(),
+        "writer worktrees are kept"
+    );
+    assert_eq!(
+        snapshot(repo.path()),
+        before,
+        "Git's record of the worktree is gone and nothing else changed"
+    );
+    assert_eq!(worktree_count(repo.path()), 1);
+    let removed = harness
+        .events(&id)
+        .await
+        .into_iter()
+        .filter(|e| e["type"] == "baseline.worktree.removed")
+        .map(|e| e["payload"].clone())
+        .collect::<Vec<_>>();
+    assert!(
+        removed
+            .iter()
+            .any(|p| p["by"] == "restart" && p["path"] == created["path"]),
+        "{removed:?}"
+    );
+}
+
+/// ADR 0079 stays for what a worktree cannot do: when the worktree cannot be
+/// created, the baseline is blocked with the tidy remedy and nothing runs.
+#[tokio::test]
+async fn a_dirty_checkout_whose_worktree_cannot_be_created_keeps_the_tidy_refusal() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm("fixture", 0, vec![check("unit", "print('ok')", true, 30)])
+        .await;
+    fs::write(harness.root.join("baseline-worktrees"), "not a folder").unwrap();
+    fs::write(
+        repo.path().join("README.md"),
+        "developer edit in progress\n",
+    )
+    .unwrap();
+    let before = snapshot(repo.path());
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let terminal = harness.terminal(&id).await;
+    assert_eq!(snapshot(repo.path()), before);
+    assert_eq!(terminal["state"], "failed", "{terminal}");
+    let events = harness.events(&id).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["type"] == "check.started" || e["type"] == "baseline.worktree.created"),
+        "nothing runs: {events:?}"
+    );
+    let recorded = baseline_of(&harness, &id).await;
+    assert_eq!(recorded["status"], "blocked", "{recorded}");
+    let reason = recorded["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("lu repos tidy --stash") && reason.contains("could not be created"),
+        "{reason}"
+    );
+    assert_eq!(recorded["checkout"]["kind"], "none", "{recorded}");
 }
 
 #[tokio::test]

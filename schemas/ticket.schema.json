@@ -19,6 +19,7 @@
     "type": { "enum": ["task", "bug", "feature", "epic"], "description": "The Missions issue type. Absent means task (ADR 0058)." },
     "priority": { "type": "integer", "minimum": 0, "maximum": 4, "description": "The Missions priority, 0 (critical) to 4 (backlog). Absent means 2." },
     "labels": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^(?!luuna-ticket-)[^\\sA-Z,]+$" }, "description": "Lowercase labels, as Missions stores them; never Luuna's own luuna-ticket- delivery marker. Absent means none." },
+    "status": { "enum": ["open", "in_progress", "blocked", "closed"], "description": "The Missions status, projected when the ticket is reconciled; blocked means a blocker is not closed. Absent means open (ADR 0082)." },
     "created_at": { "type": "string", "format": "date-time" },
     "updated_at": { "type": "string", "format": "date-time" }
   }

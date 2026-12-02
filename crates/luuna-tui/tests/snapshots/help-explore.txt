@@ -1,0 +1,26 @@
+EXPLORATION
+  Opt-in, read-only agents explore a project and propose checks, memory and tickets (ADR 0088).
+
+  luuna-tui explore start [project]         Start an exploration: sandboxed read-only explorers that
+                                            return proposals to accept or reject
+  luuna-tui explore list [project]          List a project's explorations, newest first
+  luuna-tui explore show [project] <exploration>
+                                            Show an exploration: its explorers, budgets, usage and
+                                            proposals
+  luuna-tui explore proposals [project] <exploration>
+                                            List an exploration's proposals with their evidence and
+                                            decisions
+  luuna-tui explore accept [project] <exploration> <proposal>
+                                            Accept one exploration proposal as an unconfirmed
+                                            manifest proposal, a memory or a ticket
+  luuna-tui explore reject [project] <exploration> <proposal>
+                                            Reject one exploration proposal
+  luuna-tui explore cancel [project] <exploration>
+                                            Cancel a running exploration
+
+luuna-tui explore <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
+[project] defaults to the project of the current folder.
+explore followed by anything that is not a verb starts an exploration: explore [project] --area
+testing,config. Each proposal is accepted or rejected one by one with --by <your name>; nothing is
+recorded, run or confirmed before that.

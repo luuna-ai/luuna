@@ -425,6 +425,13 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
     let mut grouped_usage: Option<String> = None;
     if let Some(group) = name.as_deref().and_then(map::group) {
         let flat_too = name.as_deref().and_then(by_name).is_some();
+        // A group with a default verb runs it when the next word is not a verb (ADR 0088).
+        if let Some(verb) = map::default_verb(group.word).filter(|_| {
+            rest.first()
+                .is_some_and(|w| group.verb(w).is_none() && w != "--help" && w != "-h")
+        }) {
+            rest.insert(0, verb.to_owned());
+        }
         match rest.first().map(String::as_str) {
             Some(word) if group.verb(word).is_some() => match group.verb(word).unwrap().target {
                 map::Target::Runtime(flat) => {
@@ -563,14 +570,24 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         }
     };
     if command.is_guide() {
+        // `init --yes` asks nothing and needs no terminal (ADR 0085).
+        if input.truthy("yes") {
+            return Next::Exit(crate::prime::unattended(&input, process, &program).await);
+        }
+        let given = crate::prime::Answers::given(&input);
+        if !given.is_empty() {
+            let flags: Vec<String> = given.iter().map(|f| format!("--{f}")).collect();
+            process.err(&format!("{program} init: {} answer the guide's questions only with --yes; add --yes to set up without questions.\n", flags.join(", ")));
+            return Next::Exit(2);
+        }
         if !(process.stdin_terminal && process.stdout_terminal) {
-            process.err(&format!("{program} init is a guided setup and needs a terminal. Without one, run its steps as commands: register, discover, confirm, baseline, enable-components, create-ticket ({program} help).\n"));
+            process.err(&format!("{program} init is a guided setup and needs a terminal. Without one, run {program} init --yes with flags for its answers ({program} init --help), or run its steps as commands: register, discover, confirm, baseline, enable-components, create-ticket ({program} help).\n"));
             return Next::Exit(2);
         }
         let flags = input
             .flags
             .iter()
-            .filter(|(n, _)| n != "json")
+            .filter(|(n, _)| n != "json" && n != "yes")
             .map(|(n, v)| (n.clone(), v.text()))
             .collect();
         return Next::Workbench { guide: Some(flags) };

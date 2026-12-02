@@ -57,8 +57,12 @@ TICKETS
   tickets show <ticket>             Show one ticket
   tickets edit <ticket>             Edit a ticket at its expected revision; plans made for the
                                     earlier revision become stale
+  tickets close-ticket <ticket>     Close a ticket through its source, with an optional reason; the
+                                    revision advances
+  tickets reopen-ticket <ticket>    Reopen a closed ticket through its source; the revision advances
   tickets source <ticket>           Show a ticket's source identity and reconciliation state
   tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
+  tickets reconcile-all [project]   Reconcile every ticket of a project edited outside Luuna
   tickets query                     List issues with filters: status, type, label, priority,
                                     assignee
   tickets new-issue                 Create an issue directly in the store (agents; lu tickets create
@@ -247,6 +251,24 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                     ignore untracked output locally, or restore
   repos sandbox [project]           Read the project sandbox plan and open a shell or agent that
                                     reaches only its repositories
+
+EXPLORATION
+  Opt-in, read-only agents explore a project and propose checks, memory and tickets (ADR 0088).
+  explore start [project]           Start an exploration: sandboxed read-only explorers that return
+                                    proposals to accept or reject
+  explore list [project]            List a project's explorations, newest first
+  explore show [project] <exploration>
+                                    Show an exploration: its explorers, budgets, usage and proposals
+  explore proposals [project] <exploration>
+                                    List an exploration's proposals with their evidence and
+                                    decisions
+  explore accept [project] <exploration> <proposal>
+                                    Accept one exploration proposal as an unconfirmed manifest
+                                    proposal, a memory or a ticket
+  explore reject [project] <exploration> <proposal>
+                                    Reject one exploration proposal
+  explore cancel [project] <exploration>
+                                    Cancel a running exploration
 
 PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
   plan create <ticket>              Record the next immutable plan revision

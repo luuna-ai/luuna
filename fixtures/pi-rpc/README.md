@@ -25,6 +25,21 @@ review output), `review_tools` emits read, search and refused tool calls whose
 patterns and results must never be recorded, and `review_report` passes with
 evidence strings that describe the diff and scope it was given. `review_retry` emits a transient provider error that Pi retries itself (the errored `message_end`, `agent_end` with `willRetry`, then the passing review) and `review_stream` streams forty cumulative-usage updates before its verdict. The `write_compaction` writer reports a threshold compaction whose summary usage only `compaction_end` carries, and `write_unpriced` reports tokens with a zero cost, as Pi does for a model without pricing.
 
+The explorer branch (ADR 0088) answers a system prompt that names a Luuna
+explorer session with a `luuna-explorer-result/1` object for the assigned
+repository and area. Its scenario is chosen per area by an
+`explore-fixture.json` the test commits to the explored repository:
+`explore_valid` (the default; area-specific proposals citing `README.md`,
+`src/main.py`, `pyproject.toml` and `tests/test_main.py`, with the
+architecture and implicit areas proposing the same memory), `explore_report`
+(findings that state the `--tools` value, `--no-tools`, the scope operations,
+whether the scope root is the working directory and the extension count),
+`explore_invalid` (prose), `explore_bad_path`, `explore_missing_file`,
+`explore_wrong_area`, `explore_secret` (a credential-shaped token assembled
+from fragments), `explore_hold_<seconds>`, `explore_expensive`,
+`explore_tokens` and `explore_crash`. Every explorer emits a read and a grep
+tool call whose pattern and result must never be recorded.
+
 As Pi 1.3.0 does, the fixture reads `--system-prompt` from the named file when
 it exists; writer `fixture_args` report the prompt's size and whether it came
 from a file. The `large_session` writer and the `large_agent_end`,

@@ -134,21 +134,50 @@ impl Face<'_> {
             };
             match validate(&answer) {
                 None => {
-                    let shown = if unmarked(&answer).is_empty() {
-                        s::dim("(none)")
-                    } else {
-                        unmarked(&answer)
-                    };
-                    self.print(&format!(
-                        "  {} {label} {} {shown}",
-                        s::cyan("?"),
-                        s::dim("›")
-                    ));
+                    self.echo_text(label, &answer);
                     return Ok(answer);
                 }
                 Some(problem) => self.print(&format!("    {} {problem}", s::red("✖"))),
             }
         }
+    }
+    /// The line a typed answer leaves in the log.
+    fn echo_text(&self, label: &str, answer: &str) {
+        let shown = if unmarked(answer).is_empty() {
+            s::dim("(none)")
+        } else {
+            unmarked(answer)
+        };
+        self.print(&format!(
+            "  {} {label} {} {shown}",
+            s::cyan("?"),
+            s::dim("›")
+        ));
+    }
+    /// The line a choice leaves in the log.
+    fn echo_choice(&self, label: &str, chosen: &str) {
+        self.print(&format!(
+            "  {} {label} {} {chosen}",
+            s::green("✔"),
+            s::dim("·")
+        ));
+    }
+    /// The line a checklist leaves in the log.
+    fn echo_marks(&self, label: &str, options: &[(String, String, bool)], marks: &[bool]) {
+        let chosen: Vec<&str> = options
+            .iter()
+            .zip(marks)
+            .filter(|(_, m)| **m)
+            .map(|((l, _, _), _)| l.as_str())
+            .collect();
+        self.echo_choice(
+            label,
+            &if chosen.is_empty() {
+                "none".to_string()
+            } else {
+                chosen.join(", ")
+            },
+        );
     }
     async fn choose<T: Clone>(
         &self,
@@ -159,12 +188,7 @@ impl Face<'_> {
         let frame = json!({"ui": "choose", "label": label, "initial": initial, "options": options.iter().map(|(l, h, _)| json!({"label": unmarked(l), "hint": unmarked(h)})).collect::<Vec<_>>()});
         let index = self.ui.ask("choice", frame).await?.as_u64().unwrap_or(0) as usize;
         let chosen = options.get(index).unwrap_or(&options[0]);
-        self.print(&format!(
-            "  {} {label} {} {}",
-            s::green("✔"),
-            s::dim("·"),
-            chosen.0
-        ));
+        self.echo_choice(label, &chosen.0);
         Ok(chosen.2.clone())
     }
     async fn checklist(
@@ -177,22 +201,7 @@ impl Face<'_> {
         let marks: Vec<bool> = (0..options.len())
             .map(|i| marks.get(i).and_then(Value::as_bool).unwrap_or(false))
             .collect();
-        let chosen: Vec<&str> = options
-            .iter()
-            .zip(&marks)
-            .filter(|(_, m)| **m)
-            .map(|((l, _, _), _)| l.as_str())
-            .collect();
-        self.print(&format!(
-            "  {} {label} {} {}",
-            s::green("✔"),
-            s::dim("·"),
-            if chosen.is_empty() {
-                "none".to_string()
-            } else {
-                chosen.join(", ")
-            }
-        ));
+        self.echo_marks(label, options, &marks);
         Ok(marks)
     }
     async fn edit(&self, path: &str) -> Result<bool, Failure> {
@@ -443,16 +452,207 @@ fn valid_id(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// Adds the command `line` (words split on whitespace; not empty) as a required check of the
+/// draft's repository `index`, named `tests`, or `tests-<n+1>` when that is taken. Returns the id.
+fn add_required_check(draft: &mut J, index: usize, line: &str) -> String {
+    let words: Vec<String> = js_trim(line)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let existing = draft
+        .get("repositories")
+        .at(index)
+        .get("checks")
+        .items()
+        .to_vec();
+    let id = if existing
+        .iter()
+        .any(|c| c.get("id").as_str() == Some("tests"))
+    {
+        format!("tests-{}", existing.len() + 1)
+    } else {
+        "tests".to_string()
+    };
+    let mut checks = existing;
+    checks.push(crate::obj![
+        ("id", id.clone()),
+        ("executable", words[0].clone()),
+        (
+            "args",
+            J::Arr(words[1..].iter().cloned().map(J::Str).collect())
+        ),
+        ("required", true),
+        ("timeout_seconds", 600.0),
+        ("capabilities", J::Arr(vec![]))
+    ]);
+    if let J::Obj(entries) = draft {
+        if let Some((_, J::Arr(repositories))) =
+            entries.iter_mut().find(|(k, _)| k == "repositories")
+        {
+            repositories[index].set("checks", J::Arr(checks));
+        }
+    }
+    id
+}
+
+/// Whether the draft's repository `index` already has `line` as a required check.
+fn has_required_check(draft: &J, index: usize, line: &str) -> bool {
+    let words: Vec<String> = js_trim(line)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    draft
+        .get("repositories")
+        .at(index)
+        .get("checks")
+        .items()
+        .iter()
+        .any(|check| {
+            let mut command = vec![check.get("executable").js_or_empty()];
+            command.extend(check.get("args").items().iter().map(J::js_or_empty));
+            check.get("required").truthy() && command == words
+        })
+}
+
+/// The flags that answer the guide's questions under `init --yes` (ADR 0085), in help order.
+pub const ANSWER_FLAGS: [&str; 8] = [
+    "name",
+    "repository-id",
+    "check",
+    "confirm-manifest",
+    "baseline",
+    "suite",
+    "agents",
+    "ticket",
+];
+
+/// The answers `init --yes` takes from its flags instead of asking (ADR 0085). A missing answer
+/// is the safe one: nothing that runs checks or writes outside `.luuna/` happens unless asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answers {
+    /// A new registration's project name (default: the folder name).
+    pub name: Option<String>,
+    /// A new registration's repository id (default: the folder name as an id).
+    pub repository_id: Option<String>,
+    /// Commands added as required checks before the manifest is confirmed.
+    pub checks: Vec<String>,
+    pub confirm_manifest: bool,
+    pub baseline: bool,
+    pub suite: bool,
+    /// Onboard agents with Claude Code's hooks.
+    pub claude: bool,
+    /// Onboard agents with the Codex integration (`atlas setup codex`).
+    pub codex: bool,
+}
+
+impl Answers {
+    /// The answer flags present in `input`, whatever their value.
+    pub fn given(input: &Input) -> Vec<&'static str> {
+        ANSWER_FLAGS
+            .iter()
+            .copied()
+            .filter(|name| input.flag(name).is_some())
+            .collect()
+    }
+
+    /// The answers in `input`, or the usage error that names the flag at fault.
+    pub fn from_input(input: &Input) -> Result<Answers, String> {
+        if !input.args.is_empty() {
+            return Err(format!(
+                "init takes no arguments; unexpected: {}. Name the folder with --path.",
+                input.args.join(" ")
+            ));
+        }
+        let text = |name: &str| input.flag(name).map(|value| js_trim(&value.text()));
+        let name = match text("name") {
+            Some(name) if name.is_empty() => {
+                return Err("--name needs the project's name.".into());
+            }
+            other => other,
+        };
+        let repository_id = match text("repository-id") {
+            Some(id) if !valid_id(&id) => {
+                return Err("--repository-id uses lowercase letters, digits and dashes, starting with a letter.".into());
+            }
+            other => other,
+        };
+        if input.text_if("project").is_some() && (name.is_some() || repository_id.is_some()) {
+            return Err("--name and --repository-id name a new registration, and --project continues a registered one; give one or the other.".into());
+        }
+        let checks: Vec<String> = input.list("check").iter().map(|c| js_trim(c)).collect();
+        if checks.iter().any(String::is_empty) {
+            return Err("--check needs a command, for example --check 'npm test'.".into());
+        }
+        let confirm_manifest = input.truthy("confirm-manifest");
+        if !checks.is_empty() && !confirm_manifest {
+            return Err("--check adds a required check to the manifest that --confirm-manifest confirms; add --confirm-manifest.".into());
+        }
+        let choice = |name: &str, yes: &str, no: &str| match text(name).as_deref() {
+            None => Ok(false),
+            Some(value) if value == yes => Ok(true),
+            Some(value) if value == no => Ok(false),
+            Some(_) => Err(format!("--{name} is {yes} or {no}.")),
+        };
+        let baseline = choice("baseline", "run", "skip")?;
+        let suite = choice("suite", "enable", "skip")?;
+        let (mut claude, mut codex) = (false, false);
+        if let Some(agents) = text("agents") {
+            let words: Vec<String> = agents
+                .split(',')
+                .map(|word| js_trim(word).to_lowercase())
+                .collect();
+            if words != ["none"] {
+                for word in &words {
+                    match word.as_str() {
+                        "claude" => claude = true,
+                        "codex" => codex = true,
+                        _ => return Err("--agents is claude, codex, claude,codex or none.".into()),
+                    }
+                }
+            }
+        }
+        if text("ticket").is_some_and(|ticket| ticket != "skip") {
+            return Err("--ticket takes only skip: init --yes never opens a ticket. Open one with create-ticket.".into());
+        }
+        Ok(Answers {
+            name,
+            repository_id,
+            checks,
+            confirm_manifest,
+            baseline,
+            suite,
+            claude,
+            codex,
+        })
+    }
+}
+
+/// The answers of `init <args>` when `--yes` is given: None without `--yes` (or with
+/// `--yes=false`) and when the arguments do not parse (the command line reports that itself).
+pub fn unattended_answers(args: &[String]) -> Option<Result<Answers, String>> {
+    let command = crate::help::help_command("init")?;
+    let input = crate::cli::parse_arguments(args, Some(command)).ok()?;
+    input.truthy("yes").then(|| Answers::from_input(&input))
+}
+
 /// The guide's outcome: the exit code and what it set up.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Outcome {
     pub code: i32,
     pub project: Option<String>,
     pub ticket: Option<String>,
+    /// Each step's state when the guide ended (pending, current, done or skipped), as in STEPS.
+    pub states: Vec<String>,
+    /// What the guide set up, as its summary lists it.
+    pub done: Vec<String>,
+    /// What `init --yes` could not carry out; any makes its exit code 1.
+    pub problems: Vec<String>,
 }
 
 enum Exit {
     Left,
+    /// `init --yes` met a problem it cannot skip.
+    Stopped,
     Failed(Failure),
 }
 
@@ -469,9 +669,102 @@ struct Guide<'a> {
     states: Vec<&'static str>,
     done: std::sync::Mutex<Vec<String>>,
     name: String,
+    /// `init --yes`: every question is answered from here instead of asked.
+    answers: Option<Answers>,
+    problems: std::sync::Mutex<Vec<String>>,
 }
 
 impl Guide<'_> {
+    /// Records something `init --yes` could not carry out, as plain text.
+    fn problem(&self, text: &str) {
+        self.problems.lock().unwrap().push(plain(text));
+    }
+    /// A warning that is also a problem of `init --yes`.
+    fn trouble(&self, text: &str) {
+        self.warn(text);
+        self.problem(text);
+    }
+    /// Shows and records a problem `init --yes` cannot skip, and stops there.
+    fn stop(&self, text: &str) -> Exit {
+        self.failed(text);
+        self.problem(text);
+        Exit::Stopped
+    }
+    /// A failure line: a red cross, then the wrapped text.
+    fn failed(&self, text: &str) {
+        for (line, row) in wrap(text, WIDTH - 6).into_iter().enumerate() {
+            self.face.print(&format!(
+                "  {} {row}",
+                if line > 0 {
+                    " ".to_string()
+                } else {
+                    s::red("✖")
+                }
+            ));
+        }
+    }
+    /// A choice: asked, or under `init --yes` taken from the answers and logged as an answer is.
+    async fn pick<T: Clone + PartialEq>(
+        &self,
+        label: &str,
+        options: &[(String, String, T)],
+        initial: usize,
+        answer: impl FnOnce(&Answers) -> T,
+    ) -> Result<T, Exit> {
+        let Some(answers) = &self.answers else {
+            return self
+                .face
+                .choose(label, options, initial)
+                .await
+                .map_err(|f| self.left_or(f));
+        };
+        let wanted = answer(answers);
+        let Some(chosen) = options.iter().find(|option| option.2 == wanted) else {
+            return Err(self.stop(&format!("{label}: init --yes has no answer to this.")));
+        };
+        self.face.echo_choice(label, &chosen.0);
+        Ok(chosen.2.clone())
+    }
+    /// A typed answer: asked, or under `init --yes` the flag's value (else `initial`).
+    async fn text(
+        &self,
+        label: &str,
+        initial: &str,
+        validate: &(dyn Fn(&str) -> Option<String> + Sync),
+        answer: impl FnOnce(&Answers) -> Option<String>,
+    ) -> Result<String, Exit> {
+        let Some(answers) = &self.answers else {
+            return self
+                .face
+                .ask(label, initial, false, validate)
+                .await
+                .map_err(|f| self.left_or(f));
+        };
+        let value = answer(answers).unwrap_or_else(|| initial.to_string());
+        if let Some(problem) = validate(&value) {
+            return Err(self.stop(&format!("{label}: {problem}")));
+        }
+        self.face.echo_text(label, &value);
+        Ok(value)
+    }
+    /// A checklist: asked, or under `init --yes` marked from the answers.
+    async fn marks(
+        &self,
+        label: &str,
+        options: &[(String, String, bool)],
+        answer: impl FnOnce(&Answers) -> Vec<bool>,
+    ) -> Result<Vec<bool>, Exit> {
+        let Some(answers) = &self.answers else {
+            return self
+                .face
+                .checklist(label, options)
+                .await
+                .map_err(|f| self.left_or(f));
+        };
+        let marks = answer(answers);
+        self.face.echo_marks(label, options, &marks);
+        Ok(marks)
+    }
     async fn act(
         &self,
         id: &str,
@@ -536,15 +829,16 @@ impl Guide<'_> {
                         Failure::Refusal(m) | Failure::Usage(m) => format!("{label} refused: {m}"),
                         other => explain_failure(label, other),
                     };
-                    for (line, row) in wrap(&message, WIDTH - 6).into_iter().enumerate() {
-                        self.face.print(&format!(
-                            "  {} {row}",
-                            if line > 0 {
-                                " ".to_string()
-                            } else {
-                                s::red("✖")
-                            }
-                        ));
+                    self.failed(&message);
+                    if self.answers.is_some() {
+                        // `init --yes` never retries: a step that can be skipped is, and
+                        // anything else stops the run (ADR 0085).
+                        self.problem(&message);
+                        return if skippable {
+                            Ok(None)
+                        } else {
+                            Err(Exit::Stopped)
+                        };
                     }
                     let mut options = vec![("Try again".to_string(), String::new(), "retry")];
                     if skippable {
@@ -564,6 +858,15 @@ impl Guide<'_> {
                 }
             }
         }
+    }
+    /// The ending of an `init --yes` run that stopped: exit code 1.
+    fn stopped(&self) -> i32 {
+        self.face.print("");
+        self.note(&format!(
+            "Stopped. Nothing was undone; fix the problem above, then run {} init --yes again.",
+            self.name
+        ));
+        1
     }
     fn left_or(&self, failure: Failure) -> Exit {
         if self.io.signal.aborted() || failure == Failure::Aborted {
@@ -699,6 +1002,47 @@ pub async fn prime(
     signal: Signal,
     name: &str,
 ) -> Result<Outcome, Failure> {
+    prime_with(client, ui, runner, flags, cwd, signal, name, None).await
+}
+
+/// The guide without questions (`init --yes`, ADR 0085): every decision is taken from `answers`
+/// and each step the answers leave out is skipped.
+#[allow(clippy::too_many_arguments)]
+pub async fn prime_unattended(
+    client: &Client,
+    ui: &dyn GuideUi,
+    runner: &dyn Runner,
+    answers: &Answers,
+    flags: &[(String, String)],
+    cwd: &Path,
+    signal: Signal,
+    name: &str,
+) -> Result<Outcome, Failure> {
+    prime_with(
+        client,
+        ui,
+        runner,
+        flags,
+        cwd,
+        signal,
+        name,
+        Some(answers.clone()),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prime_with(
+    client: &Client,
+    ui: &dyn GuideUi,
+    runner: &dyn Runner,
+    flags: &[(String, String)],
+    cwd: &Path,
+    signal: Signal,
+    name: &str,
+    answers: Option<Answers>,
+) -> Result<Outcome, Failure> {
+    let unattended = answers.is_some();
     let mut guide = Guide {
         face: Face { ui },
         client,
@@ -708,31 +1052,38 @@ pub async fn prime(
         states: STEPS.iter().map(|_| "pending").collect(),
         done: std::sync::Mutex::new(Vec::new()),
         name: name.to_string(),
+        answers,
+        problems: std::sync::Mutex::new(Vec::new()),
     };
     let mut outcome = Outcome::default();
     let result = run(&mut guide, runner, flags, cwd, &mut outcome).await;
-    match result {
-        Ok(code) => {
-            outcome.code = code;
-            Ok(outcome)
+    outcome.code = match result {
+        Ok(code) => code,
+        // `init --yes` reports an unexpected failure as the problem that stopped it.
+        Err(Exit::Failed(failure)) if unattended && !signal.aborted() => {
+            let _ = guide.stop(&explain_failure("Project setup", &failure));
+            guide.stopped()
         }
+        Err(Exit::Stopped) => guide.stopped(),
         Err(exit) => {
-            let left = match exit {
-                Exit::Left => true,
-                Exit::Failed(failure) => {
-                    if !signal.aborted() {
-                        return Err(failure);
-                    }
-                    true
+            if let Exit::Failed(failure) = exit {
+                if !signal.aborted() {
+                    return Err(failure);
                 }
-            };
-            debug_assert!(left);
+            }
             guide.face.print("");
-            guide.note(&format!("Left the guide. Nothing was undone; run {} init again to continue where the runtime's records stand.", guide.name));
-            outcome.code = 130;
-            Ok(outcome)
+            if unattended {
+                guide.note(&format!("Interrupted. Nothing was undone; run {} init --yes again to continue where the runtime's records stand.", guide.name));
+            } else {
+                guide.note(&format!("Left the guide. Nothing was undone; run {} init again to continue where the runtime's records stand.", guide.name));
+            }
+            130
         }
-    }
+    };
+    outcome.states = guide.states.iter().map(|s| s.to_string()).collect();
+    outcome.done = guide.done.lock().unwrap().clone();
+    outcome.problems = guide.problems.lock().unwrap().clone();
+    Ok(outcome)
 }
 
 fn flag<'a>(flags: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -767,6 +1118,7 @@ async fn run(
                 s::red("✖"),
                 explain_failure("Connection", &failure)
             )));
+            g.problem(&explain_failure("Connection", &failure));
             g.note(&format!(
                 "Start Luuna (Start Luuna.cmd), then run {} init again.",
                 g.name
@@ -822,6 +1174,19 @@ async fn run(
             Some(path) => Some(resolve(cwd, path)),
             None => git_root(cwd),
         };
+        // `init --yes` never browses for a folder: the one named, or this Git checkout.
+        if g.answers.is_some() {
+            match &root {
+                Some(root) if root.is_dir() => {}
+                Some(root) => return Err(g.stop(&format!("{} is not a folder.", root.display()))),
+                None => {
+                    return Err(g.stop(&format!(
+                        "{} is not inside a Git checkout; name the repository folder with --path <dir>.",
+                        cwd.display()
+                    )))
+                }
+            }
+        }
         g.face
             .spin("Looking for this checkout among registered projects");
         let found: Result<Option<J>, Failure> = async {
@@ -873,13 +1238,16 @@ async fn run(
                 ),
                 ("Leave the guide".to_string(), String::new(), "quit"),
             ];
-            if g.face
-                .choose("Continue setting it up?", &options, 0)
-                .await
-                .map_err(|f| g.left_or(f))?
+            if g.pick("Continue setting it up?", &options, 0, |_| "continue")
+                .await?
                 == "quit"
             {
                 return Err(Exit::Left);
+            }
+            if let Some(answers) = &g.answers {
+                if answers.name.is_some() || answers.repository_id.is_some() {
+                    g.warn("--name and --repository-id were not applied: this checkout is already registered, and its project is continued as it is.");
+                }
             }
         } else {
             if let Some(root) = &root_text {
@@ -888,37 +1256,48 @@ async fn run(
             let home = std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from);
-            let repository_root =
-                pick_folder(g, cwd, home.as_deref(), root_text.as_deref()).await?;
+            let repository_root = match root_text.clone().filter(|_| g.answers.is_some()) {
+                Some(root) => root,
+                None => pick_folder(g, cwd, home.as_deref(), root_text.as_deref()).await?,
+            };
             let base = basename(&repository_root);
-            g.note("The project name is what Luuna shows you. The repository id is the short name you type in commands and that Luuna's branches carry. Both come from the folder name, so Enter keeps them.");
+            if g.answers.is_none() {
+                g.note("The project name is what Luuna shows you. The repository id is the short name you type in commands and that Luuna's branches carry. Both come from the folder name, so Enter keeps them.");
+            }
             let project_name = g
-                .face
-                .ask("Project name", &base, false, &|v: &str| {
-                    v.is_empty().then(|| "A project needs a name.".to_string())
-                })
-                .await
-                .map_err(|f| g.left_or(f))?;
+                .text(
+                    "Project name",
+                    &base,
+                    &|v: &str| v.is_empty().then(|| "A project needs a name.".to_string()),
+                    |a| a.name.clone(),
+                )
+                .await?;
             let repository_id = g
-                .face
-                .ask("Repository id", &slug(&base), false, &|v: &str| {
-                    (!valid_id(v)).then(|| {
-                        "Use lowercase letters, digits and dashes, starting with a letter."
-                            .to_string()
-                    })
-                })
-                .await
-                .map_err(|f| g.left_or(f))?;
+                .text(
+                    "Repository id",
+                    &slug(&base),
+                    &|v: &str| {
+                        (!valid_id(v)).then(|| {
+                            "Use lowercase letters, digits and dashes, starting with a letter."
+                                .to_string()
+                        })
+                    },
+                    |a| a.repository_id.clone(),
+                )
+                .await?;
             let mut extra: Vec<String> = Vec::new();
             loop {
                 let options = [
                     ("No, one is enough for now".to_string(), String::new(), "no"),
                     ("Add another repository".to_string(), String::new(), "add"),
                 ];
-                if g.face
-                    .choose("Does this project span another repository?", &options, 0)
-                    .await
-                    .map_err(|f| g.left_or(f))?
+                if g.pick(
+                    "Does this project span another repository?",
+                    &options,
+                    0,
+                    |_| "no",
+                )
+                .await?
                     != "add"
                 {
                     break;
@@ -1032,10 +1411,20 @@ async fn run(
             ("Run discovery again".to_string(), String::new(), true),
         ];
         rediscover = g
-            .face
-            .choose("Propose a new revision?", &options, 0)
-            .await
-            .map_err(|f| g.left_or(f))?;
+            .pick("Propose a new revision?", &options, 0, |_| false)
+            .await?;
+        // A rerun of `init --yes` keeps what is confirmed, so it converges instead of failing.
+        if g.answers
+            .as_ref()
+            .is_some_and(|a| a.confirm_manifest || !a.checks.is_empty())
+        {
+            g.warn(&format!(
+                "--check and --confirm-manifest were not applied: manifest r{} is already confirmed. Change it with {} discover {project_id}, then {} confirm {project_id} <file>.",
+                manifest.get("revision").js(),
+                g.name,
+                g.name
+            ));
+        }
     }
     if rediscover {
         g.face.spin("Discovering (read-only)");
@@ -1196,6 +1585,27 @@ async fn run(
         let file = directory.join(format!("{project_id}-manifest.json"));
         let file_text = file.to_string_lossy().into_owned();
         let result: Result<(), Exit> = async {
+            // `init --yes --check`: added the way "Add a required check" adds one, to the only
+            // repository; a project of several repositories names its checks in a file.
+            let checks = g.answers.as_ref().map(|a| a.checks.clone()).unwrap_or_default();
+            if !checks.is_empty() {
+                let count = draft.get("repositories").items().len();
+                if count != 1 {
+                    g.trouble(&format!("--check adds required checks only to a project with one repository, and {project_id} has {count}. Name them in a manifest file and run {} confirm {project_id} <file>.", g.name));
+                    g.finish(3, "skipped");
+                    return Ok(());
+                }
+                let repository = draft.get("repositories").at(0).get("id").js();
+                for line in &checks {
+                    if has_required_check(&draft, 0, line) {
+                        g.note(&format!("{line} is already a required check of {repository}."));
+                        continue;
+                    }
+                    let id = add_required_check(&mut draft, 0, line);
+                    edited = true;
+                    g.ok(&format!("Added required check {} to {repository}: {}", s::bold(&id), s::cyan(&js_trim(line))));
+                }
+            }
             loop {
                 let missing: Vec<usize> = draft.get("repositories").items().iter().enumerate().filter(|(_, r)| !r.get("checks").items().iter().any(|c| c.get("required").truthy())).map(|(i, _)| i).collect();
                 let mut options: Vec<(String, String, &str)> = vec![("Confirm it".into(), "the runtime validates it".into(), "confirm")];
@@ -1208,7 +1618,7 @@ async fn run(
                 options.push(("Skip for now".into(), format!("{} confirm {project_id} <file> later", g.name), "skip"));
                 let initial = if !missing.is_empty() { 1 } else if !problems.is_empty() && !edited { 3 } else { 0 };
                 let label = if edited { "Your edited manifest is ready" } else { "The proposed manifest" };
-                match g.face.choose(label, &options, initial).await.map_err(|f| g.left_or(f))? {
+                match g.pick(label, &options, initial, |a| if a.confirm_manifest { "confirm" } else { "skip" }).await? {
                     "skip" => {
                         g.finish(3, "skipped");
                         return Ok(());
@@ -1260,16 +1670,7 @@ async fn run(
                                 g.face.ask("Command that runs the tests", initial, false, &|v: &str| js_trim(v).is_empty().then(|| "Give the command that runs this repository's tests, for example npm test or cargo test.".to_string())).await.map_err(|f| g.left_or(f))?
                             }
                         };
-                        let words: Vec<String> = js_trim(&line).split_whitespace().map(str::to_string).collect();
-                        let existing = repository.get("checks").items().to_vec();
-                        let id = if existing.iter().any(|c| c.get("id").as_str() == Some("tests")) { format!("tests-{}", existing.len() + 1) } else { "tests".to_string() };
-                        let mut checks = existing;
-                        checks.push(crate::obj![("id", id.clone()), ("executable", words[0].clone()), ("args", J::Arr(words[1..].iter().cloned().map(J::Str).collect())), ("required", true), ("timeout_seconds", 600.0), ("capabilities", J::Arr(vec![]))]);
-                        if let J::Obj(entries) = &mut draft {
-                            if let Some((_, J::Arr(repositories))) = entries.iter_mut().find(|(k, _)| k == "repositories") {
-                                repositories[target].set("checks", J::Arr(checks));
-                            }
-                        }
+                        let id = add_required_check(&mut draft, target, &line);
                         edited = true;
                         g.ok(&format!("Added required check {} to {}: {}", s::bold(&id), repository.get("id").js(), s::cyan(&js_trim(&line))));
                         g.note("The runtime checks it when you confirm, and the baseline runs it on your checkout.");
@@ -1330,6 +1731,9 @@ async fn run(
             "A baseline needs a confirmed manifest. Later: {} baseline {project_id} <repository>.",
             g.name
         ));
+        if g.answers.as_ref().is_some_and(|a| a.baseline) {
+            g.trouble("--baseline run was not carried out: there is no confirmed manifest.");
+        }
         g.finish(4, "skipped");
     } else {
         let repositories: Vec<String> = view
@@ -1354,12 +1758,7 @@ async fn run(
                 String::new()
             }
         );
-        if !g
-            .face
-            .choose(&label, &options, 0)
-            .await
-            .map_err(|f| g.left_or(f))?
-        {
+        if !g.pick(&label, &options, 0, |a| a.baseline).await? {
             g.finish(4, "skipped");
         } else {
             for repository in &repositories {
@@ -1373,12 +1772,27 @@ async fn run(
                     .filter(|root| Path::new(root).is_dir())
                 {
                     let root = Path::new(root);
-                    let changes =
-                        crate::setup::git(root, &["status", "--short", "--untracked-files=normal"])
-                            .await
-                            .map_err(|error| g.left_or(Failure::error(error.to_string())))?;
+                    // Luuna's own `.luuna/` never counts, as the runtime counts (ADR 0079).
+                    let changes = crate::setup::git(
+                        root,
+                        &[
+                            "status",
+                            "--short",
+                            "--untracked-files=normal",
+                            "--",
+                            ".",
+                            ":(exclude,top).luuna",
+                        ],
+                    )
+                    .await
+                    .map_err(|error| g.left_or(Failure::error(error.to_string())))?;
                     if !changes.trim().is_empty() {
                         g.face.panel("Uncommitted changes", &changes);
+                        if g.answers.is_some() {
+                            // `init --yes` never stashes the developer's work.
+                            g.trouble(&format!("The {repository} baseline was not run: it needs a clean checkout, and init --yes never stashes. Set the changes aside with {} repos tidy --stash, then run {} baseline {project_id} {repository}.", g.name, g.name));
+                            continue;
+                        }
                         let stash = g.face.choose("The baseline needs a clean checkout. How would you like to continue?", &[
                             ("Stash changes and continue".to_string(), "saves staged, unstaged and untracked files; restore them later with git stash pop".to_string(), true),
                             ("Leave my changes and skip this baseline".to_string(), "clean up in your Git client, then run the baseline again".to_string(), false),
@@ -1443,13 +1857,18 @@ async fn run(
                     .find(|b| b.get("run_id") == run.get("id"))
                     .cloned();
                 let Some(evidence) = evidence else {
-                    g.warn(&format!(
+                    let text = format!(
                         "Run {} ended {} without recorded evidence. Inspect it: {} run {}",
                         run.get("id").js(),
                         run.get("state").js(),
                         g.name,
                         run.get("id").js()
-                    ));
+                    );
+                    if g.answers.is_some() {
+                        g.trouble(&text);
+                    } else {
+                        g.warn(&text);
+                    }
                     continue;
                 };
                 let status = evidence.get("status").js();
@@ -1567,10 +1986,10 @@ async fn run(
                 false,
             ),
         ];
-        if g.face
-            .choose("Enable the suite for this project?", &options, 0)
-            .await
-            .map_err(|f| g.left_or(f))?
+        if g.pick("Enable the suite for this project?", &options, 0, |a| {
+            a.suite
+        })
+        .await?
         {
             g.face.spin("Initializing the managed stores");
             let enabled = g
@@ -1600,6 +2019,16 @@ async fn run(
                 if current.get("reason").truthy() {
                     g.warn(&current.get("reason").js());
                 }
+                if !skipped && g.answers.is_some() {
+                    g.problem(&format!(
+                        "Component activation did not finish{}",
+                        if current.get("reason").truthy() {
+                            format!(": {}", current.get("reason").js())
+                        } else {
+                            ".".to_string()
+                        }
+                    ));
+                }
                 // ADR 0014: an unfinished activation freezes ticket actions until it is reconciled.
                 if skipped || current.get("reason").truthy() {
                     g.note(&format!("While activation is unfinished the runtime freezes ticket actions. Check the stores with {} tickets doctor, {} memory doctor and {} prompts doctor, then {} enable-components {project_id} retries it.", g.name, g.name, g.name, g.name));
@@ -1621,10 +2050,13 @@ async fn run(
                 true,
             ),
         ];
-        if g.face
-            .choose("Teach Atlas one thing about this project?", &options, 0)
-            .await
-            .map_err(|f| g.left_or(f))?
+        if g.pick(
+            "Teach Atlas one thing about this project?",
+            &options,
+            0,
+            |_| false,
+        )
+        .await?
         {
             let content = g
                 .face
@@ -1679,9 +2111,16 @@ async fn run(
     // ── 7 agents ───────────────────────────────────────────────────────────
     g.begin(6, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise, prompts and intent they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
     let tools = runner.available();
-    if tools.is_empty() {
+    let agents = g.answers.as_ref().map(|a| (a.claude, a.codex));
+    if agents == Some((false, false)) {
+        g.note(&format!("Skipped: no --agents given. Onboard them later with {} init --yes --project {project_id} --agents claude,codex.", g.name));
+        g.finish(6, "skipped");
+    } else if tools.is_empty() {
         g.warn("The Missions, Atlas and Beacon CLIs are not installed beside Luuna.");
         g.note(&format!("Install them with scripts/install-cli.ps1, then run {} init --project {project_id} to onboard the agents.", g.name));
+        if agents.is_some() {
+            g.problem("--agents was not carried out: the Missions, Atlas and Beacon CLIs are not installed beside Luuna.");
+        }
         g.finish(6, "skipped");
     } else {
         let repositories = view.get("repositories").items().to_vec();
@@ -1698,11 +2137,12 @@ async fn run(
                     )
                 })
                 .collect();
+            // `init --yes --agents` onboards every repository of the project.
             let marks = g
-                .face
-                .checklist("Onboard agents in which repositories?", &options)
-                .await
-                .map_err(|f| g.left_or(f))?;
+                .marks("Onboard agents in which repositories?", &options, |_| {
+                    vec![true; options.len()]
+                })
+                .await?;
             targets = repositories
                 .iter()
                 .zip(&marks)
@@ -1714,6 +2154,26 @@ async fn run(
         for registration in &targets {
             let root = registration.get("local_path").js();
             let root_path = PathBuf::from(&root);
+            // `--agents codex` alone: the components write the Luuna section to the files
+            // rule R86 picks, else CLAUDE.md, and Codex reads AGENTS.md (ADR 0085, 0086).
+            if agents == Some((false, true))
+                && !["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"]
+                    .iter()
+                    .any(|name| root_path.join(name).exists())
+            {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(root_path.join("AGENTS.md"))
+                {
+                    Ok(_) => g.note(
+                        "Created an empty AGENTS.md, the file Codex reads, for the sections below.",
+                    ),
+                    Err(error) => g.trouble(&format!(
+                        "AGENTS.md could not be created in {root}: {error}"
+                    )),
+                }
+            }
             let (instructions, created) = instructions_file(&root_path, &|p: &Path| p.exists());
             g.face.print(&format!(
                 "    {}  {root}",
@@ -1792,21 +2252,43 @@ async fn run(
                 true,
                 "prime",
             ));
+            // Last, so the earlier options keep their places (ADR 0085).
+            if tools.iter().any(|t| t.name == "atlas") {
+                options.push((
+                    "Set up Codex".into(),
+                    "AGENTS.md section and .codex/config.toml session hook".into(),
+                    false,
+                    "codex",
+                ));
+            } else if agents.is_some_and(|(_, codex)| codex) {
+                g.trouble("--agents codex was not carried out: the Codex integration is Atlas's, and Atlas is not installed beside Luuna.");
+            }
             let list: Vec<(String, String, bool)> = options
                 .iter()
                 .map(|(l, h, c, _)| (l.clone(), h.clone(), *c))
                 .collect();
+            // `init --yes --agents`: stores and instruction sections, Claude Code's hooks for
+            // claude, the Codex integration for codex; never the read-only priming preview.
             let marks = g
-                .face
-                .checklist(
+                .marks(
                     &format!(
                         "Set up the agents in {}",
                         registration.get("repository_id").js()
                     ),
                     &list,
+                    |a| {
+                        options
+                            .iter()
+                            .map(|option| match option.3 {
+                                "init" | "onboard" => true,
+                                "hooks" => a.claude,
+                                "codex" => a.codex,
+                                _ => false,
+                            })
+                            .collect()
+                    },
                 )
-                .await
-                .map_err(|f| g.left_or(f))?;
+                .await?;
             let wanted: Vec<&str> = options
                 .iter()
                 .zip(&marks)
@@ -1847,7 +2329,7 @@ async fn run(
                                 .next_back()
                                 .unwrap_or("")
                                 .to_string();
-                            g.warn(&format!(
+                            let line = format!(
                                 "{}: {}",
                                 tool.brand,
                                 if last.is_empty() {
@@ -1855,7 +2337,12 @@ async fn run(
                                 } else {
                                     last
                                 }
-                            ));
+                            );
+                            if g.answers.is_some() {
+                                g.trouble(&line);
+                            } else {
+                                g.warn(&line);
+                            }
                         }
                     }
                     outcomes.iter().all(|(_, r)| r.code == 0)
@@ -1905,10 +2392,13 @@ async fn run(
                         ),
                         ("Not now".to_string(), String::new(), false),
                     ];
-                    if g.face
-                        .choose(&format!("Write them to {instructions}?"), &options, 0)
-                        .await
-                        .map_err(|f| g.left_or(f))?
+                    if g.pick(
+                        &format!("Write them to {instructions}?"),
+                        &options,
+                        0,
+                        |_| true,
+                    )
+                    .await?
                     {
                         let writable: Vec<_> = tools
                             .iter()
@@ -1944,6 +2434,25 @@ async fn run(
                 .await;
                 if report(g, &outcomes, "hooks in .claude/settings.json") {
                     g.push_done("Claude Code hooks".into());
+                }
+            }
+            if wanted.contains(&"codex") {
+                let outcomes = run_all(
+                    "Installing the Codex integration".into(),
+                    tools
+                        .iter()
+                        .filter(|t| t.name == "atlas")
+                        .cloned()
+                        .collect(),
+                    fixed(&["setup", "codex"]),
+                )
+                .await;
+                if report(
+                    g,
+                    &outcomes,
+                    "Codex integration in AGENTS.md and .codex/config.toml",
+                ) {
+                    g.push_done("Codex integration".into());
                 }
             }
             if wanted.contains(&"prime") {
@@ -2045,8 +2554,7 @@ async fn run(
         "skip",
     ));
     let kind = g
-        .face
-        .choose(
+        .pick(
             if offer.is_some() {
                 "Open the testing-setup ticket?"
             } else {
@@ -2054,10 +2562,13 @@ async fn run(
             },
             &options,
             0,
+            |_| "skip",
         )
-        .await
-        .map_err(|f| g.left_or(f))?;
+        .await?;
     if kind == "skip" {
+        if g.answers.is_some() {
+            g.note(&format!("init --yes opens no ticket. Open one with {} create-ticket {project_id} --title … --intent … --criterion ….", g.name));
+        }
         g.finish(7, "skipped");
     } else {
         let repository_ids: Vec<String> = view
@@ -2212,7 +2723,176 @@ async fn run(
     next.push((g.name.clone(), "the interactive workbench".into()));
     next.push((format!("{} help", g.name), "every command".into()));
     g.face.finish(title, &summary, next, &g.states, &project_id);
+    let problems = g.problems.lock().unwrap().len();
+    if g.answers.is_some() && problems > 0 {
+        g.face.print("");
+        g.warn(&format!(
+            "{problems} requested step{} not carried out; see above. Nothing was undone.",
+            if problems == 1 { " was" } else { "s were" }
+        ));
+        return Ok(1);
+    }
     Ok(0)
+}
+
+/// The guide's face for `init --yes`: its frames as plain text lines, without color, spinners
+/// or questions (ADR 0085).
+pub struct PlainUi {
+    out: std::sync::Mutex<Box<dyn std::io::Write + Send>>,
+}
+
+impl PlainUi {
+    pub fn new(out: Box<dyn std::io::Write + Send>) -> PlainUi {
+        PlainUi {
+            out: std::sync::Mutex::new(out),
+        }
+    }
+    fn write(&self, text: &str) {
+        use std::io::Write;
+        let mut out = self.out.lock().unwrap();
+        let _ = writeln!(out, "{}", text.trim_end());
+        let _ = out.flush();
+    }
+}
+
+/// Marked text as plain text: the markers go, and so does anything a terminal would act on.
+fn plain(text: &str) -> String {
+    crate::guide::parse(text)
+        .into_iter()
+        .map(|(segment, _)| segment)
+        .collect()
+}
+
+impl GuideUi for PlainUi {
+    fn send(&self, frame: Value) {
+        let text = |key: &str| frame.get(key).and_then(Value::as_str).unwrap_or("");
+        match frame.get("ui").and_then(Value::as_str).unwrap_or("") {
+            "banner" => self.write(
+                "Luuna init: set up a project with the Luuna suite, one runtime action at a time",
+            ),
+            "step" => {
+                let index = frame.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                self.write("");
+                self.write(&format!(
+                    "Step {} of {}: {}",
+                    index + 1,
+                    STEPS.len(),
+                    STEPS.get(index).copied().unwrap_or_default()
+                ));
+            }
+            "line" => self.write(&plain(text("text"))),
+            "panel" => {
+                self.write(&format!("  {}", plain(text("title"))));
+                for line in text("text").lines() {
+                    self.write(&format!("    {}", plain(line)));
+                }
+            }
+            "finish" => {
+                self.write("");
+                self.write(&plain(text("title")));
+                self.write(&format!("  {}", plain(text("summary"))));
+                self.write("Next:");
+                for row in frame
+                    .get("next")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let cell = |i: usize| plain(row.get(i).and_then(Value::as_str).unwrap_or(""));
+                    self.write(&format!("  {}  {}", cell(0), cell(1)));
+                }
+            }
+            // Spinners only animate; the lines that follow say what happened.
+            _ => {}
+        }
+    }
+    fn ask(&self, _kind: &'static str, frame: Value) -> Fut<'_, Result<Value, Failure>> {
+        let label = frame
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("a question")
+            .to_string();
+        Box::pin(async move {
+            Err(Failure::Usage(format!(
+                "init --yes asks no questions and has no answer for: {label}"
+            )))
+        })
+    }
+}
+
+/// `init --yes` (ADR 0085): the guide with the flags' answers, printed as plain text, or with
+/// `--json` the text on stderr and one result object on stdout. Returns the exit code: 0 every
+/// requested step carried out, 1 a problem, 2 usage, 130 interrupted.
+pub async fn unattended(input: &Input, process: &mut crate::cli::Process, program: &str) -> i32 {
+    use std::io::Write;
+    let answers = match Answers::from_input(input) {
+        Ok(answers) => answers,
+        Err(message) => {
+            let _ = writeln!(process.stderr, "{program} init: {message}");
+            return 2;
+        }
+    };
+    let client = match crate::cli::connect(process) {
+        Err(code) => return code.into(),
+        Ok(Ok(client)) => client,
+        Ok(Err(failure)) => {
+            let usage = matches!(failure, Failure::Usage(_));
+            let message = if usage {
+                failure.message()
+            } else {
+                explain_failure("Connection", &failure)
+            };
+            let _ = writeln!(process.stderr, "{message}");
+            return if usage { 2 } else { 1 };
+        }
+    };
+    let json = input.flag("json").is_some();
+    let text = if json {
+        std::mem::replace(&mut process.stderr, Box::new(std::io::sink()))
+    } else {
+        std::mem::replace(&mut process.stdout, Box::new(std::io::sink()))
+    };
+    let ui = PlainUi::new(text);
+    let (controller, signal) = crate::client::Controller::new();
+    let interrupt = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            controller.abort();
+        }
+    });
+    let runner = crate::components::ComponentRunner::locate(&crate::components::install_root());
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let flags: Vec<(String, String)> = ["path", "project"]
+        .iter()
+        .filter_map(|name| input.text_if(name).map(|value| (name.to_string(), value)))
+        .collect();
+    let result = prime_unattended(
+        &client, &ui, &runner, &answers, &flags, &cwd, signal, program,
+    )
+    .await;
+    interrupt.abort();
+    let outcome = result.unwrap_or_else(|failure| {
+        let problem = explain_failure("Project setup", &failure);
+        ui.write(&format!("  ✖ {problem}"));
+        Outcome {
+            code: 1,
+            problems: vec![problem],
+            ..Outcome::default()
+        }
+    });
+    if json {
+        let value = json!({
+            "guide": "init",
+            "code": outcome.code,
+            "project": outcome.project,
+            "ticket": outcome.ticket,
+            "steps": STEPS.iter().zip(&outcome.states).map(|(step, state)| json!({"step": step, "state": state})).collect::<Vec<_>>(),
+            "done": outcome.done,
+            "problems": outcome.problems,
+        });
+        let _ = writeln!(process.stdout, "{value}");
+        let _ = process.stdout.flush();
+    }
+    outcome.code
 }
 
 #[cfg(test)]

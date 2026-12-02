@@ -144,7 +144,12 @@ impl Store {
 
     /// Reconcile explicitly, advancing the projection revision even when a
     /// status/dependency edit left the visible intent unchanged. No local API
-    /// independently writes Missions-owned fields.
+    /// independently writes Missions-owned fields. An unchanged source returns
+    /// the stored ticket only when it still projects the same ticket: a
+    /// projection that learned something new from the same source (the status
+    /// of ADR 0082, for a ticket reconciled before it existed) advances the
+    /// revision too, because the ticket file never holds two payloads at one
+    /// revision (ADR 0060).
     pub fn reconcile_missions_ticket(
         &mut self,
         projected: &Ticket,
@@ -178,7 +183,10 @@ impl Store {
                 "Missions projection identity mismatch".into(),
             ));
         }
-        if binding.source_revision.as_deref() == Some(source_revision) {
+        if binding.source_revision.as_deref() == Some(source_revision)
+            && current.same_content(projected)
+            && current.status == projected.status
+        {
             return Ok(current);
         }
         let mut ticket = projected.clone();
