@@ -1,6 +1,6 @@
 # ADR 0085: `lu init --yes` sets up a project without questions or a terminal
 
-Date: 2026-12-01. Status: accepted (owner's request in the project thread: agents and scripts must be able to set up a repository). Amends [ADR 0050](0050-first-run-terminal-setup.md) ("the setup applies to an interactive terminal") and the rule of [ADR 0029](0029-rust-terminal-workbench.md) and [ADR 0037](0037-single-rust-terminal-client.md) that the setup guide needs a terminal. The runtime's authority, the catalog and every product rule are unchanged.
+Date: 2026-12-01. Status: accepted (owner's request in the project thread: agents and scripts must be able to set up a repository). Amends [ADR 0050](0050-first-run-terminal-setup.md) ("the setup applies to an interactive terminal") and the rule of [ADR 0029](0029-rust-terminal-workbench.md) and [ADR 0037](0037-single-rust-terminal-client.md) that the setup guide needs a terminal. The runtime's authority, the catalog and every product rule are unchanged. Amended by [ADR 0088](0088-lu-explore.md) (2026-12-01): an opt-in Explore step after Manifest, so the step headings read Step n of 9, the answer flag --explore, and an exploration field added to the --json object. Decisions 3 and 6 otherwise stand: init --yes accepts no exploration proposal, opens no ticket and records no memory, and ticket stays null.
 
 ## Context
 
