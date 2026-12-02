@@ -671,8 +671,13 @@ fn folder_name(folder: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The lines of `purges.jsonl`; an absent file has none.
-fn log_lines(backups: &Path) -> Result<Vec<String>> {
+/// The valid records of `purges.jsonl`; an absent file has none. A crash
+/// during an append can leave a last record without its newline. Before
+/// anything is appended after it, that record is repaired: one that parses is
+/// completed with its newline, anything else is cut off (the purge it belonged
+/// to is still `staged`, so recovery logs it again). A complete line that does
+/// not parse is left as it is and is not a record.
+fn log_records(backups: &Path) -> Result<Vec<EventEnvelope>> {
     let path = backups.join(LOG);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if is_link(&metadata) || !metadata.is_file() => {
@@ -685,24 +690,52 @@ fn log_lines(backups: &Path) -> Result<Vec<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     }
-    let bytes = read_bounded(&path)?;
+    let mut bytes = read_bounded(&path)?;
+    let complete = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    if complete < bytes.len() {
+        if serde_json::from_slice::<EventEnvelope>(&bytes[complete..]).is_ok() {
+            let mut file = open_log(&path, false)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            bytes.push(b'\n');
+        } else {
+            let mut options = fs::OpenOptions::new();
+            options.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW);
+            }
+            let file = options.open(&path)?;
+            file.set_len(complete as u64)?;
+            file.sync_all()?;
+            bytes.truncate(complete);
+        }
+    }
     Ok(String::from_utf8_lossy(&bytes)
         .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
+        .filter_map(|line| serde_json::from_str::<EventEnvelope>(line).ok())
         .collect())
 }
 
-fn append_log(backups: &Path, event: &EventEnvelope) -> Result<()> {
-    let path = backups.join(LOG);
+/// `purges.jsonl` opened for appending, never through a link.
+fn open_log(path: &Path, create: bool) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.append(true).create(true);
+    options.append(true).create(create);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = options.open(&path)?;
+    options.open(path)
+}
+
+fn append_log(backups: &Path, event: &EventEnvelope) -> Result<()> {
+    let path = backups.join(LOG);
+    let mut file = open_log(&path, true)?;
     let mut line = serde_json::to_vec(event)?;
     line.push(b'\n');
     file.write_all(&line)?;
@@ -725,27 +758,32 @@ fn purge_event(project_id: &str, sequence: u64, payload: Value) -> EventEnvelope
     }
 }
 
-/// Append the purge's event to `purges.jsonl` unless a line already names
+/// Append the purge's event to `purges.jsonl` unless a record already names
 /// this backup folder, and return the logged event. The log is written before
 /// `purge.json` is marked complete, so a crash in between is completed by
-/// recovery without a duplicate line.
+/// recovery without a duplicate line. The event's sequence follows the
+/// highest of the valid records.
 fn log_event(
     backups: &Path,
     folder: &Path,
     manifest: &PurgeManifest,
     payload: Value,
 ) -> Result<EventEnvelope> {
-    let lines = log_lines(backups)?;
+    let records = log_records(backups)?;
     let name = folder_name(folder);
-    let logged = lines.iter().find_map(|line| {
-        serde_json::from_str::<EventEnvelope>(line)
-            .ok()
-            .filter(|event| event.payload["backup"] == name.as_str())
-    });
-    if let Some(event) = logged {
-        return Ok(event);
+    if let Some(event) = records
+        .iter()
+        .find(|event| event.payload["backup"] == name.as_str())
+    {
+        return Ok(event.clone());
     }
-    let event = purge_event(&manifest.project_id, lines.len() as u64 + 1, payload);
+    let sequence = records
+        .iter()
+        .map(|event| event.sequence)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let event = purge_event(&manifest.project_id, sequence, payload);
     append_log(backups, &event)?;
     Ok(event)
 }

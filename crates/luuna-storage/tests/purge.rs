@@ -756,6 +756,89 @@ fn an_interrupted_purge_is_undone_or_finished_by_the_next_open() {
     assert_eq!(lines().len(), 2);
 }
 
+/// A crash in the middle of an append can leave the last record of
+/// `purges.jsonl` without its newline. The next event, from a purge or from
+/// recovery, starts a line of its own: an incomplete record is cut off, one
+/// that parses is only completed, and the sequence follows the valid records.
+#[test]
+fn an_incomplete_last_log_record_is_repaired_before_the_next_event() {
+    let fixture = Fixture::new();
+    let log = fixture.data.join("backups").join("purges.jsonl");
+    let append = |bytes: &[u8]| {
+        let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    };
+    let records = || -> Vec<Value> {
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line).unwrap_or_else(|error| {
+                    panic!("purges.jsonl holds an invalid record {line:?}: {error}")
+                })
+            })
+            .collect()
+    };
+    {
+        let mut store = fixture.store();
+        let side = fixture.side();
+        for p in ["alpha", "beta", "gamma"] {
+            fixture.project(&side, p);
+        }
+        store.purge_project("alpha", &paths("alpha")).unwrap();
+        // Cut off in the middle of the next record.
+        append(br#"{"schema_version":"0.1","event_id":"purges:2","sequ"#);
+        let beta = store.purge_project("beta", &paths("beta")).unwrap();
+        assert_eq!(beta.event.event_id, "purges:2");
+        let logged = records();
+        assert_eq!(logged.len(), 2, "{logged:?}");
+        assert_eq!(logged[1], serde_json::to_value(&beta.event).unwrap());
+        // A record that was written whole but lost its newline is kept, and
+        // the next sequence follows the highest valid record.
+        let mut whole = logged[1].clone();
+        whole["event_id"] = json!("purges:7");
+        whole["sequence"] = json!(7);
+        whole["payload"]["backup"] = json!("purge-elsewhere-20261201T000000000Z");
+        append(whole.to_string().as_bytes());
+        let gamma = store.purge_project("gamma", &paths("gamma")).unwrap();
+        assert_eq!(gamma.event.event_id, "purges:8");
+        let logged = records();
+        assert_eq!(logged.len(), 4, "{logged:?}");
+        assert_eq!(logged[2], whole);
+        assert_eq!(logged[3], serde_json::to_value(&gamma.event).unwrap());
+    }
+    // Recovery of a committed purge appends after a cut-off record too.
+    append(br#"{"schema_version":"0.1","event_id":"purg"#);
+    let committed = fixture
+        .data
+        .join("backups")
+        .join("purge-ghost-20261201T000000000Z");
+    fs::create_dir_all(&committed).unwrap();
+    fs::write(
+        committed.join("purge.json"),
+        json!({
+            "schema_version": 1, "kind": "luuna-project-purge", "project_id": "ghost",
+            "state": "staged", "created_at": "2026-12-01T00:00:00.000Z",
+            "project_created_at": "2026-11-01T00:00:00.000Z", "was_removed": false,
+            "database_snapshot": "luuna.sqlite3", "moves": [], "deleted": {},
+            "kept_checkouts": [], "event": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drop(fixture.store());
+    let logged = records();
+    assert_eq!(logged.len(), 5, "{logged:?}");
+    assert_eq!(
+        logged[4]["payload"]["backup"],
+        "purge-ghost-20261201T000000000Z"
+    );
+    assert_eq!(logged[4]["event_id"], "purges:9");
+    let completed = read_json(&committed.join("purge.json"));
+    assert_eq!(completed["state"], "complete");
+    assert_eq!(completed["event"], logged[4]);
+}
+
 #[test]
 fn recovery_refuses_to_open_when_a_folder_cannot_move_back() {
     let fixture = Fixture::new();

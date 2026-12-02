@@ -505,3 +505,68 @@ async fn purging_deletes_the_projects_records_after_a_backup_and_frees_its_id_an
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(snapshot(repo.path()), checkout);
 }
+
+/// An Orbit command a crash interrupted leaves its artifacts under
+/// `orbit/<execution>/` without its closing event. The start is recorded
+/// before anything runs, so a purge after the restart still finds the folder
+/// and moves it into the backup. The first runtime runs on a tokio runtime of
+/// its own, shut down while the command runs, as a crash would end it.
+#[test]
+fn a_purge_moves_the_artifacts_of_an_orbit_command_a_crash_interrupted() {
+    let mut harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    let checkout = snapshot(repo.path());
+    let data = harness.root.clone();
+    let crashed = tokio::runtime::Runtime::new().unwrap();
+    let execution = crashed.block_on(async {
+        let (status, view) = harness.register(repo.path()).await;
+        assert_eq!(status, StatusCode::CREATED, "{view}");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/projects/fixture/orbit/exec")
+            .header("Authorization", format!("Bearer {TOKEN}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({"executable": python(), "args": ["-c", "import time; time.sleep(60)"],
+                    "timeout_seconds": 120})
+                .to_string(),
+            ))
+            .unwrap();
+        tokio::spawn(harness.app.clone().unwrap().oneshot(request));
+        for _ in 0..400 {
+            let started = fs::read_dir(data.join("orbit"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|entry| entry.path().join("app").is_dir());
+            if let Some(entry) = started {
+                return entry.file_name().to_string_lossy().into_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the Orbit command never started");
+    });
+    // The crash: the command and its request end without a result.
+    crashed.shutdown_timeout(Duration::from_secs(30));
+    let entry = format!("orbit/{execution}");
+    assert!(data.join(&entry).is_dir());
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        harness.restart().await;
+        let (status, body) = harness.purge("fixture").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["moved"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|path| path == entry.as_str()),
+            "{entry} not moved: {body}"
+        );
+        assert!(!data.join(&entry).exists(), "{entry} is still in place");
+        let backup = PathBuf::from(body["backup"].as_str().unwrap());
+        assert!(backup.join("files").join(&entry).join("app").is_dir());
+    });
+    assert_eq!(snapshot(repo.path()), checkout);
+}
