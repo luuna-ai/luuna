@@ -260,6 +260,7 @@ fn answers_parse_and_refuse_bad_flags() {
             repository_id: Some("demo".into()),
             checks: vec!["cargo test --workspace".into(), "npm test".into()],
             confirm_manifest: true,
+            explore: false,
             baseline: true,
             suite: true,
             claude: true,
@@ -331,7 +332,10 @@ async fn unattended_defaults_register_and_discover_and_change_nothing_else() {
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     assert_eq!(
         outcome.states,
-        ["done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped"]
+        [
+            "done", "done", "done", "skipped", "skipped", "skipped", "skipped", "skipped",
+            "skipped"
+        ]
     );
     let requests = mock.take();
     assert_eq!(
@@ -401,7 +405,7 @@ async fn unattended_answers_run_each_requested_step() {
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     assert_eq!(
         outcome.states,
-        ["done", "done", "done", "done", "done", "done", "done", "skipped"]
+        ["done", "done", "done", "done", "skipped", "done", "done", "done", "skipped"]
     );
     assert_eq!(outcome.ticket, None);
     for done in [
@@ -509,7 +513,7 @@ async fn a_refused_skippable_step_is_skipped_and_exits_one() {
     );
     assert!(!made.iter().any(|c| c.ends_with("/baselines")));
     assert_eq!(outcome.states[3], "skipped");
-    assert_eq!(outcome.states[4], "skipped");
+    assert_eq!(outcome.states[5], "skipped");
     assert!(
         outcome
             .problems
@@ -645,6 +649,7 @@ async fn the_interactive_agents_step_offers_codex_last() {
                 Answer::Default,
                 Answer::Pick("No, one"),
                 Answer::Pick("Skip"),
+                Answer::Pick("Not now"),
                 Answer::Pick("Skip"),
                 Answer::Marks(vec![false, false, false, false, true]),
                 Answer::Pick("Skip"),
@@ -761,7 +766,7 @@ fn init_yes_runs_the_private_setup_without_a_terminal_and_skips_only_the_key_pro
     );
     assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
     assert!(out.contains("Registered demo"), "{out}");
-    assert!(out.contains("Step 8 of 8: Ticket"), "{out}");
+    assert!(out.contains("Step 9 of 9: Ticket"), "{out}");
     assert!(!out.contains('\u{1b}'), "plain text only:\n{out:?}");
     assert!(!out.contains('\u{E000}'), "no style markers:\n{out:?}");
     assert!(err.contains("lu init --yes asks nothing"), "{err}");
@@ -792,9 +797,9 @@ fn init_yes_json_prints_one_object() {
     assert_eq!(result["project"], "demo");
     assert_eq!(result["ticket"], Value::Null);
     let steps = result["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 8);
+    assert_eq!(steps.len(), 9);
     assert_eq!(steps[1], json!({"step":"Project","state":"done"}));
-    assert_eq!(steps[6], json!({"step":"Agents","state":"skipped"}));
+    assert_eq!(steps[7], json!({"step":"Agents","state":"skipped"}));
     assert_eq!(result["done"], json!(["registered demo"]));
     assert_eq!(result["problems"], json!([]));
     assert!(

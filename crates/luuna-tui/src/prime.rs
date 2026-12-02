@@ -1,6 +1,7 @@
 //! `prime`: a guided setup of one project with the Luuna suite. It walks the developer through the
-//! cataloged actions the commands run (registration, discovery, manifest confirmation, baseline,
-//! component activation, a first memory and ticket) and the components' own agent onboarding
+//! cataloged actions the commands run (registration, discovery, manifest confirmation, an optional
+//! exploration whose proposals the developer accepts or rejects one by one, baseline, component
+//! activation, a first memory and ticket) and the components' own agent onboarding
 //! (repo-local stores, CLAUDE.md/AGENTS.md instructions, optional Claude Code hooks, and the context
 //! each component primes an agent with), one step at a time, with defaults from the current Git
 //! checkout. It is a guide, not a product action: every runtime step is a cataloged command run
@@ -17,11 +18,14 @@ use crate::text::{truncate, wrap};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub const STEPS: [&str; 8] = [
+mod explore;
+
+pub const STEPS: [&str; 9] = [
     "Runtime",
     "Project",
     "Discovery",
     "Manifest",
+    "Explore",
     "Baseline",
     "Suite",
     "Agents",
@@ -515,11 +519,12 @@ fn has_required_check(draft: &J, index: usize, line: &str) -> bool {
 }
 
 /// The flags that answer the guide's questions under `init --yes` (ADR 0085), in help order.
-pub const ANSWER_FLAGS: [&str; 8] = [
+pub const ANSWER_FLAGS: [&str; 9] = [
     "name",
     "repository-id",
     "check",
     "confirm-manifest",
+    "explore",
     "baseline",
     "suite",
     "agents",
@@ -537,6 +542,8 @@ pub struct Answers {
     /// Commands added as required checks before the manifest is confirmed.
     pub checks: Vec<String>,
     pub confirm_manifest: bool,
+    /// Start or follow an exploration and report its proposals, accepting none (ADR 0088).
+    pub explore: bool,
     pub baseline: bool,
     pub suite: bool,
     /// Onboard agents with Claude Code's hooks.
@@ -587,6 +594,7 @@ impl Answers {
         if !checks.is_empty() && !confirm_manifest {
             return Err("--check adds a required check to the manifest that --confirm-manifest confirms; add --confirm-manifest.".into());
         }
+        let explore = input.truthy("explore");
         let choice = |name: &str, yes: &str, no: &str| match text(name).as_deref() {
             None => Ok(false),
             Some(value) if value == yes => Ok(true),
@@ -619,6 +627,7 @@ impl Answers {
             repository_id,
             checks,
             confirm_manifest,
+            explore,
             baseline,
             suite,
             claude,
@@ -647,6 +656,9 @@ pub struct Outcome {
     pub done: Vec<String>,
     /// What `init --yes` could not carry out; any makes its exit code 1.
     pub problems: Vec<String>,
+    /// The exploration the Explore step reached: its id, state and each proposal's id, kind,
+    /// repository, status and summary (ADR 0088); None when the step reached none.
+    pub exploration: Option<Value>,
 }
 
 enum Exit {
@@ -875,6 +887,210 @@ impl Guide<'_> {
             Exit::Failed(failure)
         }
     }
+}
+
+/// Where a manifest draft comes from: the Manifest step's discovery, or the checks accepted from
+/// an exploration, which the runtime accumulates on one discovery (ADR 0088).
+#[derive(Clone, Copy, PartialEq)]
+enum DraftSource {
+    Discovery,
+    Exploration,
+}
+
+/// Shows discovery `d`'s proposed manifest and walks the developer to confirming it: add a
+/// required check, review, edit, confirm or skip. Ok(true) when a revision was confirmed; its
+/// project view then replaces `view`.
+async fn confirm_flow(
+    g: &Guide<'_>,
+    view: &mut J,
+    project_id: &str,
+    d: &J,
+    source: DraftSource,
+) -> Result<bool, Exit> {
+    let mut draft = d.get("proposed_manifest").clone();
+    let mut edited = false;
+    let problems: Vec<String> = d
+        .get("manifest_problems")
+        .items()
+        .iter()
+        .map(J::js)
+        .collect();
+    let policy = draft.get("policy");
+    g.face.print(&format!(
+        "    {}  approval {} · publish {} · merge {}",
+        s::dim("policy"),
+        policy.get("approval").or(&J::str("plan")).js(),
+        policy.get("publish").or(&J::str("automatic_pr")).js(),
+        s::bold(&policy.get("merge").or(&J::str("human")).js())
+    ));
+    for repository in draft.get("repositories").items() {
+        let remote = repository.get("remote");
+        let required = repository
+            .get("checks")
+            .items()
+            .iter()
+            .filter(|c| c.get("required").truthy())
+            .count();
+        g.face.print(&truncate(
+            &format!(
+                "    {}  {} · {} · {} · {} required check(s)",
+                s::cyan(&repository.get("id").js()),
+                if remote.truthy() {
+                    remote.js()
+                } else {
+                    s::yellow("no remote")
+                },
+                repository.get("default_branch").js(),
+                repository.get("execution").js(),
+                required
+            ),
+            WIDTH - 1,
+        ));
+    }
+    for problem in &problems {
+        g.warn(&format!("Needs an edit: {problem}"));
+    }
+    let directory = std::env::temp_dir().join(format!(
+        "luuna-prime-{}",
+        &crate::commands::random_uuid()[..6]
+    ));
+    let _ = std::fs::create_dir_all(&directory);
+    let file = directory.join(format!("{project_id}-manifest.json"));
+    let file_text = file.to_string_lossy().into_owned();
+    let result: Result<bool, Exit> = async {
+        // `init --yes --check`: added the way "Add a required check" adds one, to the only
+        // repository; a project of several repositories names its checks in a file.
+        let checks = match (&g.answers, source) {
+            (Some(a), DraftSource::Discovery) => a.checks.clone(),
+            _ => Vec::new(),
+        };
+        if !checks.is_empty() {
+            let count = draft.get("repositories").items().len();
+            if count != 1 {
+                g.trouble(&format!("--check adds required checks only to a project with one repository, and {project_id} has {count}. Name them in a manifest file and run {} confirm {project_id} <file>.", g.name));
+                return Ok(false);
+            }
+            let repository = draft.get("repositories").at(0).get("id").js();
+            for line in &checks {
+                if has_required_check(&draft, 0, line) {
+                    g.note(&format!("{line} is already a required check of {repository}."));
+                    continue;
+                }
+                let id = add_required_check(&mut draft, 0, line);
+                edited = true;
+                g.ok(&format!("Added required check {} to {repository}: {}", s::bold(&id), s::cyan(&js_trim(line))));
+            }
+        }
+        loop {
+            let missing: Vec<usize> = draft.get("repositories").items().iter().enumerate().filter(|(_, r)| !r.get("checks").items().iter().any(|c| c.get("required").truthy())).map(|(i, _)| i).collect();
+            let mut options: Vec<(String, String, &str)> = vec![("Confirm it".into(), "the runtime validates it".into(), "confirm")];
+            if !missing.is_empty() {
+                let names: Vec<String> = missing.iter().map(|i| draft.get("repositories").at(*i).get("id").js()).collect();
+                options.push(("Add a required check".into(), format!("{} has none yet", names.join(", ")), "check"));
+            }
+            options.push(("Review it here".into(), "the complete JSON".into(), "review"));
+            options.push(("Edit it first".into(), "opens your editor".into(), "edit"));
+            options.push(("Skip for now".into(), format!("{} confirm {project_id} <file> later", g.name), "skip"));
+            let initial = if !missing.is_empty() { 1 } else if !problems.is_empty() && !edited { 3 } else { 0 };
+            let label = if edited {
+                "Your edited manifest is ready"
+            } else if source == DraftSource::Discovery {
+                "The proposed manifest"
+            } else {
+                "The manifest with the accepted checks"
+            };
+            // `init --yes --confirm-manifest` confirms only the discovered manifest, never a
+            // revision made from an exploration's accepted checks (ADR 0088).
+            match g.pick(label, &options, initial, |a| if source == DraftSource::Discovery && a.confirm_manifest { "confirm" } else { "skip" }).await? {
+                "skip" => return Ok(false),
+                "check" => {
+                    let target = if missing.len() > 1 {
+                        let choices: Vec<(String, String, usize)> = missing.iter().map(|i| (draft.get("repositories").at(*i).get("id").js(), String::new(), *i)).collect();
+                        g.face.choose("Which repository?", &choices, 0).await.map_err(|f| g.left_or(f))?
+                    } else {
+                        missing[0]
+                    };
+                    let repository = draft.get("repositories").at(target).clone();
+                    let suggested = repository
+                        .get("profiles")
+                        .items()
+                        .iter()
+                        .find_map(|p| match p.as_str() {
+                            Some("python") => Some("python -m unittest -v"),
+                            Some("node" | "node-typescript" | "react" | "nextjs") => Some("npm test"),
+                            Some("rust") => Some("cargo test"),
+                            Some("go") => Some("go test ./..."),
+                            _ => None,
+                        })
+                        .unwrap_or("");
+                    g.note("A required check is the command that proves a change didn't break anything. Luuna runs it on your checkout first (the baseline), then on every change it proposes, and never hands you a change that fails it.");
+                    let repository_id = repository.get("id").js();
+                    let detected = view
+                        .get("repositories")
+                        .items()
+                        .iter()
+                        .find(|r| r.get("repository_id").js() == repository_id)
+                        .and_then(|r| r.get("local_path").as_str().map(PathBuf::from))
+                        .map(|root| crate::detect::test_commands(&root))
+                        .unwrap_or_default();
+                    let picked = if detected.is_empty() {
+                        None
+                    } else {
+                        let mut choices: Vec<(String, String, Option<String>)> = detected
+                            .iter()
+                            .map(|d| (d.command.clone(), format!("found: {}", d.because), Some(d.command.clone())))
+                            .collect();
+                        choices.push(("Other…".into(), "type the command yourself".into(), None));
+                        g.face.choose("Which command runs the tests?", &choices, 0).await.map_err(|f| g.left_or(f))?
+                    };
+                    let line = match picked {
+                        Some(command) => command,
+                        None => {
+                            let initial = if detected.is_empty() { suggested } else { "" };
+                            g.face.ask("Command that runs the tests", initial, false, &|v: &str| js_trim(v).is_empty().then(|| "Give the command that runs this repository's tests, for example npm test or cargo test.".to_string())).await.map_err(|f| g.left_or(f))?
+                        }
+                    };
+                    let id = add_required_check(&mut draft, target, &line);
+                    edited = true;
+                    g.ok(&format!("Added required check {} to {}: {}", s::bold(&id), repository.get("id").js(), s::cyan(&js_trim(&line))));
+                    g.note("The runtime checks it when you confirm, and the baseline runs it on your checkout.");
+                }
+                "review" => g.face.panel(&format!("Manifest draft for {project_id}"), &draft.stringify_pretty().unwrap_or_default()),
+                "edit" => {
+                    let _ = std::fs::write(&file, format!("{}\n", draft.stringify_pretty().unwrap_or_default()));
+                    g.note(&format!("Editing {file_text}. Save and close the editor to come back."));
+                    g.face.edit(&file_text).await.map_err(|f| g.left_or(f))?;
+                    let options = [("Read my saved edits".to_string(), String::new(), true), ("Keep the previous draft".to_string(), String::new(), false)];
+                    if !g.face.choose("Done editing?", &options, 0).await.map_err(|f| g.left_or(f))? {
+                        continue;
+                    }
+                    match std::fs::read(&file).ok().and_then(|b| js::parse(&String::from_utf8_lossy(&b)).ok()) {
+                        Some(value) => {
+                            draft = value;
+                            edited = true;
+                            g.ok("Read your edits.");
+                        }
+                        None => g.warn("That file is not valid JSON; the previous draft is kept."),
+                    }
+                }
+                _ => {
+                    let _ = std::fs::write(&file, format!("{}\n", draft.stringify_pretty().unwrap_or_default()));
+                    let confirmed = g.attempt("Manifest confirmation", || g.act("projects.manifest.confirm", vec![project_id.to_string(), file_text.clone()], vec![]), true).await?;
+                    let Some(confirmed) = confirmed else {
+                        return Ok(false);
+                    };
+                    *view = confirmed;
+                    let manifest = view.get("manifest");
+                    g.ok(&format!("Manifest r{} confirmed {}", manifest.get("revision").js(), s::dim(&short_hash(manifest.get("hash")))));
+                    g.push_done(format!("manifest r{}", manifest.get("revision").js()));
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&directory);
+    result
 }
 
 /// Runs the guide over `ui` with `client`; `runner` runs the component CLIs.
@@ -1534,185 +1750,8 @@ async fn run(
     // ── 4 manifest ─────────────────────────────────────────────────────────
     g.begin(3, "Confirming records one exact manifest revision. Plans, baselines and approvals bind to it; a later change makes a new revision.");
     if let Some(d) = &discovery {
-        let mut draft = d.get("proposed_manifest").clone();
-        let mut edited = false;
-        let problems: Vec<String> = d
-            .get("manifest_problems")
-            .items()
-            .iter()
-            .map(J::js)
-            .collect();
-        let policy = draft.get("policy");
-        g.face.print(&format!(
-            "    {}  approval {} · publish {} · merge {}",
-            s::dim("policy"),
-            policy.get("approval").or(&J::str("plan")).js(),
-            policy.get("publish").or(&J::str("automatic_pr")).js(),
-            s::bold(&policy.get("merge").or(&J::str("human")).js())
-        ));
-        for repository in draft.get("repositories").items() {
-            let remote = repository.get("remote");
-            let required = repository
-                .get("checks")
-                .items()
-                .iter()
-                .filter(|c| c.get("required").truthy())
-                .count();
-            g.face.print(&truncate(
-                &format!(
-                    "    {}  {} · {} · {} · {} required check(s)",
-                    s::cyan(&repository.get("id").js()),
-                    if remote.truthy() {
-                        remote.js()
-                    } else {
-                        s::yellow("no remote")
-                    },
-                    repository.get("default_branch").js(),
-                    repository.get("execution").js(),
-                    required
-                ),
-                WIDTH - 1,
-            ));
-        }
-        for problem in &problems {
-            g.warn(&format!("Needs an edit: {problem}"));
-        }
-        let directory = std::env::temp_dir().join(format!(
-            "luuna-prime-{}",
-            &crate::commands::random_uuid()[..6]
-        ));
-        let _ = std::fs::create_dir_all(&directory);
-        let file = directory.join(format!("{project_id}-manifest.json"));
-        let file_text = file.to_string_lossy().into_owned();
-        let result: Result<(), Exit> = async {
-            // `init --yes --check`: added the way "Add a required check" adds one, to the only
-            // repository; a project of several repositories names its checks in a file.
-            let checks = g.answers.as_ref().map(|a| a.checks.clone()).unwrap_or_default();
-            if !checks.is_empty() {
-                let count = draft.get("repositories").items().len();
-                if count != 1 {
-                    g.trouble(&format!("--check adds required checks only to a project with one repository, and {project_id} has {count}. Name them in a manifest file and run {} confirm {project_id} <file>.", g.name));
-                    g.finish(3, "skipped");
-                    return Ok(());
-                }
-                let repository = draft.get("repositories").at(0).get("id").js();
-                for line in &checks {
-                    if has_required_check(&draft, 0, line) {
-                        g.note(&format!("{line} is already a required check of {repository}."));
-                        continue;
-                    }
-                    let id = add_required_check(&mut draft, 0, line);
-                    edited = true;
-                    g.ok(&format!("Added required check {} to {repository}: {}", s::bold(&id), s::cyan(&js_trim(line))));
-                }
-            }
-            loop {
-                let missing: Vec<usize> = draft.get("repositories").items().iter().enumerate().filter(|(_, r)| !r.get("checks").items().iter().any(|c| c.get("required").truthy())).map(|(i, _)| i).collect();
-                let mut options: Vec<(String, String, &str)> = vec![("Confirm it".into(), "the runtime validates it".into(), "confirm")];
-                if !missing.is_empty() {
-                    let names: Vec<String> = missing.iter().map(|i| draft.get("repositories").at(*i).get("id").js()).collect();
-                    options.push(("Add a required check".into(), format!("{} has none yet", names.join(", ")), "check"));
-                }
-                options.push(("Review it here".into(), "the complete JSON".into(), "review"));
-                options.push(("Edit it first".into(), "opens your editor".into(), "edit"));
-                options.push(("Skip for now".into(), format!("{} confirm {project_id} <file> later", g.name), "skip"));
-                let initial = if !missing.is_empty() { 1 } else if !problems.is_empty() && !edited { 3 } else { 0 };
-                let label = if edited { "Your edited manifest is ready" } else { "The proposed manifest" };
-                match g.pick(label, &options, initial, |a| if a.confirm_manifest { "confirm" } else { "skip" }).await? {
-                    "skip" => {
-                        g.finish(3, "skipped");
-                        return Ok(());
-                    }
-                    "check" => {
-                        let target = if missing.len() > 1 {
-                            let choices: Vec<(String, String, usize)> = missing.iter().map(|i| (draft.get("repositories").at(*i).get("id").js(), String::new(), *i)).collect();
-                            g.face.choose("Which repository?", &choices, 0).await.map_err(|f| g.left_or(f))?
-                        } else {
-                            missing[0]
-                        };
-                        let repository = draft.get("repositories").at(target).clone();
-                        let suggested = repository
-                            .get("profiles")
-                            .items()
-                            .iter()
-                            .find_map(|p| match p.as_str() {
-                                Some("python") => Some("python -m unittest -v"),
-                                Some("node" | "node-typescript" | "react" | "nextjs") => Some("npm test"),
-                                Some("rust") => Some("cargo test"),
-                                Some("go") => Some("go test ./..."),
-                                _ => None,
-                            })
-                            .unwrap_or("");
-                        g.note("A required check is the command that proves a change didn't break anything. Luuna runs it on your checkout first (the baseline), then on every change it proposes, and never hands you a change that fails it.");
-                        let repository_id = repository.get("id").js();
-                        let detected = view
-                            .get("repositories")
-                            .items()
-                            .iter()
-                            .find(|r| r.get("repository_id").js() == repository_id)
-                            .and_then(|r| r.get("local_path").as_str().map(PathBuf::from))
-                            .map(|root| crate::detect::test_commands(&root))
-                            .unwrap_or_default();
-                        let picked = if detected.is_empty() {
-                            None
-                        } else {
-                            let mut choices: Vec<(String, String, Option<String>)> = detected
-                                .iter()
-                                .map(|d| (d.command.clone(), format!("found: {}", d.because), Some(d.command.clone())))
-                                .collect();
-                            choices.push(("Other…".into(), "type the command yourself".into(), None));
-                            g.face.choose("Which command runs the tests?", &choices, 0).await.map_err(|f| g.left_or(f))?
-                        };
-                        let line = match picked {
-                            Some(command) => command,
-                            None => {
-                                let initial = if detected.is_empty() { suggested } else { "" };
-                                g.face.ask("Command that runs the tests", initial, false, &|v: &str| js_trim(v).is_empty().then(|| "Give the command that runs this repository's tests, for example npm test or cargo test.".to_string())).await.map_err(|f| g.left_or(f))?
-                            }
-                        };
-                        let id = add_required_check(&mut draft, target, &line);
-                        edited = true;
-                        g.ok(&format!("Added required check {} to {}: {}", s::bold(&id), repository.get("id").js(), s::cyan(&js_trim(&line))));
-                        g.note("The runtime checks it when you confirm, and the baseline runs it on your checkout.");
-                    }
-                    "review" => g.face.panel(&format!("Manifest draft for {project_id}"), &draft.stringify_pretty().unwrap_or_default()),
-                    "edit" => {
-                        let _ = std::fs::write(&file, format!("{}\n", draft.stringify_pretty().unwrap_or_default()));
-                        g.note(&format!("Editing {file_text}. Save and close the editor to come back."));
-                        g.face.edit(&file_text).await.map_err(|f| g.left_or(f))?;
-                        let options = [("Read my saved edits".to_string(), String::new(), true), ("Keep the previous draft".to_string(), String::new(), false)];
-                        if !g.face.choose("Done editing?", &options, 0).await.map_err(|f| g.left_or(f))? {
-                            continue;
-                        }
-                        match std::fs::read(&file).ok().and_then(|b| js::parse(&String::from_utf8_lossy(&b)).ok()) {
-                            Some(value) => {
-                                draft = value;
-                                edited = true;
-                                g.ok("Read your edits.");
-                            }
-                            None => g.warn("That file is not valid JSON; the previous draft is kept."),
-                        }
-                    }
-                    _ => {
-                        let _ = std::fs::write(&file, format!("{}\n", draft.stringify_pretty().unwrap_or_default()));
-                        let confirmed = g.attempt("Manifest confirmation", || g.act("projects.manifest.confirm", vec![project_id.clone(), file_text.clone()], vec![]), true).await?;
-                        let Some(confirmed) = confirmed else {
-                            g.finish(3, "skipped");
-                            return Ok(());
-                        };
-                        view = confirmed;
-                        let manifest = view.get("manifest");
-                        g.ok(&format!("Manifest r{} confirmed {}", manifest.get("revision").js(), s::dim(&short_hash(manifest.get("hash")))));
-                        g.push_done(format!("manifest r{}", manifest.get("revision").js()));
-                        g.finish(3, "done");
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        .await;
-        let _ = std::fs::remove_dir_all(&directory);
-        result?;
+        let confirmed = confirm_flow(g, &mut view, &project_id, d, DraftSource::Discovery).await?;
+        g.finish(3, if confirmed { "done" } else { "skipped" });
     } else if view.get("manifest").truthy() {
         g.ok(&format!(
             "Keeping manifest r{}.",
@@ -1724,8 +1763,11 @@ async fn run(
         g.finish(3, "skipped");
     }
 
-    // ── 5 baseline ─────────────────────────────────────────────────────────
-    g.begin(4, "A baseline runs the confirmed required checks on your checkout and records the exact evidence. Feature plans need a usable testing setup.");
+    // ── 5 explore ──────────────────────────────────────────────────────────
+    let mut exploration = explore::step(g, &mut view, &project_id, outcome).await?;
+
+    // ── 6 baseline ─────────────────────────────────────────────────────────
+    g.begin(5, "A baseline runs the confirmed required checks on your checkout and records the exact evidence. Feature plans need a usable testing setup.");
     if !view.get("manifest").truthy() {
         g.note(&format!(
             "A baseline needs a confirmed manifest. Later: {} baseline {project_id} <repository>.",
@@ -1734,7 +1776,7 @@ async fn run(
         if g.answers.as_ref().is_some_and(|a| a.baseline) {
             g.trouble("--baseline run was not carried out: there is no confirmed manifest.");
         }
-        g.finish(4, "skipped");
+        g.finish(5, "skipped");
     } else {
         let repositories: Vec<String> = view
             .get("repositories")
@@ -1759,7 +1801,7 @@ async fn run(
             }
         );
         if !g.pick(&label, &options, 0, |a| a.baseline).await? {
-            g.finish(4, "skipped");
+            g.finish(5, "skipped");
         } else {
             for repository in &repositories {
                 let registration = view
@@ -1921,7 +1963,7 @@ async fn run(
                 }
                 g.push_done(format!("baseline {repository} {status}"));
             }
-            g.finish(4, "done");
+            g.finish(5, "done");
             view = g
                 .act("projects.show", vec![project_id.clone()], vec![])
                 .await
@@ -1929,8 +1971,8 @@ async fn run(
         }
     }
 
-    // ── 6 suite ────────────────────────────────────────────────────────────
-    g.begin(5, "The suite keeps the project's work in managed stores the runtime owns: Missions holds tickets and plans, Atlas holds memory with provenance, Beacon holds versioned prompts.");
+    // ── 7 suite ────────────────────────────────────────────────────────────
+    g.begin(6, "The suite keeps the project's work in managed stores the runtime owns: Missions holds tickets and plans, Atlas holds memory with provenance, Beacon holds versioned prompts.");
     let suite = [
         ("Missions", "tickets and structured plans"),
         ("Atlas", "expertise and project memory"),
@@ -1968,7 +2010,7 @@ async fn run(
                 String::new()
             }
         ));
-        g.finish(5, "done");
+        g.finish(6, "done");
     } else if let Some(st) = status.clone() {
         show_suite(g, false);
         if st.get("reason").truthy() {
@@ -2037,9 +2079,13 @@ async fn run(
             status = Some(current);
         }
         let enabled = status.as_ref().is_some_and(|st| st.get("enabled").truthy());
-        g.finish(5, if enabled { "done" } else { "skipped" });
+        g.finish(6, if enabled { "done" } else { "skipped" });
     } else {
-        g.finish(5, "skipped");
+        g.finish(6, "skipped");
+    }
+    if let Some(found) = exploration.as_mut() {
+        let enabled = status.as_ref().is_some_and(|st| st.get("enabled").truthy());
+        explore::review_memory(g, &project_id, found, enabled).await?;
     }
     if status.as_ref().is_some_and(|st| st.get("enabled").truthy()) {
         let options = [
@@ -2108,20 +2154,20 @@ async fn run(
         }
     }
 
-    // ── 7 agents ───────────────────────────────────────────────────────────
-    g.begin(6, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise and prompts they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
+    // ── 8 agents ───────────────────────────────────────────────────────────
+    g.begin(7, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise and prompts they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
     let tools = runner.available();
     let agents = g.answers.as_ref().map(|a| (a.claude, a.codex));
     if agents == Some((false, false)) {
         g.note(&format!("Skipped: no --agents given. Onboard them later with {} init --yes --project {project_id} --agents claude,codex.", g.name));
-        g.finish(6, "skipped");
+        g.finish(7, "skipped");
     } else if tools.is_empty() {
         g.warn("The Missions, Atlas and Beacon CLIs are not installed beside Luuna.");
         g.note(&format!("Install them with scripts/install-cli.ps1, then run {} init --project {project_id} to onboard the agents.", g.name));
         if agents.is_some() {
             g.problem("--agents was not carried out: the Missions, Atlas and Beacon CLIs are not installed beside Luuna.");
         }
-        g.finish(6, "skipped");
+        g.finish(7, "skipped");
     } else {
         let repositories = view.get("repositories").items().to_vec();
         let mut targets = repositories.clone();
@@ -2505,7 +2551,7 @@ async fn run(
             ));
         }
         g.finish(
-            6,
+            7,
             if targets.is_empty() {
                 "skipped"
             } else {
@@ -2514,8 +2560,12 @@ async fn run(
         );
     }
 
-    // ── 8 ticket ───────────────────────────────────────────────────────────
-    g.begin(7, "A ticket states what should change and how to tell it is done. A plan for it is then recorded, approved by its exact hash, and implemented.");
+    // ── 9 ticket ───────────────────────────────────────────────────────────
+    g.begin(8, "A ticket states what should change and how to tell it is done. A plan for it is then recorded, approved by its exact hash, and implemented.");
+    let accepted_tickets = match exploration.as_mut() {
+        Some(found) => explore::review_tickets(g, &project_id, found).await?,
+        None => Vec::new(),
+    };
     let mut ticket: Option<J> = None;
     let offer = view.get("prerequisites").items().first().cloned();
     if let Some(offer) = &offer {
@@ -2568,7 +2618,7 @@ async fn run(
         if g.answers.is_some() {
             g.note(&format!("init --yes opens no ticket. Open one with {} create-ticket {project_id} --title … --intent … --criterion ….", g.name));
         }
-        g.finish(7, "skipped");
+        g.finish(8, "skipped");
     } else {
         let repository_ids: Vec<String> = view
             .get("repositories")
@@ -2672,14 +2722,23 @@ async fn run(
                     s::dim(&format!("· {}", t.get("source").js()))
                 ));
                 g.push_done(format!("ticket {}", t.get("id").js()));
-                g.finish(7, "done");
+                g.finish(8, "done");
             }
-            None => g.finish(7, "skipped"),
+            None => g.finish(8, "skipped"),
         }
+    }
+    if !accepted_tickets.is_empty() {
+        g.finish(8, "done");
     }
 
     // ── done ───────────────────────────────────────────────────────────────
-    outcome.ticket = ticket.as_ref().map(|t| t.get("id").js());
+    outcome.ticket = ticket
+        .as_ref()
+        .map(|t| t.get("id").js())
+        .or_else(|| accepted_tickets.first().cloned());
+    if let Some(found) = &exploration {
+        outcome.exploration = Some(found.summary());
+    }
     let manifest = view.get("manifest");
     let title = format!(
         "{} {}  {}",
@@ -2710,6 +2769,16 @@ async fn run(
             ),
             "open a ticket".to_string(),
         )),
+    }
+    if let Some(found) = exploration.as_ref().filter(|found| found.any_open()) {
+        next.push((
+            format!(
+                "{} explore proposals {project_id} {}",
+                g.name,
+                found.short()
+            ),
+            "the exploration's open proposals".into(),
+        ));
     }
     next.push((
         format!("{} home", g.name),
@@ -2887,6 +2956,7 @@ pub async fn unattended(input: &Input, process: &mut crate::cli::Process, progra
             "steps": STEPS.iter().zip(&outcome.states).map(|(step, state)| json!({"step": step, "state": state})).collect::<Vec<_>>(),
             "done": outcome.done,
             "problems": outcome.problems,
+            "exploration": outcome.exploration,
         });
         let _ = writeln!(process.stdout, "{value}");
         let _ = process.stdout.flush();
