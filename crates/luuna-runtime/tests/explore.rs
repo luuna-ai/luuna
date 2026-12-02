@@ -466,6 +466,16 @@ async fn invalid_explorer_output_is_recorded_and_dropped() {
             .await;
         assert_eq!(status, StatusCode::OK, "{area}");
         assert!(body.as_str().unwrap().contains("Exploration result:"));
+        // The private artifact never holds the credential its rejection names.
+        assert!(!body.as_str().unwrap().contains("ghp_"), "{area}: {body}");
+        if area == "implicit" {
+            assert!(
+                body.as_str()
+                    .unwrap()
+                    .contains("[redacted line: credential-token]"),
+                "{body}"
+            );
+        }
     }
     // No reason or event quotes the secret the explorer returned.
     assert!(!serde_json::to_string(&events).unwrap().contains("ghp_"));
@@ -1009,4 +1019,150 @@ async fn rejecting_records_the_decision_and_tickets_are_accepted_through_tickets
         )
         .await;
     harness.settled(&running).await;
+}
+
+#[tokio::test]
+async fn a_replayed_key_finds_its_exploration_beyond_the_listing_bound() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), 1).await;
+    let body = json!({"idempotency_key": "explore-once", "areas": ["testing"]});
+    let first = harness.started(body.clone()).await;
+    assert_eq!(harness.settled(&first).await["state"], "completed");
+    // More explorations than one listing returns, every one newer than the first.
+    let original = luuna_storage::read_exploration_file(&harness.root, "fixture", &first)
+        .unwrap()
+        .unwrap();
+    for index in 0..luuna_storage::MAX_LISTED_EXPLORATIONS {
+        let id = format!("exploration-00000000-0000-4000-8000-{index:012x}");
+        let mut later = original.clone();
+        later["id"] = json!(id);
+        later["created_at"] = json!(format!("2999-01-01T00:00:00.{index:03}Z"));
+        later["request"]["idempotency_key"] = json!(format!("other-{index}"));
+        later["repositories"] = json!([]);
+        fs::write(
+            luuna_storage::exploration_file_path(&harness.root, "fixture", &id).unwrap(),
+            serde_json::to_vec_pretty(&later).unwrap(),
+        )
+        .unwrap();
+    }
+    let (status, listed) = harness
+        .request("GET", "/api/v1/projects/fixture/explorations", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), luuna_storage::MAX_LISTED_EXPLORATIONS);
+    assert!(listed.iter().all(|view| view["id"] != first.as_str()));
+    // The replayed key returns the first exploration and starts nothing.
+    let (status, replayed) = harness.start(body).await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["id"], first.as_str());
+    let (_, runs) = harness.request("GET", "/api/v1/runs", None).await;
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+}
+
+#[tokio::test]
+async fn a_retried_check_acceptance_finds_its_discovery_after_a_later_one() {
+    let harness = Harness::new();
+    let app = tempfile::tempdir().unwrap();
+    let web = tempfile::tempdir().unwrap();
+    clean_repository(app.path());
+    // A second repository with its own history and remote.
+    fs::write(web.path().join("web.txt"), "web\n").unwrap();
+    clean_repository(web.path());
+    git(
+        web.path(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/web.git",
+        ],
+    );
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"id": "fixture", "name": "Fixture", "repositories": [
+                {"id": "app", "path": app.path().to_string_lossy()},
+                {"id": "web", "path": web.path().to_string_lossy()}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{view}");
+    let repository = |id: &str| {
+        json!({"id": id, "remote": format!("https://example.invalid/{}.git", if id == "app" { "fixture" } else { id }),
+            "default_branch": "main", "profiles": ["python"], "execution": "native", "checks": [passing_check()]})
+    };
+    let manifest = json!({
+        "schema_version": "0.1", "id": "fixture", "name": "Fixture", "revision": 1,
+        "repositories": [repository("app"), repository("web")],
+        "relationships": [],
+        "policy": {"approval": "plan", "testing_prerequisite": true, "publish": "automatic_pr", "merge": "human",
+            "max_explorers": 2, "max_implementers": 1, "max_task_repairs": 2},
+    });
+    let (status, view) = harness
+        .request(
+            "PUT",
+            "/api/v1/projects/fixture/manifest",
+            Some(json!({"expected_revision": 0, "manifest": manifest})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let id = harness.started(json!({"areas": ["testing"]})).await;
+    assert_eq!(harness.settled(&id).await["state"], "completed");
+    let proposals = harness.proposals(&id).await;
+    let checks: Vec<(&str, &str)> = proposals
+        .iter()
+        .filter(|p| p["kind"] == "check")
+        .map(|p| {
+            (
+                p["id"].as_str().unwrap(),
+                p["repository_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(checks, [("check-1", "app"), ("check-2", "web")]);
+    let (status, accepted) =
+        decide(&harness, &id, "check-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let first = accepted["decision"]["result"]["discovery_id"].clone();
+    // The discovery was recorded but the decision was never saved (a failed
+    // save, a runtime stopped in between): the file still says open.
+    let mut file = luuna_storage::read_exploration_file(&harness.root, "fixture", &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(file["proposals"][0]["id"], "check-1");
+    file["proposals"][0]["status"] = json!("open");
+    file["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("decision");
+    luuna_storage::write_exploration_file(&harness.root, "fixture", &file).unwrap();
+    // Another acceptance makes a newer discovery, which carries both recipes.
+    let (status, second) = decide(&harness, &id, "check-2", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let (_, project) = harness
+        .request("GET", "/api/v1/projects/fixture", None)
+        .await;
+    assert_eq!(
+        project["discovery"]["id"],
+        second["decision"]["result"]["discovery_id"]
+    );
+    // The retry records the delivery that already happened, with no new discovery.
+    let (status, retried) =
+        decide(&harness, &id, "check-1", "accept", json!({"by": "alice"})).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["status"], "accepted");
+    assert_eq!(retried["decision"]["result"]["discovery_id"], first);
+    let events = harness.project_events().await;
+    assert_eq!(of_type(&events, "discovery.proposed").len(), 2);
+    let shown = harness.show(&id).await;
+    let statuses: Vec<&str> = shown["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "check")
+        .map(|p| p["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["accepted", "accepted"]);
 }

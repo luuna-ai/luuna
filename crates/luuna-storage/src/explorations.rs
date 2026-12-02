@@ -11,7 +11,8 @@
 //! The runtime writes under its store lock, so writers never race on the
 //! temporary file.
 use crate::{project_files::existing, project_index::PROJECT_RECORDS, Result, StorageError};
-use luuna_domain::valid_project_id;
+use luuna_domain::{valid_project_id, Discovery};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::{
     fs,
@@ -253,9 +254,19 @@ pub fn read_exploration_file(
 }
 
 /// Every exploration file of a project, newest first by `created_at` (then
-/// id), at most [`MAX_LISTED_EXPLORATIONS`]. Only `exploration-<uuid>.json`
-/// names are read; a linked or invalid file refuses the listing.
+/// id), at most [`MAX_LISTED_EXPLORATIONS`]: the listing clients see. Only
+/// `exploration-<uuid>.json` names are read; a linked or invalid file
+/// refuses the listing.
 pub fn list_exploration_files(data_dir: &Path, project_id: &str) -> Result<Vec<Value>> {
+    let mut documents = all_exploration_files(data_dir, project_id)?;
+    documents.truncate(MAX_LISTED_EXPLORATIONS);
+    Ok(documents)
+}
+
+/// Every exploration file of a project, newest first, with no bound: what
+/// the runtime decides on (a replayed idempotency key, the exploration still
+/// running, leftovers to remove) must see an exploration however old it is.
+pub fn all_exploration_files(data_dir: &Path, project_id: &str) -> Result<Vec<Value>> {
     let folders = folders(data_dir, project_id)?;
     for folder in &folders {
         match existing(folder, true) {
@@ -294,6 +305,26 @@ pub fn list_exploration_files(data_dir: &Path, project_id: &str) -> Result<Vec<V
         )
     };
     documents.sort_by_key(|document| std::cmp::Reverse(key(document)));
-    documents.truncate(MAX_LISTED_EXPLORATIONS);
     Ok(documents)
+}
+
+impl crate::Store {
+    /// One recorded discovery of the project by its id, whatever was
+    /// recorded after it. An accepted exploration check is delivered as a
+    /// discovery with a deterministic id, so a retry whose first delivery
+    /// was recorded but whose decision was not saved finds it here even
+    /// after other discoveries became the latest.
+    pub fn discovery(&self, project_id: &str, id: &str) -> Result<Option<Discovery>> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM discoveries WHERE project_id=?1 AND id=?2",
+                [project_id, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .transpose()
+    }
 }

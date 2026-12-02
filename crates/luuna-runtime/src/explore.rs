@@ -102,10 +102,27 @@ pub(crate) fn save(state: &AppState, document: &mut Document) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+/// The newest explorations, at most `MAX_LISTED_EXPLORATIONS`: the listing
+/// clients see.
 fn documents(state: &AppState, project_id: &str) -> Result<Vec<Document>, ApiError> {
     let values = {
         let _store = state.store.lock().map_err(internal)?;
         luuna_storage::list_exploration_files(&state.config.data_dir, project_id)
+            .map_err(internal)?
+    };
+    values
+        .into_iter()
+        .map(|value| serde_json::from_value(value).map_err(internal))
+        .collect()
+}
+
+/// Every exploration of the project, however old: what the runtime decides
+/// on (a replayed idempotency key, the one still running, leftovers) never
+/// depends on the client listing's bound.
+fn all_documents(state: &AppState, project_id: &str) -> Result<Vec<Document>, ApiError> {
+    let values = {
+        let _store = state.store.lock().map_err(internal)?;
+        luuna_storage::all_exploration_files(&state.config.data_dir, project_id)
             .map_err(internal)?
     };
     values
@@ -198,7 +215,7 @@ async fn remove_leftovers(
     project_id: &str,
     roots: &BTreeMap<String, PathBuf>,
 ) -> Result<(), ApiError> {
-    for document in documents(state, project_id)? {
+    for document in all_documents(state, project_id)? {
         if owned(state, &document.id) {
             continue;
         }
@@ -240,7 +257,9 @@ pub async fn start(
                 "idempotency_key must be 1 to 128 visible ASCII characters",
             ));
         }
-        if let Some(existing) = documents(&state, &project_id)?
+        // Every file is searched, not only the bounded listing, so an old
+        // exploration's key never starts a second provider-backed run.
+        if let Some(existing) = all_documents(&state, &project_id)?
             .into_iter()
             .find(|document| document.request["idempotency_key"].as_str() == Some(key))
         {
@@ -394,7 +413,7 @@ pub async fn start(
         .iter()
         .map(|r| (r.repository_id.clone(), PathBuf::from(&r.local_path)))
         .collect();
-    for document in documents(&state, &project_id)? {
+    for document in all_documents(&state, &project_id)? {
         if owned(&state, &document.id) {
             return Err(conflict(format!(
                 "exploration {} of this project is still running; wait for it or cancel it",
@@ -492,7 +511,7 @@ pub async fn start(
         let mut active = state.active.lock().map_err(internal)?;
         let recorded = {
             let _store = state.store.lock().map_err(internal)?;
-            luuna_storage::list_exploration_files(&state.config.data_dir, &project_id)
+            luuna_storage::all_exploration_files(&state.config.data_dir, &project_id)
                 .map_err(internal)?
         };
         if let Some(other) = recorded
@@ -848,13 +867,20 @@ fn accept_check(
         .get_project(&document.project_id)
         .map_err(internal)?
         .ok_or_else(project_not_found)?;
+    // Recorded by an earlier delivery whose decision was not saved (a failed
+    // save, a stopped runtime). It is looked up by its deterministic id, not
+    // as the latest discovery: another acceptance may have recorded a newer
+    // one, whose manifest already carries this recipe.
+    if store
+        .discovery(&document.project_id, &discovery_id)
+        .map_err(internal)?
+        .is_some()
+    {
+        return Ok(json!({"discovery_id": discovery_id}));
+    }
     let latest = store
         .latest_discovery(&document.project_id)
         .map_err(internal)?;
-    if latest.as_ref().is_some_and(|d| d.id == discovery_id) {
-        // Recorded by an earlier delivery whose decision was not saved.
-        return Ok(json!({"discovery_id": discovery_id}));
-    }
     let confirmed = store
         .current_manifest(&document.project_id)
         .map_err(internal)?;

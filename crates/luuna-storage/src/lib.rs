@@ -33,9 +33,9 @@ pub use backup::{
 };
 pub use components::*;
 pub use explorations::{
-    exploration_file_path, list_exploration_files, read_exploration_file, valid_exploration_id,
-    write_exploration_file, EXPLORATION_SCHEMA_VERSION, MAX_EXPLORATION_FILE_BYTES,
-    MAX_LISTED_EXPLORATIONS,
+    all_exploration_files, exploration_file_path, list_exploration_files, read_exploration_file,
+    valid_exploration_id, write_exploration_file, EXPLORATION_SCHEMA_VERSION,
+    MAX_EXPLORATION_FILE_BYTES, MAX_LISTED_EXPLORATIONS,
 };
 pub use missions::MissionsBinding;
 pub use project_files::*;

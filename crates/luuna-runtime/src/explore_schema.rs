@@ -397,6 +397,32 @@ fn recipe_rule(field: &str, recipe: &CheckProposal, repository_id: &str) -> Resu
         .map_err(|error| format!("{field} is not a valid manifest check: {error}"))
 }
 
+/// A proposed ticket is validated as the ticket accepting it would create,
+/// so a proposal the developer can see is one `tickets.create` accepts (a
+/// title with surrounding whitespace, for one, is refused here, not after
+/// the proposal is recorded).
+fn ticket_rule(field: &str, ticket: &TicketProposal, repository_id: &str) -> Result<(), String> {
+    luuna_domain::Ticket {
+        schema_version: SCHEMA_VERSION.into(),
+        id: "ticket-exploration".into(),
+        project_id: "exploration".into(),
+        revision: 1,
+        source: luuna_domain::TicketSource::LuunaSqliteTemporary,
+        title: ticket.title.clone(),
+        intent: ticket.intent.clone(),
+        acceptance_criteria: ticket.acceptance_criteria.clone(),
+        repository_ids: vec![repository_id.into()],
+        purpose: Default::default(),
+        ticket_type: Default::default(),
+        priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
+        labels: Vec::new(),
+        created_at: "1970-01-01T00:00:00.000Z".into(),
+        updated_at: "1970-01-01T00:00:00.000Z".into(),
+    }
+    .validate()
+    .map_err(|error| format!("{field} is not a valid ticket: {error}"))
+}
+
 /// Every rule of `luuna-explorer-result/1` beyond its shape.
 pub fn validate(result: &ExplorerResult, assignment: &Assignment<'_>) -> Result<(), String> {
     let known = assignment.known_secrets;
@@ -501,9 +527,78 @@ pub fn validate(result: &ExplorerResult, assignment: &Assignment<'_>) -> Result<
                 known,
             )?;
         }
+        ticket_rule(&at, ticket, assignment.repository_id)?;
         evidence_rule(&format!("{at}.evidence"), &ticket.evidence, assignment)?;
     }
     Ok(())
+}
+
+/// What is kept of an explorer output the runtime rejected: every line a
+/// credential rule of the validation recognises (including this runtime's
+/// own credential values, raw or JSON-escaped) and every line of a private
+/// key block is replaced by a marker naming the rule, and the result is at
+/// most [`MAX_FINAL_MESSAGE_BYTES`]. A rejected output may hold the very
+/// value its rejection names; the private artifact never does.
+pub fn redact_rejected(output: &str, known: &[String]) -> String {
+    let mut forms: Vec<String> = known
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .flat_map(|secret| {
+            let escaped = serde_json::to_string(secret).unwrap_or_default();
+            let escaped = escaped
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or_default()
+                .to_owned();
+            [secret.clone(), escaped]
+        })
+        .filter(|form| !form.is_empty())
+        .collect();
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    forms.dedup();
+    // An open private key block (PEM, OpenSSH, PGP or PuTTY), until its end
+    // line: its body lines carry no marker a line rule recognises.
+    let mut open = false;
+    let mut kept: Vec<String> = Vec::new();
+    for line in output.split('\n') {
+        let key = line.contains("PRIVATE KEY");
+        let begin = line.rfind("-----BEGIN ").filter(|_| key);
+        let end = line.rfind("-----END ").filter(|_| key);
+        let putty_begin = line.contains("PuTTY-User-Key-File");
+        let putty_end = line.contains("Private-MAC:");
+        let finding = crate::policy::line_finding(line, &forms).map(|(rule, _)| rule);
+        let rule = if open || begin.is_some() || putty_begin {
+            Some("private-key")
+        } else {
+            finding
+        };
+        open = match (begin, end) {
+            (Some(begin), Some(end)) => begin > end,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) if putty_begin => !putty_end,
+            (None, None) if putty_end => false,
+            (None, None) => open,
+        };
+        kept.push(match rule {
+            Some(rule) => format!("[redacted line: {rule}]"),
+            None => line.to_owned(),
+        });
+    }
+    let mut kept = kept.join("\n");
+    // A configured value that spans lines (or forms across a marker) is
+    // deleted outright until none remains; each deletion shortens the text.
+    while let Some(form) = forms.iter().find(|form| kept.contains(form.as_str())) {
+        kept = kept.replace(form.as_str(), "");
+    }
+    if kept.len() > MAX_FINAL_MESSAGE_BYTES {
+        let mut cut = MAX_FINAL_MESSAGE_BYTES;
+        while !kept.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        kept.truncate(cut);
+    }
+    kept
 }
 
 /// The process-role contract every explorer is given, verbatim. It grants
@@ -1626,5 +1721,102 @@ mod tests {
         assert_eq!(value["assignment"], "Luuna explorer");
         assert_eq!(value["known_checks"][0]["command"], "cargo test");
         assert_eq!(value["question"], area_question("testing"));
+    }
+
+    #[test]
+    fn a_ticket_proposal_is_one_tickets_create_accepts() {
+        let dir = worktree();
+        // `Ticket::validate` refuses a title with surrounding whitespace, so
+        // such a proposal could never be accepted: the result is dropped.
+        for title in [" Add coverage ", "Add coverage ", "\u{a0}Add coverage"] {
+            let mut padded = valid();
+            padded["tickets"][0]["title"] = json!(title);
+            let reason = check(&padded, dir.path()).unwrap_err();
+            assert!(
+                reason.contains("tickets[0] is not a valid ticket"),
+                "{title:?}: {reason}"
+            );
+            assert!(!reason.contains("Add coverage"), "{reason}");
+        }
+        // A valid result's tickets are exactly what acceptance creates.
+        let parsed = check(&valid(), dir.path()).unwrap();
+        ticket_rule("tickets[0]", &parsed.tickets[0], "app").unwrap();
+    }
+
+    #[test]
+    fn a_rejected_output_is_kept_without_credentials_and_bounded() {
+        let known = vec![
+            "synthetic-known-secret-value".to_string(),
+            "synthetic\"quoted\\secret".to_string(),
+        ];
+        // Assembled from fragments so no credential-shaped literal is tracked.
+        let token = format!("ghp_{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8");
+        let key = |marker: &str, kind: &str| format!("-----{marker} {kind} {}-----", "PRIVATE KEY");
+        let escaped = serde_json::to_string(&known[1]).unwrap();
+        let output = [
+            "Exploration result:".to_string(),
+            format!("{{\"content\": \"The deploy token is {token}\"}}"),
+            "the runtime token synthetic-known-secret-value leaked".to_string(),
+            format!("escaped {escaped} too"),
+            key("BEGIN", "OPENSSH"),
+            "c3ludGhldGljLWtleS1ib2R5LW5vdC1hLWtleQ".to_string(),
+            key("END", "OPENSSH"),
+            "PuTTY-User-Key-File-3: ssh-ed25519".to_string(),
+            "Private-Lines: 1".to_string(),
+            "c3ludGhldGljLXB1dHR5LWJvZHk".to_string(),
+            "Private-MAC: 0123456789abcdef".to_string(),
+            "tests live in tests/".to_string(),
+        ]
+        .join("\n");
+        let kept = redact_rejected(&output, &known);
+        let lines: Vec<&str> = kept.split('\n').collect();
+        assert_eq!(lines.len(), 12, "{kept}");
+        assert_eq!(lines[0], "Exploration result:");
+        assert_eq!(lines[1], "[redacted line: credential-token]");
+        assert_eq!(lines[2], "[redacted line: known-credential]");
+        assert_eq!(lines[3], "[redacted line: known-credential]");
+        assert!(lines[4..11]
+            .iter()
+            .all(|line| *line == "[redacted line: private-key]"));
+        assert_eq!(lines[11], "tests live in tests/");
+        for value in [
+            token.as_str(),
+            "synthetic-known-secret-value",
+            "secret",
+            "c3ludGhldGljLWtleS1i",
+            "c3ludGhldGljLXB1",
+        ] {
+            assert!(!kept.contains(value), "{value}: {kept}");
+        }
+        // Whatever is kept passes the rules that rejected it.
+        assert!(kept
+            .split('\n')
+            .all(|line| crate::policy::line_finding(line, &known).is_none()));
+        // A known value split across lines is deleted outright.
+        let split = redact_rejected(
+            "synthetic-known-\nsecret-value",
+            &["-known-\nsecret".into()],
+        );
+        assert!(!split.contains("-known-\nsecret"), "{split}");
+        // A PGP key block is a private key block too.
+        let pgp = format!(
+            "{}\nc3ludGhldGlj\n{}\nafter",
+            key("BEGIN", "PGP").replace("KEY-----", "KEY BLOCK-----"),
+            key("END", "PGP").replace("KEY-----", "KEY BLOCK-----"),
+        );
+        assert_eq!(
+            redact_rejected(&pgp, &[]),
+            ["[redacted line: private-key]"; 3].join("\n") + "\nafter"
+        );
+        // Bounded however much the markers add, and cut at a character
+        // boundary (`truncate` would panic otherwise).
+        let many = format!("{}\nx\n", key("BEGIN", "RSA")).repeat(MAX_FINAL_MESSAGE_BYTES / 16);
+        let kept = redact_rejected(&many, &[]);
+        assert_eq!(kept.len(), MAX_FINAL_MESSAGE_BYTES);
+        assert!(kept.starts_with("[redacted line: private-key]"));
+        let wide = format!("a{}", "é".repeat(MAX_FINAL_MESSAGE_BYTES));
+        let kept = redact_rejected(&wide, &[]);
+        assert_eq!(kept.len(), MAX_FINAL_MESSAGE_BYTES - 1);
+        assert!(kept.ends_with('é'));
     }
 }
