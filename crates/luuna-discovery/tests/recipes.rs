@@ -538,3 +538,141 @@ fn linked_task_runner_files_are_not_read() {
     assert_eq!(discovery.repositories[0].profiles, vec!["unrecognized"]);
     assert!(ids(&discovery).is_empty(), "{:?}", ids(&discovery));
 }
+
+/// `check:a-b` and `check:a:b` share the id `<manager>-check-a-b`. Each is
+/// still proposed: the later one in name order takes the first free `-2`,
+/// `-3`, … suffix, so no qualifying script is dropped, and the longest name
+/// under the longest manager still makes a valid id.
+#[test]
+fn check_scripts_whose_ids_would_collide_are_all_proposed() {
+    let dir = tempfile::tempdir().unwrap();
+    package(
+        dir.path(),
+        serde_json::json!({
+            "check:foo-bar": "node a.mjs",
+            "check:foo:bar": "node b.mjs",
+            "check:foo-bar-2": "node c.mjs",
+        }),
+    );
+    write(dir.path(), "package-lock.json", "{}");
+    let discovery = discover_in(dir.path(), None);
+    assert_eq!(
+        ids(&discovery),
+        vec![
+            "npm-check-foo-bar",
+            "npm-check-foo-bar-2",
+            "npm-check-foo-bar-3"
+        ]
+    );
+    for (id, name, body) in [
+        ("npm-check-foo-bar", "check:foo-bar", "node a.mjs"),
+        ("npm-check-foo-bar-2", "check:foo-bar-2", "node c.mjs"),
+        ("npm-check-foo-bar-3", "check:foo:bar", "node b.mjs"),
+    ] {
+        let proposed = check(&discovery, id);
+        assert_eq!(proposed.check.args, ["run", name], "{id}");
+        assert_eq!(
+            proposed.evidence,
+            [format!("app:package.json#scripts.{name} = {body}")],
+            "{id}"
+        );
+    }
+    assert_eq!(required(&discovery), vec!["npm-check-foo-bar"]);
+    assert!(
+        discovery.manifest_problems.is_empty(),
+        "{:?}",
+        discovery.manifest_problems
+    );
+
+    let long = tempfile::tempdir().unwrap();
+    let dashed = format!("check:{}-{}", "a".repeat(24), "b".repeat(25));
+    let coloned = dashed.replacen('-', ":", 1);
+    assert_eq!((dashed.len(), coloned.len()), (56, 56));
+    let mut scripts = serde_json::Map::new();
+    scripts.insert(dashed.clone(), "true".into());
+    scripts.insert(coloned.clone(), "true".into());
+    package(long.path(), serde_json::Value::Object(scripts));
+    write(long.path(), "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    let discovery = discover_in(long.path(), None);
+    let base = format!("pnpm-{}", dashed.replace(':', "-"));
+    assert_eq!(ids(&discovery), vec![base.clone(), format!("{base}-2")]);
+    assert_eq!(
+        check(&discovery, &base).check.args,
+        ["run", dashed.as_str()]
+    );
+    assert_eq!(
+        check(&discovery, &format!("{base}-2")).check.args,
+        ["run", coloned.as_str()]
+    );
+    assert!(
+        discovery.manifest_problems.is_empty(),
+        "{:?}",
+        discovery.manifest_problems
+    );
+}
+
+/// GNU make reads the first of `GNUmakefile`, `makefile` and `Makefile` that
+/// the directory lists, whatever that entry is, and just refuses a directory
+/// with more than one justfile. Recipes come only from the file the runner
+/// itself would read; when discovery cannot read that file, it proposes none
+/// rather than ones from a file the runner would never read.
+#[test]
+fn recipes_come_only_from_the_file_the_runner_reads() {
+    let unrecognized = |dir: &Path| {
+        let discovery = discover_in(dir, None);
+        assert_eq!(discovery.repositories[0].profiles, vec!["unrecognized"]);
+        assert!(ids(&discovery).is_empty(), "{:?}", ids(&discovery));
+    };
+
+    let oversized = tempfile::tempdir().unwrap();
+    write(
+        oversized.path(),
+        "GNUmakefile",
+        &format!("{}\nother:\n\ttrue\n", "#".repeat(1024 * 1024)),
+    );
+    write(oversized.path(), "Makefile", "test:\n\t./run-tests\n");
+    unrecognized(oversized.path());
+
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join("GNUmakefile")).unwrap();
+    write(directory.path(), "Makefile", "test:\n\t./run-tests\n");
+    unrecognized(directory.path());
+
+    let both = tempfile::tempdir().unwrap();
+    write(both.path(), "justfile", "test:\n    ./run-tests\n");
+    write(both.path(), ".justfile", "check:\n    ./check\n");
+    unrecognized(both.path());
+
+    let preferred = tempfile::tempdir().unwrap();
+    write(preferred.path(), "GNUmakefile", "check:\n\t./check\n");
+    write(preferred.path(), "Makefile", "test:\n\t./run-tests\n");
+    write(preferred.path(), ".justfile", "lint:\n    ./lint\n");
+    let discovery = discover_in(preferred.path(), None);
+    assert_eq!(discovery.repositories[0].profiles, vec!["make", "just"]);
+    assert_eq!(ids(&discovery), vec!["make-check", "just-lint"]);
+    assert_eq!(
+        check(&discovery, "make-check").evidence,
+        ["app:GNUmakefile#check"]
+    );
+    assert_eq!(
+        check(&discovery, "just-lint").evidence,
+        ["app:.justfile#lint"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_runner_file_hides_the_files_behind_it() {
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "GNUmakefile", "other:\n\ttrue\n");
+    write(outside.path(), "justfile", "other:\n    true\n");
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["GNUmakefile", "justfile"] {
+        std::os::unix::fs::symlink(outside.path().join(name), dir.path().join(name)).unwrap();
+    }
+    write(dir.path(), "Makefile", "test:\n\t./run-tests\n");
+    write(dir.path(), ".justfile", "check:\n    ./check\n");
+    let discovery = discover_in(dir.path(), None);
+    assert_eq!(discovery.repositories[0].profiles, vec!["unrecognized"]);
+    assert!(ids(&discovery).is_empty(), "{:?}", ids(&discovery));
+}

@@ -570,9 +570,21 @@ fn node(root: &Path, id: &str, facts: &mut Facts) {
         let promoted = required && *name != "test";
         let args = run(name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // `check:a-b` and `check:a:b` share a base id. `Facts::check` keeps the
+        // first proposal of an id, so a later script takes the first free `-2`,
+        // `-3`, … suffix instead of being dropped. A base id is at most 61
+        // bytes (a 4-byte manager and a 56-byte name), and with at most 8
+        // `check:*` scripts the suffix is one digit, so the id fits 64 bytes.
+        let base = format!("{manager}-{}", name.replace(':', "-"));
+        let mut check_id = base.clone();
+        let mut suffix = 1;
+        while facts.checks.iter().any(|c| c.check.id == check_id) {
+            suffix += 1;
+            check_id = format!("{base}-{suffix}");
+        }
         facts.check(
             Recipe {
-                id: &format!("{manager}-{}", name.replace(':', "-")),
+                id: &check_id,
                 executable: manager,
                 args: &args,
                 required,

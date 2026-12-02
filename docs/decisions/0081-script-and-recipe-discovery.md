@@ -16,10 +16,14 @@ Discovery stays read-only, as ADR 0006 point 4 requires. It reads bounded (1 MiB
    - A script is usable when its body is not empty and is not npm's placeholder test.
    - A `check:*` name is used only when it has a non-empty suffix, is at most 56 bytes, and contains only ASCII alphanumerics, `:`, `-`, `_` and `.`. Such names are sorted, and at most 8 are proposed.
    - The id of a `check:*` recipe is `<manager>-<name>` with `:` replaced by `-` (for example `pnpm-check-product-content`). Its arguments are `run <name>` and its capabilities `node`, the manager and `check`.
+   - Two names can share that id, such as `check:a-b` and `check:a:b`. In name order, a later one takes the first free suffix `-2`, `-3` and so on, so no qualifying script is dropped. The suffix is one digit, so the id stays within 64 bytes.
    - The `test`, `typecheck`, `lint` and `build` recipes keep their earlier ids, arguments, 900-second timeout and capabilities.
    - A usable `scripts.test` stays the only required node recipe, with confidence `observed`. Without one, the first present of `typecheck`, `check`, the first `check:*`, `lint` and `build` becomes required with confidence `inferred`. The `node-tests` question names it and says that it proves that step, not that tests run. The other scripts stay optional and `observed`.
 2. **The script runner.** A declared `packageManager` still wins, then the lockfile (bun, pnpm, yarn, npm), with the existing conflict and ambiguity questions. New: with neither, an existing `pnpm-workspace.yaml` selects `pnpm`, and the `node-lockfile` question says so. The file is always recorded as evidence `<id>:pnpm-workspace.yaml`.
-3. **Task-runner recipes.** Runtime discovery (`task_runners.rs`) reads the first listed `GNUmakefile`, `makefile` or `Makefile`, and the first listed `justfile`, `Justfile` or `.justfile`. It matches the exact names the directory lists, so a case-insensitive file system cannot match the wrong file. It does not follow `include`, `import` or `mod`.
+3. **Task-runner recipes.** Runtime discovery (`task_runners.rs`) reads only the file the runner itself would read. It does not follow `include`, `import` or `mod`.
+   - For make, that is the first of `GNUmakefile`, `makefile` and `Makefile` that the directory lists, whatever that entry is. Discovery matches the exact names the directory lists, so a case-insensitive file system cannot match the wrong file.
+   - For just, it is the one entry named `justfile` or `.justfile` in any letter case, when that entry is `justfile`, `Justfile` or `.justfile`. just refuses a directory with several, so several give no file.
+   - When that file is a symlink, is not a regular file or is over the limit, no recipe is proposed for its runner. A file behind it would be evidence for a command that never reads it.
    - Qualifying names, in rank order: `test`, `check`, `verify`, a name ending in `-check` or starting with `check-`, and `lint`. A name is 1-48 bytes of ASCII alphanumerics, `-`, `_` and `.`, starting with an alphanumeric. This leaves out just's private `_x` recipes and make's special `.X` targets.
    - A just header is a line that is not indented, a comment or an attribute, whose first `:` after the name is not followed by `=`. This leaves out `alias`, `set`, `export` and other assignments.
    - A make target is a word before the first `:` of a line that is not indented or a comment. The line must not be an assignment (`:=`, `::=`, `:::=`, or a `=` before the colon), a pattern rule (`%`), a computed target (`$`, `(`) or a target-specific variable (`=` before the first `;`).
@@ -54,8 +58,11 @@ Discovery stays read-only, as ADR 0006 point 4 requires. It reads bounded (1 MiB
   - `a_required_node_script_makes_the_unittest_fallback_optional`
   - `task_recipe_annotation_follows_the_host_probe`
   - `linked_task_runner_files_are_not_read`
+  - `check_scripts_whose_ids_would_collide_are_all_proposed`
+  - `recipes_come_only_from_the_file_the_runner_reads`
+  - `a_linked_runner_file_hides_the_files_behind_it`
 
   Script and recipe bodies touch a marker file, and the marker never appears.
-- `crates/luuna-discovery/src/task_runners.rs` unit tests: `just_headers_are_recipes_and_assignments_are_not`, `make_targets_skip_assignments_patterns_and_special_targets` and `only_check_like_names_are_ranked`.
-- `crates/luuna-tui/src/detect.rs` unit tests: `a_pnpm_monorepo_offers_its_scripts_and_no_python_fallback`, `every_check_script_follows_the_lockfile_manager`, `just_and_make_recipes_named_like_checks_are_offered` and `configured_pytest_is_still_offered_beside_node_scripts`.
+- `crates/luuna-discovery/src/task_runners.rs` unit tests: `just_headers_are_recipes_and_assignments_are_not`, `make_targets_skip_assignments_patterns_and_special_targets`, `only_check_like_names_are_ranked` and `the_file_is_the_one_the_runner_reads`.
+- `crates/luuna-tui/src/detect.rs` unit tests: `a_pnpm_monorepo_offers_its_scripts_and_no_python_fallback`, `every_check_script_follows_the_lockfile_manager`, `just_and_make_recipes_named_like_checks_are_offered`, `configured_pytest_is_still_offered_beside_node_scripts` and `only_the_file_the_runner_reads_is_offered`.
 - The existing discovery, scaffold, project, multi-repository and guide tests pass unchanged.

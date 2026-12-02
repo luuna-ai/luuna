@@ -37,7 +37,7 @@ const MAX_RECIPES_PER_FILE: usize = 8;
 const MAX_RECIPE_NAME_BYTES: usize = 48;
 /// The Makefile names make reads, in its order.
 const MAKE_FILES: [&str; 3] = ["GNUmakefile", "makefile", "Makefile"];
-/// The justfile names just reads, in its order.
+/// The justfile names this guide reads; just itself reads the only one a root has.
 const JUST_FILES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
 
 fn add(out: &mut Vec<Suggestion>, command: String, because: String) {
@@ -216,14 +216,29 @@ fn check_recipes(names: Vec<(String, usize)>) -> Vec<String> {
     ranked.into_iter().map(|(_, _, name)| name).collect()
 }
 
-/// The first of `candidates` that the root lists under exactly that name and that reads
-/// as a bounded regular file (the listing keeps a case-insensitive file system from
+/// A name just would read as its justfile: `justfile` or `.justfile`, in any letter case.
+fn is_just_candidate(name: &str) -> bool {
+    name.eq_ignore_ascii_case("justfile") || name.eq_ignore_ascii_case(".justfile")
+}
+
+/// The Makefile make reads: the first of [`MAKE_FILES`] the root lists under exactly that
+/// name, whatever that entry is (the listing keeps a case-insensitive file system from
 /// matching `Makefile` to a file called `makefile`).
-fn first_listed(root: &Path, listed: &[String], candidates: &[&str]) -> Option<String> {
-    candidates
-        .iter()
-        .filter(|candidate| listed.iter().any(|name| name == *candidate))
-        .find_map(|candidate| read(root, candidate))
+fn make_file(listed: &[String]) -> Option<&'static str> {
+    MAKE_FILES
+        .into_iter()
+        .find(|file| listed.iter().any(|name| name == file))
+}
+
+/// The justfile just reads: the one entry named `justfile` or `.justfile` in any letter
+/// case, when it is one of [`JUST_FILES`]; just refuses a root with several.
+fn just_file(listed: &[String]) -> Option<&'static str> {
+    let mut candidates = listed.iter().filter(|name| is_just_candidate(name));
+    let only = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    JUST_FILES.into_iter().find(|file| file == only)
 }
 
 /// The Python interpreter this host runs, chosen as the runtime's discovery
@@ -350,13 +365,13 @@ fn test_commands_with(root: &Path, python: &str) -> Vec<Suggestion> {
             entries
                 .flatten()
                 .filter_map(|entry| entry.file_name().into_string().ok())
-                .filter(|name| {
-                    MAKE_FILES.contains(&name.as_str()) || JUST_FILES.contains(&name.as_str())
-                })
+                .filter(|name| MAKE_FILES.contains(&name.as_str()) || is_just_candidate(name))
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(text) = first_listed(root, &listed, &MAKE_FILES) {
+    // Only the file the runner itself reads: one this guide cannot read hides the files
+    // behind it, because the runner would never read those.
+    if let Some(text) = make_file(&listed).and_then(|file| read(root, file)) {
         for name in check_recipes(make_targets(&text)) {
             let because = if name == "test" {
                 "the Makefile has a test target".to_owned()
@@ -366,7 +381,7 @@ fn test_commands_with(root: &Path, python: &str) -> Vec<Suggestion> {
             add(&mut out, format!("make {name}"), because);
         }
     }
-    if let Some(text) = first_listed(root, &listed, &JUST_FILES) {
+    if let Some(text) = just_file(&listed).and_then(|file| read(root, file)) {
         for name in check_recipes(just_recipes(&text)) {
             let because = if name == "test" {
                 "the justfile has a test recipe".to_owned()
@@ -601,5 +616,51 @@ mod tests {
             ]),
             ["python -m unittest -v"]
         );
+    }
+
+    /// Mirrors the runtime fixture `recipes_come_only_from_the_file_the_runner_reads`:
+    /// make reads the first of its file names the root lists, whatever that entry is, and
+    /// just refuses a root with more than one justfile, so nothing is offered from a file
+    /// behind one this guide cannot read.
+    #[test]
+    fn only_the_file_the_runner_reads_is_offered() {
+        let oversized = format!("{}\nother:\n\ttrue\n", "#".repeat(1024 * 1024));
+        assert!(commands(&[
+            ("GNUmakefile", oversized.as_str()),
+            ("Makefile", "test:\n\t./run-tests\n")
+        ])
+        .is_empty());
+        let directory = repo(&[("Makefile", "test:\n\t./run-tests\n")]);
+        std::fs::create_dir(directory.path().join("GNUmakefile")).unwrap();
+        assert!(test_commands_with(directory.path(), "python").is_empty());
+        assert!(commands(&[
+            ("justfile", "test:\n    ./run-tests\n"),
+            (".justfile", "check:\n    ./check\n")
+        ])
+        .is_empty());
+        assert_eq!(
+            commands(&[
+                ("GNUmakefile", "check:\n\t./check\n"),
+                ("Makefile", "test:\n\t./run-tests\n"),
+                (".justfile", "lint:\n    ./lint\n")
+            ]),
+            ["make check", "just lint"]
+        );
+        #[cfg(unix)]
+        {
+            let outside = repo(&[
+                ("GNUmakefile", "other:\n\ttrue\n"),
+                ("justfile", "other:\n    true\n"),
+            ]);
+            let dir = repo(&[
+                ("Makefile", "test:\n\t./run-tests\n"),
+                (".justfile", "check:\n    ./check\n"),
+            ]);
+            for name in ["GNUmakefile", "justfile"] {
+                std::os::unix::fs::symlink(outside.path().join(name), dir.path().join(name))
+                    .unwrap();
+            }
+            assert!(test_commands_with(dir.path(), "python").is_empty());
+        }
     }
 }

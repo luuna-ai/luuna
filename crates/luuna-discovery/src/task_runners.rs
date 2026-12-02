@@ -2,11 +2,12 @@
 //! names say they check the repository (`test`, `check`, `verify`, `*-check`,
 //! `check-*`, `lint`).
 //!
-//! Only the root's own `Makefile` and `justfile` are read, bounded and with
-//! symlinks refused; `include`, `import` and `mod` are not followed, and no
-//! recipe is run. Each qualifying name becomes a proposed `make <name>` or
-//! `just <name>` recipe with its file and name as evidence. One of them is
-//! required only when no stack recipe is.
+//! Only the root's own `Makefile` and `justfile` are read: the one file the
+//! runner itself would read there, bounded and with symlinks refused. When
+//! that file cannot be read, nothing is proposed for its runner. `include`,
+//! `import` and `mod` are not followed, and no recipe is run. Each qualifying
+//! name becomes a proposed `make <name>` or `just <name>` recipe with its file
+//! and name as evidence. One of them is required only when no stack recipe is.
 use super::{read_bounded, Facts, Recipe};
 use luuna_domain::Confidence;
 use std::{collections::BTreeSet, path::Path};
@@ -31,11 +32,34 @@ impl Runner {
         }
     }
 
-    /// The file names each runner reads first, in the order it looks for them.
+    /// The file names discovery reads for each runner, in the runner's order.
     fn files(self) -> [&'static str; 3] {
         match self {
             Runner::Make => ["GNUmakefile", "makefile", "Makefile"],
             Runner::Just => ["justfile", "Justfile", ".justfile"],
+        }
+    }
+
+    /// The file this runner would read in a root that lists `listed`, when it
+    /// is one discovery reads. GNU make reads the first of its names that the
+    /// directory lists, whatever that entry is, so a linked, oversized or
+    /// non-file `GNUmakefile` still hides the `Makefile` behind it. just reads
+    /// the one entry named `justfile` or `.justfile` in any letter case and
+    /// refuses a directory with several, so several mean no file.
+    fn file(self, listed: &[String]) -> Option<&'static str> {
+        match self {
+            Runner::Make => self
+                .files()
+                .into_iter()
+                .find(|file| listed.iter().any(|name| name == file)),
+            Runner::Just => {
+                let mut candidates = listed.iter().filter(|name| is_just_candidate(name));
+                let only = candidates.next()?;
+                if candidates.next().is_some() {
+                    return None;
+                }
+                self.files().into_iter().find(|file| file == only)
+            }
         }
     }
 
@@ -67,20 +91,16 @@ pub(super) fn inspect(root: &Path, id: &str, facts: &mut Facts) {
     let present: Vec<String> = entries
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| {
-            [Runner::Make, Runner::Just]
-                .iter()
-                .any(|runner| runner.files().contains(&name.as_str()))
-        })
+        .filter(|name| Runner::Make.files().contains(&name.as_str()) || is_just_candidate(name))
         .collect();
     let mut candidates = Vec::new();
     for runner in [Runner::Make, Runner::Just] {
-        let Some((file, text)) = runner
-            .files()
-            .into_iter()
-            .filter(|file| present.iter().any(|name| name == file))
-            .find_map(|file| read_bounded(root, file).map(|text| (file, text)))
-        else {
+        let Some(file) = runner.file(&present) else {
+            continue;
+        };
+        // Only the file the runner reads: when it cannot be read here, a file
+        // behind it would be evidence for a command that never reads it.
+        let Some(text) = read_bounded(root, file) else {
             continue;
         };
         let recipes = qualifying(runner.names(&text));
@@ -141,6 +161,12 @@ pub(super) fn inspect(root: &Path, id: &str, facts: &mut Facts) {
             file = best.file,
         ),
     );
+}
+
+/// A name just would read as its justfile: `justfile` or `.justfile`, in any
+/// letter case.
+fn is_just_candidate(name: &str) -> bool {
+    name.eq_ignore_ascii_case("justfile") || name.eq_ignore_ascii_case(".justfile")
 }
 
 /// The qualifying names of one file: deduplicated, sorted by rank and then
@@ -347,5 +373,34 @@ mod tests {
         );
         let many: Vec<(String, usize)> = (0..12).map(|n| (format!("c{n:02}-check"), n)).collect();
         assert_eq!(qualifying(many).len(), MAX_RECIPES_PER_FILE);
+    }
+
+    /// Listings a case-insensitive file system cannot hold are covered here
+    /// rather than on disk.
+    #[test]
+    fn the_file_is_the_one_the_runner_reads() {
+        let file = |runner: Runner, listed: &[&str]| {
+            let listed: Vec<String> = listed.iter().map(|name| (*name).to_owned()).collect();
+            runner.file(&listed)
+        };
+        assert_eq!(
+            file(Runner::Make, &["Makefile", "makefile", "GNUmakefile"]),
+            Some("GNUmakefile")
+        );
+        assert_eq!(
+            file(Runner::Make, &["Makefile", "makefile"]),
+            Some("makefile")
+        );
+        assert_eq!(file(Runner::Make, &["Makefile"]), Some("Makefile"));
+        assert_eq!(file(Runner::Make, &["MAKEFILE", "justfile"]), None);
+        assert_eq!(
+            file(Runner::Just, &["Makefile", "Justfile"]),
+            Some("Justfile")
+        );
+        assert_eq!(file(Runner::Just, &[".justfile"]), Some(".justfile"));
+        assert_eq!(file(Runner::Just, &["justfile", "JUSTFILE"]), None);
+        assert_eq!(file(Runner::Just, &["justfile", ".JustFile"]), None);
+        assert_eq!(file(Runner::Just, &["JUSTFILE"]), None);
+        assert_eq!(file(Runner::Just, &["GNUmakefile"]), None);
     }
 }
