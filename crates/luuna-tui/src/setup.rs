@@ -606,17 +606,27 @@ fn pi_note(
     } else {
         ""
     };
-    if env("LUUNA_PI_COMMAND").is_some() || env("LUUNA_PI_ARGS_JSON").is_some() {
+    // The Pi the runtime launches, decided as the runtime's environment is: a
+    // blank override gives way to the saved value (see [`owned_pi_launch`]).
+    let overrides = |name: &str| overriding(env, name);
+    if overrides("LUUNA_PI_COMMAND").is_some() || overrides("LUUNA_PI_ARGS_JSON").is_some() {
         return format!("Pi: your own (LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON in this shell's environment). Luuna launches it as given and never updates it.{oauth_elsewhere}");
     }
-    if tools.is_some_and(|tools| owns_pi_with(env, vars, &pi_entry(&tools.join("pi")))) {
+    if tools.is_some_and(|tools| owns_pi_with(&overrides, vars, &pi_entry(&tools.join("pi")))) {
+        // Updates follow [`owns_pi`], where any exported override, even a
+        // blank one, has always meant the user's own Pi.
+        let updates = if env("LUUNA_PI_COMMAND").is_some() || env("LUUNA_PI_ARGS_JSON").is_some() {
+            "This shell exports an empty LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON, so lu init and launches from this shell do not update it; unset it to keep Pi on the latest release."
+        } else {
+            "lu init and launches keep it on the latest release."
+        };
         return match auth_file(env, vars) {
             Some((path, source)) if Path::new(&path).is_absolute() => format!(
-                "Pi: Luuna's own, using OpenAI OAuth through the OAuth launcher (LUUNA_PI_AUTH_FILE from the {}). lu init and launches keep it on the latest release.",
+                "Pi: Luuna's own, using OpenAI OAuth through the OAuth launcher (LUUNA_PI_AUTH_FILE from the {}). {updates}",
                 source.label()
             ),
             Some(_) => "Pi: Luuna's own, set to use OpenAI OAuth, but LUUNA_PI_AUTH_FILE is not an absolute path, so Luuna does not start the runtime; correct it with lu auth set LUUNA_PI_AUTH_FILE.".into(),
-            None => "Pi: Luuna's own, using provider API keys. lu init and launches keep it on the latest release.".into(),
+            None => format!("Pi: Luuna's own, using provider API keys. {updates}"),
         };
     }
     if vars.contains_key("LUUNA_PI_COMMAND") || vars.contains_key("LUUNA_PI_ARGS_JSON") {
@@ -973,6 +983,13 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 
+/// A non-blank environment value of `name`: what a runtime Luuna starts
+/// actually gets, since a blank one is replaced by the saved value there
+/// (see [`unset`]).
+fn overriding(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name).filter(|value| !value.trim().is_empty())
+}
+
 /// Whether the saved settings run Luuna's own Pi from its private tools
 /// folder, rather than a Pi the user chose. Only that one is ever updated.
 fn owns_pi(vars: &BTreeMap<String, String>, entry: &Path) -> bool {
@@ -1028,8 +1045,12 @@ pub fn owned_pi_launch(
     vars: &BTreeMap<String, String>,
     tools: &Path,
 ) -> io::Result<Option<Vec<String>>> {
-    // Ownership is decided on the folder as `lu init` saved it.
-    if !owns_pi_with(env, vars, &pi_entry(&tools.join("pi"))) {
+    // Ownership is decided on the folder as `lu init` saved it, and on the
+    // overrides the runtime gets: a blank LUUNA_PI_COMMAND or
+    // LUUNA_PI_ARGS_JSON gives way to the saved value, so the runtime still
+    // launches Luuna's own Pi and needs the launcher.
+    let overrides = |name: &str| overriding(env, name);
+    if !owns_pi_with(&overrides, vars, &pi_entry(&tools.join("pi"))) {
         return Ok(None);
     }
     let Some((auth, _)) = auth_file(env, vars) else {

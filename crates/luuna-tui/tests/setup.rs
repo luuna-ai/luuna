@@ -1345,3 +1345,86 @@ fn auth_saves_and_forgets_the_oauth_auth_file_path() {
     assert!(ok, "{text}");
     assert!(text.contains("LUUNA_PI_AUTH_FILE   not set"), "{text}");
 }
+
+#[test]
+fn a_blank_pi_override_still_launches_luunas_own_pi_through_the_oauth_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut vars = owned_pi_settings(&tools);
+    vars.insert("LUUNA_PI_AUTH_FILE".into(), auth.clone());
+    let expected = vec![
+        tools
+            .join("pi-oauth/oauth-launch.mjs")
+            .to_string_lossy()
+            .into_owned(),
+        "--luuna-auth-file".to_owned(),
+        auth,
+        "--luuna-pi-root".to_owned(),
+        tools
+            .join("pi/node_modules/@earendil-works/pi-coding-agent")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    // A runtime Luuna starts gets the saved value wherever the environment's
+    // is blank, so it launches Luuna's own Pi, which needs the launcher.
+    for name in ["LUUNA_PI_COMMAND", "LUUNA_PI_ARGS_JSON"] {
+        for blank in ["", "  "] {
+            let env = |asked: &str| (asked == name).then(|| blank.to_owned());
+            assert_eq!(
+                luuna_tui::setup::owned_pi_launch(&env, &vars, &tools).unwrap(),
+                Some(expected.clone()),
+                "{name}={blank:?} skipped the OAuth launcher"
+            );
+        }
+    }
+    // A blank command beside arguments the user exported is still their Pi.
+    let env = |asked: &str| match asked {
+        "LUUNA_PI_COMMAND" => Some(String::new()),
+        "LUUNA_PI_ARGS_JSON" => Some("[\"/opt/pi/cli.js\"]".to_owned()),
+        _ => None,
+    };
+    assert_eq!(
+        luuna_tui::setup::owned_pi_launch(&env, &vars, &tools).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn doctor_describes_the_pi_luuna_launches_beside_a_blank_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = dir.path().join("tools");
+    let url = closed_url();
+    let auth = dir
+        .path()
+        .join("pi-auth.json")
+        .to_string_lossy()
+        .into_owned();
+    let mut oauth = owned_pi_settings(&tools);
+    oauth.insert("LUUNA_PI_AUTH_FILE".into(), auth);
+    let blank = |name: &str| (name == "LUUNA_PI_ARGS_JSON").then(String::new);
+    let notes = luuna_tui::setup::doctor_notes_for(&oauth, blank, &url, Some(&tools)).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("OpenAI OAuth"),
+        "{notes:?}"
+    );
+    // The blank override still keeps this shell's init and launches from
+    // updating it, as it always has.
+    assert!(
+        notes[0].contains("empty LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON")
+            && !notes[0].contains("keep it on the latest release"),
+        "{notes:?}"
+    );
+    let keys = owned_pi_settings(&tools);
+    let blank = |name: &str| (name == "LUUNA_PI_COMMAND").then(|| " ".to_owned());
+    let notes = luuna_tui::setup::doctor_notes_for(&keys, blank, &url, Some(&tools)).await;
+    assert!(
+        notes[0].contains("Luuna's own") && notes[0].contains("provider API keys"),
+        "{notes:?}"
+    );
+}
