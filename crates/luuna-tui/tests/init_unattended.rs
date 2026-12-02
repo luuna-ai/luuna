@@ -451,6 +451,8 @@ async fn unattended_answers_run_each_requested_step() {
             "missions init",
             "atlas init",
             "beacon init",
+            // Intent (ADR 0080) gets its store and its own hooks; it writes no section.
+            "intent init",
             "missions onboard --stdout",
             "atlas onboard --stdout",
             "beacon onboard --stdout",
@@ -459,6 +461,7 @@ async fn unattended_answers_run_each_requested_step() {
             "beacon onboard",
             "missions setup claude",
             "atlas setup claude",
+            "intent setup claude",
             "atlas setup codex",
         ]
     );
