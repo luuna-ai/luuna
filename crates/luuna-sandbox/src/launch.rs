@@ -394,6 +394,11 @@ mod resolver_tests {
     fn a_resolver_link_out_of_the_mounts_grants_only_its_targets() {
         let root = std::env::temp_dir().join(format!("luuna-resolv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        // A bwrap host's mounts are real folders, but the temporary folder can be
+        // reached through a link (/var -> /private/var on macOS): build the
+        // fixture at its real path, as the PATH test below does.
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
         let etc = root.join("etc");
         let run = root.join("run/systemd/resolve");
         std::fs::create_dir_all(&etc).unwrap();
@@ -409,8 +414,7 @@ mod resolver_tests {
         let hosts = etc.join("hosts").to_string_lossy().into_owned();
         let covered = etc.to_string_lossy().into_owned();
         let grants = link_targets_outside(&[resolv.as_str(), hosts.as_str()], &[covered.as_str()]);
-        let real_root = std::fs::canonicalize(&root).unwrap();
-        let expected: PathBuf = real_root.join("run/systemd/resolve/stub-resolv.conf");
+        let expected: PathBuf = root.join("run/systemd/resolve/stub-resolv.conf");
         assert!(grants
             .iter()
             .any(|g| std::fs::canonicalize(g).unwrap() == expected));
