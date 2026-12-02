@@ -4,7 +4,8 @@
 //! credential presence (names only, never values), the service port, the pinned
 //! native component backend and optional JavaScript recipe runtime. The report is the same
 //! JSON in both places; the route builds it from the running runtime's own
-//! configuration, the command from the environment it was started in.
+//! configuration, the command from the environment it was started in. The
+//! route also names its data folder (ADR 0089).
 //!
 //! Every probe that runs a program is bounded: a program that does not answer
 //! within [`PROBE_DEADLINE`] is killed and reported as a failure, so a hung
@@ -37,6 +38,11 @@ pub struct DoctorItem {
 pub struct DoctorReport {
     pub ok: bool,
     pub items: Vec<DoctorItem>,
+    /// The running runtime's data folder. Only the route sets it, so a client
+    /// can tell whether the runtime that answers uses the folder its saved
+    /// settings name (ADR 0089); the command's report leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
 }
 
 impl DoctorReport {
@@ -238,7 +244,11 @@ pub fn doctor_report(probes: &DoctorProbes) -> DoctorReport {
         item("components", false, (probes.components)()),
     ];
     let ok = items.iter().all(|item| item.status != "missing");
-    DoctorReport { ok, items }
+    DoctorReport {
+        ok,
+        items,
+        data_dir: None,
+    }
 }
 
 /// Provider credential variable names by presence: those with a value and
@@ -334,10 +344,34 @@ fn version_of_within(program: &str, argument: &str, deadline: Duration) -> Resul
     Ok(line)
 }
 
+/// How the Pi launcher reaches a model provider (ADR 0089): through the OpenAI
+/// OAuth launcher when its arguments name an auth file (ADR 0049), otherwise
+/// with provider API keys. `auth_file_set` says whether `LUUNA_PI_AUTH_FILE`
+/// is set, which only the OAuth launcher uses.
+pub fn pi_mode(launcher_args: &[String], auth_file_set: bool) -> &'static str {
+    if launcher_args.iter().any(|arg| arg == "--luuna-auth-file") {
+        "OpenAI OAuth through the OAuth launcher"
+    } else if auth_file_set {
+        "provider API keys; LUUNA_PI_AUTH_FILE is set but this launcher does not use it"
+    } else {
+        "provider API keys"
+    }
+}
+
 /// The Pi launcher the service would start, resolved and version-probed in a
 /// private temporary directory (no model call, no user Pi configuration).
-/// The engine bounds the probe itself (15 seconds).
+/// The engine bounds the probe itself (15 seconds). The detail names the
+/// launch mode in effect, whether the probe passed or not.
 pub fn probe_pi(program: &Path, launcher_args: &[String]) -> Result<String, String> {
+    let auth_file_set = std::env::var_os(luuna_engine_pi::OAUTH_AUTH_FILE_VARIABLE)
+        .is_some_and(|value| !value.is_empty());
+    let mode = pi_mode(launcher_args, auth_file_set);
+    probe_pi_version(program, launcher_args)
+        .map(|detail| format!("{detail}; mode: {mode}"))
+        .map_err(|detail| format!("{detail}; mode: {mode}"))
+}
+
+fn probe_pi_version(program: &Path, launcher_args: &[String]) -> Result<String, String> {
     let (resolved, args) = luuna_engine_pi::resolve_launcher(program, launcher_args)
         .map_err(|error| error.to_string())?;
     let scratch = std::env::temp_dir().join(format!("luuna-doctor-{}", uuid::Uuid::new_v4()));
@@ -526,6 +560,7 @@ pub fn host_probes(host: Host) -> DoctorProbes {
 /// thread and the request fails with 503 at [`ROUTE_DEADLINE`].
 pub async fn doctor(State(state): State<AppState>) -> Result<Json<DoctorReport>, ApiError> {
     let config = state.config.clone();
+    let data_dir = config.data_dir.to_string_lossy().into_owned();
     let host = Host {
         data_dir: config.data_dir.clone(),
         git_program: config.git_program.clone(),
@@ -541,7 +576,10 @@ pub async fn doctor(State(state): State<AppState>) -> Result<Json<DoctorReport>,
     };
     let probing = tokio::task::spawn_blocking(move || doctor_report(&host_probes(host)));
     match tokio::time::timeout(ROUTE_DEADLINE, probing).await {
-        Ok(Ok(report)) => Ok(Json(report)),
+        Ok(Ok(mut report)) => {
+            report.data_dir = Some(data_dir);
+            Ok(Json(report))
+        }
         Ok(Err(_)) => Err(ApiError(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "the doctor probes panicked".into(),
@@ -705,5 +743,94 @@ mod tests {
         let hung = version_of_within("sleep", "30", Duration::from_millis(200)).unwrap_err();
         assert!(hung.contains("did not answer within"), "{hung}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_pi_item_names_the_launch_mode() {
+        let oauth: Vec<String> = [
+            "/luuna-synthetic/tools/pi-oauth/oauth-launch.mjs",
+            "--luuna-auth-file",
+            "/luuna-synthetic/auth.json",
+            "--luuna-pi-root",
+            "/luuna-synthetic/tools/pi/node_modules/@earendil-works/pi-coding-agent",
+        ]
+        .map(String::from)
+        .to_vec();
+        let plain = vec![
+            "/luuna-synthetic/tools/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+                .to_owned(),
+        ];
+        assert_eq!(
+            pi_mode(&oauth, true),
+            "OpenAI OAuth through the OAuth launcher"
+        );
+        assert_eq!(
+            pi_mode(&oauth, false),
+            "OpenAI OAuth through the OAuth launcher"
+        );
+        assert_eq!(pi_mode(&plain, false), "provider API keys");
+        assert_eq!(
+            pi_mode(&plain, true),
+            "provider API keys; LUUNA_PI_AUTH_FILE is set but this launcher does not use it"
+        );
+        // A failed probe names the mode as well, and the remedy follows it.
+        let failed = probe_pi(Path::new("luuna-no-such-pi-for-doctor"), &oauth).unwrap_err();
+        assert!(
+            failed.ends_with("; mode: OpenAI OAuth through the OAuth launcher"),
+            "{failed}"
+        );
+        let report = doctor_report(&probes(Err(failed), Ok("ok".into())));
+        let pi = report.items.iter().find(|i| i.name == "pi").unwrap();
+        assert_eq!(pi.status, "missing");
+        assert!(
+            pi.detail
+                .contains("; mode: OpenAI OAuth through the OAuth launcher. Run `lu init`"),
+            "{}",
+            pi.detail
+        );
+    }
+
+    #[test]
+    fn the_report_carries_a_data_folder_only_when_set() {
+        let mut report = doctor_report(&probes(Ok("pi".into()), Ok("ok".into())));
+        assert_eq!(report.data_dir, None);
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json.get("data_dir").is_none(), "{json}");
+        report.data_dir = Some("/luuna-synthetic/data".into());
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["data_dir"], "/luuna-synthetic/data");
+        // The command's table is unchanged by it.
+        assert!(!report.table().contains("/luuna-synthetic/data"));
+    }
+
+    #[tokio::test]
+    async fn the_route_reports_its_own_data_folder() {
+        let root =
+            std::env::temp_dir().join(format!("luuna-doctor-route-{}", uuid::Uuid::new_v4()));
+        let state = AppState::open(crate::RuntimeConfig {
+            data_dir: root.clone(),
+            pi_program: "luuna-no-such-pi-for-doctor".into(),
+            pi_launcher_args: vec![],
+            git_program: "git".into(),
+            provider: None,
+            model: None,
+            token: "synthetic-doctor-route-token-with-at-least-32-bytes".into(),
+            max_run_seconds: 10,
+        })
+        .unwrap();
+        let Json(report) = doctor(State(state.clone())).await.unwrap();
+        assert_eq!(
+            report.data_dir.as_deref(),
+            Some(root.to_string_lossy().as_ref())
+        );
+        let pi = report.items.iter().find(|i| i.name == "pi").unwrap();
+        assert!(
+            pi.detail.contains("; mode: provider API keys"),
+            "{}",
+            pi.detail
+        );
+        state.cancel_active();
+        drop(state);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

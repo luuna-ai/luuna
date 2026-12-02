@@ -28,6 +28,13 @@ repository. Opening the workbench or running a command then starts the saved
 runtime when it is not running. A runtime someone started by hand keeps its
 own token, and the hidden prompt stays for that case.
 
+`lu init` keeps one identity ([ADR 0089](decisions/0089-own-pi-oauth-and-one-local-identity.md)):
+it saves an exported `LUUNA_API_TOKEN` and `LUUNA_DATA_DIR` once the runtime on
+the default port accepts the token, and never mints one beside a runtime started
+elsewhere. `lu doctor` names a split identity and which Pi runs in which mode.
+With `LUUNA_PI_AUTH_FILE` set or saved, Luuna's own Pi runs through the OpenAI
+OAuth launcher and is still updated; a Pi the user chose is never wrapped.
+
 Provider keys and the GitHub token come from one chain
 ([ADR 0070](decisions/0070-credential-chain.md)): the environment, then the
 OS keychain (macOS Keychain or the Secret Service), then the private settings
