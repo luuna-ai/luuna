@@ -37,8 +37,10 @@ pub const ANDROID_SDK_TOOL: &str = "android-sdk";
 
 /// Tools a profile's checks may need and the arguments that print their
 /// version. `go`, `adb` and `java` have no `--version`.
-const PROBED_TOOLS: [(&str, &[&str]); 20] = [
+const PROBED_TOOLS: [(&str, &[&str]); 22] = [
     ("git", &["--version"]),
+    ("just", &["--version"]),
+    ("make", &["--version"]),
     ("node", &["--version"]),
     ("npm", &["--version"]),
     ("pnpm", &["--version"]),
@@ -68,7 +70,7 @@ const MACOS_TOOLS: [(&str, &[&str]); 2] =
 /// Which probed tools satisfy a declared capability; mirrors the executor's
 /// table so the annotation predicts what execution will find. Unknown
 /// capability names are descriptive tags (`test`, `lint`) and need no tool.
-const CAPABILITY_TOOLS: [(&str, &[&str]); 21] = [
+const CAPABILITY_TOOLS: [(&str, &[&str]); 23] = [
     ("cargo", &["cargo"]),
     ("rust", &["rustc"]),
     ("clippy", &["cargo-clippy"]),
@@ -88,6 +90,8 @@ const CAPABILITY_TOOLS: [(&str, &[&str]); 21] = [
     ("gradle", &["gradle"]),
     ("xcode", &["xcodebuild"]),
     ("git", &["git"]),
+    ("just", &["just"]),
+    ("make", &["make"]),
     ("android-sdk", &[ANDROID_SDK_TOOL]),
     ("android-device", &["adb"]),
 ];
@@ -113,6 +117,8 @@ pub fn install_hint(tool: &str) -> &'static str {
         ANDROID_SDK_TOOL => "install the Android SDK with Android Studio and set ANDROID_HOME (or ANDROID_SDK_ROOT)",
         "xcodebuild" | "swift" => "requires macOS with Xcode installed (`xcode-select --install` provides the command line tools only)",
         "git" => "install Git (git-scm.com)",
+        "just" => "install just (just.systems, or the platform package manager)",
+        "make" => "install make (the Xcode command line tools on macOS, build-essential on Debian/Ubuntu, or the platform package manager)",
         _ => "install the tool and put it on PATH",
     }
 }
@@ -203,7 +209,7 @@ pub fn probe_host_on(search_path: Option<&std::ffi::OsStr>) -> HostCapabilities 
 }
 
 /// [`probe_host`] with a process-wide cache, so repeated discoveries do not
-/// start twenty version probes each. The cache expires after
+/// start a version probe per tool each time. The cache expires after
 /// [`PROBE_CACHE_TTL`]; a tool installed meanwhile is seen by the next probe.
 pub fn probe_host_cached() -> HostCapabilities {
     static CACHE: OnceLock<Mutex<Option<(Instant, HostCapabilities)>>> = OnceLock::new();
