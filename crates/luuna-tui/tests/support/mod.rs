@@ -1,5 +1,5 @@
 //! A mock runtime for the client tests: a loopback HTTP/1.1 server that records every request and
-//! answers from a handler. Nothing here touches a real runtime.
+//! answers from a handler. Nothing here touches a real runtime or the developer's settings.
 #![allow(dead_code)]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -121,6 +121,8 @@ pub fn serve(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Moc
 }
 
 /// Runs the built client with `argv` against `url`; returns (exit code, stdout, stderr).
+/// The client starts with an empty environment and an empty private home, so the developer's
+/// saved settings, keychain and `LUUNA_*` values never reach it.
 pub fn run_client(
     argv: &[&str],
     url: &str,
@@ -129,20 +131,31 @@ pub fn run_client(
     cwd: &std::path::Path,
 ) -> (i32, String, String) {
     use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
     let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
     command
         .args(argv)
         .current_dir(cwd)
-        .env_remove("LUUNA_CLI_NAME")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("XDG_CONFIG_HOME", &config)
+        .env("LUUNA_TUI_CONFIG", config.join("luuna").join("tui.json"))
+        .env("LUUNA_KEYCHAIN", "off")
         .env("NO_COLOR", "1")
         .env("LUUNA_URL", url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    match token {
-        Some(token) => command.env("LUUNA_API_TOKEN", token),
-        None => command.env_remove("LUUNA_API_TOKEN"),
-    };
+    for name in ["PATH", "SystemRoot", "WINDIR", "PATHEXT"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    if let Some(token) = token {
+        command.env("LUUNA_API_TOKEN", token);
+    }
     let mut child = command.spawn().unwrap();
     child
         .stdin
