@@ -1467,21 +1467,33 @@ async fn cancel(
     // A worker that already returned has dropped its receiver while its
     // supervisor removes the entry: nothing is left to stop, so the settled
     // state answers, as a repeated cancel always does (ADR 0004).
-    if recover(&state.active)
+    //
+    // The active map stays held while an idle run is settled (ADR 0083): the
+    // sites that start a worker leave `approved` and insert it under the same
+    // map, and every site takes the map before the store.
+    let active = recover(&state.active);
+    if active
         .get(&id)
         .is_some_and(|sender| sender.send(true).is_ok())
     {
         return Ok((StatusCode::ACCEPTED, Json(run)));
     }
-    let run = state
-        .store
-        .lock()
-        .map_err(internal)?
+    let mut store = state.store.lock().map_err(internal)?;
+    let run = store
         .get_run(&id)
         .map_err(internal)?
         .ok_or_else(not_found)?;
     if run.state.is_terminal() {
         return Ok((StatusCode::OK, Json(run)));
+    }
+    if run.state.cancellable_without_worker() {
+        return store
+            .cancel_idle_run(&id)
+            .map(|run| (StatusCode::OK, Json(run)))
+            .map_err(|error| match error {
+                luuna_storage::StorageError::NotFound(_) => not_found(),
+                error => crate::projects::storage_error(error),
+            });
     }
     Err(ApiError(
         StatusCode::CONFLICT,

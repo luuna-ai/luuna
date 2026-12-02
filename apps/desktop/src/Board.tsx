@@ -27,6 +27,7 @@ function BoardCardView({ card, busy, onOpen }: { card: BoardCard; busy: boolean;
     : card.state ? <StatusBadge tone={runTone[card.state]}>{card.state.replace(/_/g, " ")}</StatusBadge> : <StatusBadge>no plan</StatusBadge>;
   const meta = <>
     {state}
+    {card.stale && <StatusBadge tone="attention">stale plan</StatusBadge>}
     {card.purpose && <StatusBadge>{card.purpose.replace(/_/g, " ")}</StatusBadge>}
     <Id>{card.kind === "prerequisite" ? card.repository_id : shortId(card.ticket_id ?? "")}</Id>
     {card.plan_revision !== undefined && <span>plan r{card.plan_revision}</span>}

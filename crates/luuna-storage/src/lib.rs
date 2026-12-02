@@ -364,6 +364,46 @@ impl Store {
         Ok(event)
     }
 
+    /// Settle a workflow that has no worker running (ADR 0083): `discovered`,
+    /// `plan_ready`, `approved`, `paused` or `testing_blocked` becomes
+    /// `cancelled` with a `run.cancelled` event carrying a reason. A terminal
+    /// run is returned unchanged and writes nothing; any other state is
+    /// refused because only the worker that owns it can stop it.
+    pub fn cancel_idle_run(&mut self, run_id: &str) -> Result<RunRecord> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run = get_run(&tx, run_id)?.ok_or_else(|| StorageError::NotFound(run_id.into()))?;
+        if run.state.is_terminal() {
+            return Ok(run);
+        }
+        let words = state_json(run.state)?.trim_matches('"').replace('_', " ");
+        if !run.state.cancellable_without_worker() {
+            return Err(StorageError::Invalid(format!(
+                "this run is {words}; only the worker that owns it can stop it"
+            )));
+        }
+        transition(
+            &tx,
+            run_id,
+            run.revision,
+            RunState::Cancelled,
+            "run.cancelled",
+            serde_json::json!({
+                "reason": format!("cancelled while {words}; no work was running"),
+                "previous_state": run.state,
+            }),
+        )?;
+        tx.commit()?;
+        project_log::mirror(
+            &mut self.connection,
+            self.data_dir.as_deref(),
+            &[run.project_id.as_str()],
+        );
+        self.get_run(run_id)?
+            .ok_or_else(|| StorageError::NotFound(run_id.into()))
+    }
+
     /// Take a stopped workflow off the developer's attention list (ADR 0075).
     /// Only a run that waits on the developer (`failed`, `interrupted`,
     /// `paused`, `testing_blocked`) or one already `cancelled` can be
