@@ -2636,7 +2636,7 @@
           "boolean": true
         },
         "explore": {
-          "description": "with --yes: explore the repository with read-only, sandboxed agents (uses your model provider), follow the exploration and report its proposals, accepting none (default: skip)",
+          "description": "with --yes: explore the repository with read-only agents (uses your model provider; in the OS sandbox when it is available, and each explorer's recorded sandbox status is reported), follow the exploration and report its proposals, accepting none (default: skip)",
           "boolean": true
         },
         "baseline": {

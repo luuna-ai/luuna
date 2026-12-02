@@ -5,8 +5,11 @@
 //! here, confirmed once through the Manifest step's own flow because the runtime accumulates the
 //! accepted ones on one discovery; memory in the Suite step once the suite is enabled; tickets at
 //! the Ticket step. Under `init --yes` it only reports the proposals and accepts none (ADR 0085
-//! decision 3). Every runtime or model string shown or reported is scrubbed (`scrub`, `clean`)
-//! or, in a command, escaped (`word`); what accepting a proposal runs or records is shown whole.
+//! decision 3). Each explorer's sandbox status is shown as the runtime recorded it, never
+//! assumed: an explorer runs without the OS sandbox where the host has none, the runtime was
+//! started without agent sandboxing or the project's trusted configuration turns it off. Every runtime or model string shown or reported is
+//! scrubbed (`scrub`, `clean`) or, in a command, escaped (`word`); what accepting a proposal
+//! runs or records is shown whole.
 use super::style as s;
 use super::{confirm_flow, unmarked, DraftSource, Exit, Guide, Outcome, POLL_MS, WIDTH};
 use crate::client::is_terminal;
@@ -28,7 +31,10 @@ const EVIDENCE: usize = 3;
 /// The name decisions are recorded under: `lu explore accept`'s default (ADR 0088 decision 12).
 const BY: &str = "developer";
 
-const BLURB: &str = "Exploration is optional. Read-only explorer agents, in the OS sandbox and on a private copy of each checkout at HEAD, read the code (read, grep, find and ls only) and propose check recipes, starter memory and follow-up tickets. Nothing is recorded, run or confirmed until you accept a proposal.";
+const BLURB: &str = "Exploration is optional. Read-only explorer agents, on a private copy of each checkout at HEAD, read the code (read, grep, find and ls only) and propose check recipes, starter memory and follow-up tickets. They run in the OS sandbox when it is available and not turned off; the guide shows the sandbox status the runtime records for each explorer. Nothing is recorded, run or confirmed until you accept a proposal.";
+/// What the step promises about the sandbox before any explorer runs: only what the runtime
+/// may do, never that it will.
+const SANDBOX: &str = "read-only, and in the OS sandbox when it is available";
 
 /// Characters that hide or reorder text without showing: zero-width characters, bidirectional
 /// marks, embeddings, overrides and isolates, line and paragraph separators, invisible
@@ -174,6 +180,8 @@ pub(super) struct Exploration {
     /// The short id the commands take, cleaned for display.
     short: String,
     state: String,
+    /// The explorers as the runtime last showed them, each with the sandbox status it recorded.
+    explorers: Vec<J>,
     proposals: Vec<J>,
 }
 
@@ -183,6 +191,7 @@ impl Exploration {
         Exploration {
             short: clean(&crate::refs::short_id(&id)),
             state: text(view.get("state")),
+            explorers: view.get("explorers").items().to_vec(),
             proposals: Vec::new(),
             id,
         }
@@ -212,11 +221,19 @@ impl Exploration {
             *slot = proposal;
         }
     }
-    /// What `init --json` reports as `exploration`.
+    /// What `init --json` reports as `exploration`: each explorer with the sandbox status the
+    /// runtime recorded for it (null when it recorded none), and each proposal.
     pub(super) fn summary(&self) -> Value {
         json!({
             "id": clean(&self.id),
             "state": self.state,
+            "explorers": self.explorers.iter().map(|e| json!({
+                "id": text(e.get("id")),
+                "repository_id": text(e.get("repository_id")),
+                "area": text(e.get("area")),
+                "outcome": text(e.get("outcome")),
+                "sandbox": sandbox(e).unwrap_or(Value::Null),
+            })).collect::<Vec<_>>(),
             "proposals": self.proposals.iter().map(|p| json!({
                 "id": text(p.get("id")),
                 "kind": text(p.get("kind")),
@@ -225,6 +242,51 @@ impl Exploration {
                 "summary": summary(p),
             })).collect::<Vec<_>>(),
         })
+    }
+}
+
+/// The sandbox status the runtime recorded for an explorer when it started it (ADR 0072): its
+/// `status` (on, off or unavailable) with the `backend` when on, or the `reason` and the
+/// `warning` when not, each cleaned. None while the runtime has recorded none (the explorer has
+/// not started). Shown as recorded, never inferred.
+fn sandbox(explorer: &J) -> Option<Value> {
+    let recorded = explorer.get("sandbox");
+    if recorded.nullish() {
+        return None;
+    }
+    let mut shown = serde_json::Map::new();
+    for key in ["status", "backend", "reason", "warning"] {
+        let value = recorded.get(key);
+        if !value.nullish() {
+            shown.insert(key.to_string(), Value::String(text(value)));
+        }
+    }
+    Some(Value::Object(shown))
+}
+
+/// Whether the runtime recorded the OS sandbox as on.
+fn sandboxed(status: &Value) -> bool {
+    status["status"] == "on"
+}
+
+/// A recorded sandbox status, short: `sandbox on (Seatbelt)`, `sandbox unavailable`.
+fn sandbox_label(status: &Value) -> String {
+    let field = |key: &str| status[key].as_str().filter(|v| !v.is_empty());
+    match (field("status"), field("backend")) {
+        (Some("on"), Some(backend)) => format!("sandbox on ({backend})"),
+        (Some(status), _) => format!("sandbox {status}"),
+        (None, _) => "sandbox status not given".to_string(),
+    }
+}
+
+/// What the runtime said about an explorer that runs without the OS sandbox: its warning, else
+/// the status and its reason.
+fn sandbox_warning(status: &Value) -> String {
+    let field = |key: &str| status[key].as_str().filter(|v| !v.is_empty());
+    match (field("warning"), field("reason")) {
+        (Some(warning), _) => warning.to_string(),
+        (None, Some(reason)) => format!("{}: {reason}", sandbox_label(status)),
+        (None, None) => sandbox_label(status),
     }
 }
 
@@ -246,7 +308,7 @@ pub(super) async fn step(
 ) -> Result<Option<Exploration>, Exit> {
     g.begin(STEP, BLURB);
     let name = g.name.clone();
-    g.note(&format!("Uses your model provider; read-only and sandboxed. It runs under the runtime's default time, token and cost budgets; {name} explore {project_id} --timeout … --cost … sets your own."));
+    g.note(&format!("Uses your model provider; {SANDBOX} (the guide shows each explorer's actual sandbox status). It runs under the runtime's default time, token and cost budgets; {name} explore {project_id} --timeout … --cost … sets your own."));
     let options = [
         (
             "Not now".to_string(),
@@ -255,7 +317,7 @@ pub(super) async fn step(
         ),
         (
             "Explore with agents".to_string(),
-            "uses your model provider; read-only and sandboxed".to_string(),
+            format!("uses your model provider; {SANDBOX}"),
             true,
         ),
     ];
@@ -374,6 +436,7 @@ pub(super) async fn step(
         follow(g, project_id, current).await?
     };
     let mut found = Exploration::of(&ended);
+    report_sandbox(g, &found);
     if found.state != "completed" {
         let reason = ended.get("reason");
         let ending = if reason.truthy() {
@@ -512,7 +575,9 @@ fn progress(project_id: &str, run: &J) -> String {
     )
 }
 
-/// One line per explorer that settled since the last look.
+/// Since the last look: a warning for each explorer the runtime recorded as running without
+/// the OS sandbox, as soon as it is recorded (so the developer can stop the exploration), and
+/// one line per explorer that settled, with its recorded sandbox status.
 fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
     for explorer in run.get("explorers").items() {
         let key = format!(
@@ -520,19 +585,35 @@ fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
             explorer.get("repository_id").js_or_empty(),
             explorer.get("area").js_or_empty()
         );
-        if !done(explorer) || reported.contains(&key) {
-            continue;
-        }
-        reported.push(key);
         let (repository, area) = (
             text(explorer.get("repository_id")),
             text(explorer.get("area")),
         );
+        let status = sandbox(explorer);
+        let warned = format!("sandbox {key}");
+        if let Some(status) = status
+            .as_ref()
+            .filter(|s| !reported.contains(&warned) && !sandboxed(s))
+        {
+            reported.push(warned);
+            g.warn(&format!(
+                "{repository} · {area}: {}",
+                sandbox_warning(status)
+            ));
+        }
+        if !done(explorer) || reported.contains(&key) {
+            continue;
+        }
+        reported.push(key);
+        let label = status
+            .as_ref()
+            .map(|s| format!(" · {}", sandbox_label(s)))
+            .unwrap_or_default();
         if explorer.get("outcome").as_str() == Some("valid") {
             let offered = explorer.get("offered");
             let count = |k: &str| offered.get(k).as_f64().unwrap_or(0.0);
             g.ok(&format!(
-                "{repository} · {area}: {} check(s), {} memory, {} ticket(s)",
+                "{repository} · {area}: {} check(s), {} memory, {} ticket(s){label}",
                 count("checks"),
                 count("memory"),
                 count("tickets")
@@ -540,7 +621,7 @@ fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
         } else {
             let reason = explorer.get("reason");
             g.warn(&format!(
-                "{repository} · {area}: {}{}",
+                "{repository} · {area}: {}{}{label}",
                 text(explorer.get("outcome")),
                 if reason.truthy() {
                     format!(" ({})", clean(&reason.js()))
@@ -549,6 +630,57 @@ fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
                 }
             ));
         }
+    }
+}
+
+/// The sandbox status the runtime recorded for the exploration's explorers, once it is reached
+/// (followed, or listed as completed): how many ran in the OS sandbox, and the runtime's own
+/// warning for those that ran without it. In both modes, before any proposal.
+fn report_sandbox(g: &Guide<'_>, found: &Exploration) {
+    let total = found.explorers.len();
+    let recorded: Vec<Value> = found.explorers.iter().filter_map(sandbox).collect();
+    let unrecorded = total - recorded.len();
+    let without: Vec<&Value> = recorded.iter().filter(|s| !sandboxed(s)).collect();
+    let short = &found.short;
+    if recorded.is_empty() {
+        g.note(&format!(
+            "No explorer of exploration {short} has a recorded sandbox status."
+        ));
+        return;
+    }
+    let mut backends: Vec<String> = recorded
+        .iter()
+        .filter(|s| sandboxed(s))
+        .filter_map(|s| s["backend"].as_str().map(str::to_string))
+        .collect();
+    backends.sort();
+    backends.dedup();
+    let unknown = if unrecorded > 0 {
+        format!("; {unrecorded} recorded none")
+    } else {
+        String::new()
+    };
+    if without.is_empty() {
+        g.ok(&format!(
+            "The runtime recorded the OS sandbox on for {} of {total} explorer(s) of exploration {short}{}{unknown}",
+            recorded.len(),
+            if backends.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", backends.join(", "))
+            }
+        ));
+        return;
+    }
+    g.warn(&format!(
+        "{} of {total} explorer(s) of exploration {short} ran without the OS sandbox{unknown}.",
+        without.len()
+    ));
+    let mut warnings: Vec<String> = without.iter().map(|s| sandbox_warning(s)).collect();
+    warnings.sort();
+    warnings.dedup();
+    for warning in warnings {
+        g.note(&format!("The runtime recorded: {warning}"));
     }
 }
 
@@ -933,6 +1065,7 @@ mod tests {
             id: "exploration-3f2a91c0-1b2c-4d5e-8f90-0123456789ab".into(),
             short: "3f2a91c0".into(),
             state: "completed".into(),
+            explorers: Vec::new(),
             proposals: all,
         };
         assert_eq!(found.open(None).len(), 1);
@@ -944,6 +1077,7 @@ mod tests {
             json!({
                 "id": "exploration-3f2a91c0-1b2c-4d5e-8f90-0123456789ab",
                 "state": "completed",
+                "explorers": [],
                 "proposals": [
                     {"id":"check-1","kind":"check","repository_id":"app","status":"open","summary":"npm run test"},
                     {"id":"memory-1","kind":"memory","repository_id":"app","status":"accepted","summary":"Tests [2J live in tests/."},
@@ -951,5 +1085,62 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn a_sandbox_status_is_reported_as_recorded_and_cleaned() {
+        let explorers: Vec<J> = [
+            json!({"id":"explorer-app-testing","repository_id":"app","area":"testing","outcome":"valid",
+                "sandbox":{"status":"on","backend":"Seatbelt"}}),
+            json!({"id":"explorer-app-security","repository_id":"app","area":"security","outcome":"running",
+                "sandbox":{"status":"off","reason":"turned off by trusted .luuna/config.toml",
+                    "warning":"This agent runs without the OS sandbox because every repository's trusted .luuna/config.toml turns it off.\u{1b}[2J"}}),
+            json!({"id":"explorer-app-docs","repository_id":"app","area":"docs","outcome":"failed",
+                "sandbox":{"status":"unavailable","reason":"bwrap \u{202E}missing"}}),
+            json!({"id":"explorer-app-build","repository_id":"app","area":"build","outcome":"pending"}),
+        ]
+        .iter()
+        .map(J::from_serde)
+        .collect();
+        let on = sandbox(&explorers[0]).unwrap();
+        assert!(sandboxed(&on));
+        assert_eq!(sandbox_label(&on), "sandbox on (Seatbelt)");
+        let off = sandbox(&explorers[1]).unwrap();
+        assert!(!sandboxed(&off));
+        assert_eq!(sandbox_label(&off), "sandbox off");
+        assert_eq!(
+            sandbox_warning(&off),
+            "This agent runs without the OS sandbox because every repository's trusted .luuna/config.toml turns it off. [2J"
+        );
+        let unavailable = sandbox(&explorers[2]).unwrap();
+        assert!(!sandboxed(&unavailable));
+        assert_eq!(
+            sandbox_warning(&unavailable),
+            "sandbox unavailable: bwrap missing"
+        );
+        // Nothing recorded yet is not reported as on or off.
+        assert_eq!(sandbox(&explorers[3]), None);
+        assert!(!sandboxed(&json!({})));
+        assert_eq!(sandbox_label(&json!({})), "sandbox status not given");
+        let found = Exploration {
+            id: "exploration-3f2a91c0-1b2c-4d5e-8f90-0123456789ab".into(),
+            short: "3f2a91c0".into(),
+            state: "running".into(),
+            explorers,
+            proposals: Vec::new(),
+        };
+        let explorers = found.summary()["explorers"].clone();
+        assert_eq!(
+            explorers[0]["sandbox"],
+            json!({"status":"on","backend":"Seatbelt"})
+        );
+        assert_eq!(explorers[1]["sandbox"]["status"], "off");
+        assert_eq!(
+            explorers[2],
+            json!({"id":"explorer-app-docs","repository_id":"app","area":"docs","outcome":"failed",
+                "sandbox":{"status":"unavailable","reason":"bwrap missing"}})
+        );
+        assert_eq!(explorers[3]["sandbox"], Value::Null);
+        assert_eq!(explorers[3]["outcome"], "pending");
     }
 }

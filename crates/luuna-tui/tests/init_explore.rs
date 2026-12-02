@@ -4,7 +4,8 @@
 //! confirming the accepted checks once through the Manifest step's flow, memory once the suite is
 //! enabled and tickets at the Ticket step; refusals and failures do not stop the guide; leaving
 //! does not cancel; model text cannot style or escape the terminal; a proposal is shown whole
-//! before its question and a check is never accepted by default. Under `init --yes`,
+//! before its question and a check is never accepted by default; each explorer's sandbox status
+//! is shown and reported as the runtime recorded it. Under `init --yes`,
 //! `--explore` reports the proposals and accepts none, and no flag accepts them. Nothing here
 //! reaches a real runtime, provider, the developer's settings or the keychain.
 mod support;
@@ -72,6 +73,9 @@ struct Setup {
     /// The proposals hide their ends: a padded check argument, a shell recipe, and memory
     /// content, a ticket intent and a criterion longer than a short preview.
     disguised: bool,
+    /// The runtime records every explorer as running without the OS sandbox (a host without
+    /// one), as `agent_sandbox::for_session` records it; otherwise as on (Seatbelt).
+    unsandboxed: bool,
     /// Aborted on the second poll, as Esc or Ctrl-C leaves the guide.
     leave: Option<Arc<Controller>>,
 }
@@ -227,8 +231,32 @@ fn exploration(id: &str, state: &str, stage: usize, fail: bool, proposals: &[Val
     view
 }
 
+/// The sandbox status the runtime records on each explorer it started: on, or unavailable with
+/// its reason and warning (hostile when the proposals are).
+fn recorded_sandbox(setup: &Setup) -> Value {
+    if !setup.unsandboxed && !setup.hostile {
+        return json!({"status":"on","backend":"Seatbelt"});
+    }
+    let reason = if setup.hostile {
+        HOSTILE
+    } else {
+        "sandbox-exec is missing"
+    };
+    json!({"status":"unavailable","reason":reason,
+        "warning":format!("This agent runs WITHOUT the OS sandbox: {reason}.")})
+}
+
+/// An exploration view with each explorer's recorded sandbox status.
+fn sandboxed(mut view: Value, recorded: &Value) -> Value {
+    for explorer in view["explorers"].as_array_mut().unwrap() {
+        explorer["sandbox"] = recorded.clone();
+    }
+    view
+}
+
 fn runtime(root: &str, setup: Setup) -> Runtime {
     let root = root.to_string();
+    let recorded = recorded_sandbox(&setup);
     let mut listed = proposals(setup.hostile);
     if setup.disguised {
         disguise(&mut listed);
@@ -270,14 +298,21 @@ fn runtime(root: &str, setup: Setup) -> Runtime {
             ("GET", p) if p == base => {
                 let mut listed = Vec::new();
                 if w.started {
-                    listed.push(exploration(NEW, "queued", 0, false, &[]));
+                    listed.push(sandboxed(
+                        exploration(NEW, "queued", 0, false, &[]),
+                        &recorded,
+                    ));
                 }
                 match setup.listed {
                     Listed::Nothing => {}
-                    Listed::Running => listed.push(exploration(OLD, "running", 1, false, &[])),
-                    Listed::Completed => {
-                        listed.push(exploration(OLD, "completed", 2, false, &w.proposals))
-                    }
+                    Listed::Running => listed.push(sandboxed(
+                        exploration(OLD, "running", 1, false, &[]),
+                        &recorded,
+                    )),
+                    Listed::Completed => listed.push(sandboxed(
+                        exploration(OLD, "completed", 2, false, &w.proposals),
+                        &recorded,
+                    )),
                 }
                 json(Value::Array(listed))
             }
@@ -292,7 +327,8 @@ fn runtime(root: &str, setup: Setup) -> Runtime {
                 Reply {
                     status: 202,
                     content_type: "application/json",
-                    body: exploration(NEW, "queued", 0, false, &[]).to_string(),
+                    body: sandboxed(exploration(NEW, "queued", 0, false, &[]), &recorded)
+                        .to_string(),
                 }
             }
             ("GET", p) if p == format!("{base}/{NEW}") || p == format!("{base}/{OLD}") => {
@@ -304,9 +340,15 @@ fn runtime(root: &str, setup: Setup) -> Runtime {
                     }
                 }
                 if w.polls < 2 || setup.leave.is_some() {
-                    json(exploration(id, "running", 1, setup.fail, &[]))
+                    json(sandboxed(
+                        exploration(id, "running", 1, setup.fail, &[]),
+                        &recorded,
+                    ))
                 } else {
-                    json(exploration(id, final_state, 2, setup.fail, &w.proposals))
+                    json(sandboxed(
+                        exploration(id, final_state, 2, setup.fail, &w.proposals),
+                        &recorded,
+                    ))
                 }
             }
             ("GET", p)
@@ -648,9 +690,17 @@ async fn declining_the_explore_step_sends_nothing() {
     assert_eq!(question["initial"], 0, "Not now is the default");
     assert_eq!(ui.finish()["states"][4], "skipped");
     assert!(ui.lines().contains("Later: lu explore demo."));
-    assert!(ui
-        .lines()
-        .contains("Uses your model provider; read-only and sandboxed."));
+    // The promise before any explorer runs is qualified: the runtime may run explorers
+    // without the OS sandbox, and the guide shows what it records.
+    assert!(ui.lines().contains("Uses your model provider; read-only, and in the OS sandbox when it is available (the guide shows each explorer's actual sandbox status)."));
+    assert!(!ui.lines().contains("read-only and sandboxed"));
+    assert!(step["blurb"].as_str().unwrap().contains(
+        "They run in the OS sandbox when it is available and not turned off; the guide shows the sandbox status the runtime records for each explorer."
+    ));
+    assert_eq!(
+        question["options"][1]["hint"],
+        "uses your model provider; read-only, and in the OS sandbox when it is available"
+    );
     assert_eq!(outcome.exploration, None);
 }
 
@@ -1069,6 +1119,127 @@ async fn model_text_cannot_style_or_escape_the_terminal() {
         "{lines}"
     );
     assert!(lines.contains("Run  [31mthis [0m redINJECTED now desrever"));
+    // The runtime's sandbox warning is runtime text too: shown, made harmless.
+    assert!(
+        lines.contains("demo · testing: This agent runs WITHOUT the OS sandbox: Run  [31mthis [0m redINJECTED now desrever."),
+        "{lines}"
+    );
+}
+
+/// The lines of `lines` in order, each found at or after the one before.
+fn in_order(lines: &str, expected: &[&str]) {
+    let mut from = 0;
+    for text in expected {
+        match lines[from..].find(text) {
+            Some(at) => from += at + text.len(),
+            None => panic!("missing {text:?} (in this order) in\n{lines}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_explorer_s_sandbox_status_is_shown_as_the_runtime_recorded_it() {
+    let script = [
+        Answer::Pick("Skip"),
+        Answer::Pick("Explore with agents"),
+        Answer::Pick("Decide later"),
+        Answer::Pick("Skip"),
+        Answer::Pick("Decide later"),
+        Answer::Pick("Skip"),
+    ];
+    let warning = "This agent runs WITHOUT the OS sandbox: sandbox-exec is missing.";
+    // Where the runtime ran the explorers without the OS sandbox, the guide says so while it
+    // follows (each warning once, before the explorer settles) and before any proposal.
+    let rt = runtime(
+        ROOT,
+        Setup {
+            unsandboxed: true,
+            ..Setup::default()
+        },
+    );
+    let ui = Scripted::new(answers(&script), Arc::new(Controller::default()));
+    let outcome = interactive(&rt, &ui).await;
+    let lines = ui.lines();
+    assert_eq!(outcome.code, 0, "{lines}");
+    rt.served_everything();
+    in_order(
+        &lines,
+        &[
+            &format!("demo · testing: {warning}"),
+            "demo · testing: 2 check(s), 0 memory, 0 ticket(s) · sandbox unavailable",
+            "2 of 2 explorer(s) of exploration 3f2a91c0 ran without the OS sandbox.",
+            &format!("The runtime recorded: {warning}"),
+            "Exploration 3f2a91c0 proposed 2 check(s), 2 memory record(s) and 1 ticket(s)",
+        ],
+    );
+    assert!(lines.contains(&format!("demo · architecture: {warning}")));
+    assert!(lines
+        .contains("demo · architecture: 0 check(s), 2 memory, 1 ticket(s) · sandbox unavailable"));
+    assert_eq!(
+        lines.matches(&format!("demo · testing: {warning}")).count(),
+        1,
+        "warned once however often it polls:\n{lines}"
+    );
+    assert!(!lines.contains("sandbox on"), "{lines}");
+    let explorers = outcome.exploration.unwrap()["explorers"].clone();
+    assert_eq!(
+        explorers,
+        json!([
+            {"id":"explorer-demo-testing","repository_id":"demo","area":"testing","outcome":"valid",
+             "sandbox":{"status":"unavailable","reason":"sandbox-exec is missing","warning":warning}},
+            {"id":"explorer-demo-architecture","repository_id":"demo","area":"architecture","outcome":"valid",
+             "sandbox":{"status":"unavailable","reason":"sandbox-exec is missing","warning":warning}}
+        ])
+    );
+
+    // Reviewing a completed exploration shows its recorded status before its proposals.
+    let rt = runtime(
+        ROOT,
+        Setup {
+            listed: Listed::Completed,
+            unsandboxed: true,
+            ..Setup::default()
+        },
+    );
+    let mut review = vec![
+        Answer::Pick("Skip"),
+        Answer::Pick("Explore with agents"),
+        Answer::Pick("Review them"),
+    ];
+    review.extend(script[2..].iter().cloned());
+    let ui = Scripted::new(answers(&review), Arc::new(Controller::default()));
+    let outcome = interactive(&rt, &ui).await;
+    let lines = ui.lines();
+    assert_eq!(outcome.code, 0, "{lines}");
+    rt.served_everything();
+    in_order(
+        &lines,
+        &[
+            "2 of 2 explorer(s) of exploration 7d1e5b20 ran without the OS sandbox.",
+            &format!("The runtime recorded: {warning}"),
+            "Exploration 7d1e5b20 proposed",
+        ],
+    );
+
+    // Where it ran them in the OS sandbox, the guide says that, with the backend it recorded.
+    let rt = runtime(ROOT, Setup::default());
+    let ui = Scripted::new(answers(&script), Arc::new(Controller::default()));
+    let outcome = interactive(&rt, &ui).await;
+    let lines = ui.lines();
+    assert_eq!(outcome.code, 0, "{lines}");
+    in_order(
+        &lines,
+        &[
+            "demo · testing: 2 check(s), 0 memory, 0 ticket(s) · sandbox on (Seatbelt)",
+            "The runtime recorded the OS sandbox on for 2 of 2 explorer(s) of exploration 3f2a91c0 (Seatbelt)",
+            "Exploration 3f2a91c0 proposed",
+        ],
+    );
+    assert!(!lines.contains("WITHOUT"), "{lines}");
+    assert_eq!(
+        outcome.exploration.unwrap()["explorers"][0]["sandbox"],
+        json!({"status":"on","backend":"Seatbelt"})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1242,6 +1413,57 @@ async fn unattended_explore_reports_every_proposal_and_accepts_none() {
         assert!(lines.contains(expected), "missing {expected:?} in\n{lines}");
     }
     assert!(outcome.done.iter().any(|d| d == "exploration 3f2a91c0"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unattended_explore_reports_each_explorer_s_recorded_sandbox_status() {
+    let warning = "This agent runs WITHOUT the OS sandbox: sandbox-exec is missing.";
+    for listed in [Listed::Nothing, Listed::Completed] {
+        let (_dir, root) = checkout();
+        let rt = runtime(
+            &root,
+            Setup {
+                listed,
+                unsandboxed: true,
+                ..Setup::default()
+            },
+        );
+        let ui = NoQuestions::default();
+        let outcome = unattended(&rt, &ui, &["--explore"], &root).await;
+        let lines = ui.lines();
+        // The runtime allowed these explorers; the guide reports what it recorded, and the
+        // exit code stays the runtime's verdict.
+        assert_eq!(outcome.code, 0, "{lines}");
+        assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+        let short = if listed == Listed::Nothing {
+            "3f2a91c0"
+        } else {
+            "7d1e5b20"
+        };
+        in_order(
+            &lines,
+            &[
+                &format!("2 of 2 explorer(s) of exploration {short} ran without the OS sandbox."),
+                &format!("The runtime recorded: {warning}"),
+                &format!("Exploration {short} proposed"),
+            ],
+        );
+        if listed == Listed::Nothing {
+            assert!(
+                lines.contains(&format!("demo · testing: {warning}")),
+                "{lines}"
+            );
+        }
+        let exploration = outcome.exploration.unwrap();
+        let explorers = exploration["explorers"].as_array().unwrap();
+        assert_eq!(explorers.len(), 2);
+        for explorer in explorers {
+            assert_eq!(
+                explorer["sandbox"],
+                json!({"status":"unavailable","reason":"sandbox-exec is missing","warning":warning})
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1529,7 +1751,21 @@ fn init_yes_explore_json_reports_the_exploration() {
         proposals[4],
         json!({"id":"ticket-1","kind":"ticket","repository_id":"demo","status":"open","summary":"Test the command line"})
     );
+    // Each explorer with the sandbox status the runtime recorded for it.
+    assert_eq!(
+        result["exploration"]["explorers"],
+        json!([
+            {"id":"explorer-demo-testing","repository_id":"demo","area":"testing","outcome":"valid",
+             "sandbox":{"status":"on","backend":"Seatbelt"}},
+            {"id":"explorer-demo-architecture","repository_id":"demo","area":"architecture","outcome":"valid",
+             "sandbox":{"status":"on","backend":"Seatbelt"}}
+        ])
+    );
     assert!(decisions(&rt).is_empty());
     assert!(err.contains("Step 5 of 9: Explore"), "{err}");
+    assert!(
+        err.contains("The runtime recorded the OS sandbox on for 2 of 2 explorer(s) of exploration 3f2a91c0 (Seatbelt)"),
+        "{err}"
+    );
     assert!(err.contains("init --yes accepts no proposal"), "{err}");
 }
