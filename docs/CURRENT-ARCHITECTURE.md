@@ -168,7 +168,9 @@ environment opt-out (`LUUNA_TUI_SYNC`, `LUUNA_TUI_ANIMATION`;
 renamed from `prime` by ADR 0037): the guide's flow (`crates/luuna-tui/src/prime.rs`) runs
 cataloged commands and streams `guide` frames to the guide screen; it is not a catalog action,
 and its agent-onboarding step runs the component CLIs only in the developer's checkout, only as
-chosen, without the runtime's credentials.
+chosen, without the runtime's credentials. `lu init --yes` runs the same flow without questions
+or a terminal, taking each answer from a flag and skipping any step left unanswered
+([ADR 0085](decisions/0085-unattended-init.md)).
 
 ## Runtime ownership
 
