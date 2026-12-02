@@ -107,14 +107,19 @@ pub const GROUPS: &[Group] = &[
         blurb: "Work items in the project's ticket source (Missions), with their dependencies and breakdowns.",
         aliases: &["ticket"],
         note: "<ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its \
-               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).",
+               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>). \
+               close-ticket and reopen-ticket change a <ticket> through the runtime from any folder, while close \
+               closes an <issue> in the current folder's store; reconcile-all then brings a project's tickets up to date.",
         verbs: &[
             rt("list", "tickets"),
             rt("create", "create-ticket"),
             rt("show", "show-ticket"),
             rt("edit", "edit-ticket"),
+            rt("close-ticket", "close-ticket"),
+            rt("reopen-ticket", "reopen-ticket"),
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
+            rt("reconcile-all", "reconcile-tickets"),
             missions("query", &["list"], "", "List issues with filters: status, type, label, priority, assignee"),
             missions("new-issue", &["create"], "", "Create an issue directly in the store (agents; lu tickets create goes through the runtime)"),
             missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
@@ -654,6 +659,45 @@ mod tests {
                 Target::Runtime(_)
             ));
         }
+    }
+
+    /// ADR 0082: the runtime's close takes a Luuna ticket id and works from any folder; Missions
+    /// `close` keeps its word and takes an issue id in the current folder's store (ADR 0078 put
+    /// `lu tickets close <id>` into every Missions prime and onboarding text).
+    #[test]
+    fn closing_a_ticket_and_closing_an_issue_are_different_verbs() {
+        let tickets = super::group("tickets").unwrap();
+        for (word, flat) in [
+            ("close-ticket", "close-ticket"),
+            ("reopen-ticket", "reopen-ticket"),
+            ("reconcile-all", "reconcile-tickets"),
+        ] {
+            assert_eq!(
+                tickets.verb(word).unwrap().target,
+                Target::Runtime(flat),
+                "{word}"
+            );
+            let command = crate::commands::by_name(flat).unwrap();
+            assert_eq!(
+                command.args.first().map(|arg| arg.name.as_str()),
+                Some(if word == "reconcile-all" {
+                    "project"
+                } else {
+                    "ticket"
+                })
+            );
+        }
+        assert!(matches!(
+            tickets.verb("close").unwrap().target,
+            Target::Component { component: "missions", head, tail: &[] } if head == ["close"]
+        ));
+        assert!(tickets.verb("reopen").is_none());
+        for name in ["close-ticket", "<ticket>", "<issue>", "reconcile-all"] {
+            assert!(tickets.note.contains(name), "{name}");
+        }
+        assert!(crate::commands::by_name("close-ticket")
+            .and_then(|command| command.detail.as_deref())
+            .is_some_and(|detail| detail.contains("lu tickets close closes an <issue>")));
     }
 
     #[test]

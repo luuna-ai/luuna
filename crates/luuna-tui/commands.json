@@ -1444,6 +1444,88 @@
       }
     },
     {
+      "id": "tickets.close",
+      "name": "close-ticket",
+      "action": "Ticket closing",
+      "context": "ticket",
+      "detail": "Closes the ticket's Missions record through the runtime and reconciles it, from any folder: the revision advances, plans made for the earlier revision are stale, and Home and the board leave the ticket out (--closed shows it). lu tickets close closes an <issue> in the current folder's .luuna/missions/ store instead, without the runtime.",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "reason": {
+          "description": "why the ticket is closed (one line, at most 1000 bytes)",
+          "prompt": "Reason (empty for none)"
+        },
+        "revision": {
+          "description": "the ticket revision this client read (read from the ticket when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "reason": "Shipped",
+          "revision": "1"
+        }
+      }
+    },
+    {
+      "id": "tickets.reopen",
+      "name": "reopen-ticket",
+      "action": "Ticket reopening",
+      "context": "ticket",
+      "detail": "Reopens the ticket's Missions record through the runtime and reconciles it: the revision advances. A ticket whose own blocker is still open comes back blocked. Planning a closed ticket is refused until it is reopened.",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "reason": {
+          "description": "why the ticket is reopened (one line, at most 1000 bytes; kept in the project's events)",
+          "prompt": "Reason (empty for none)"
+        },
+        "revision": {
+          "description": "the ticket revision this client read (read from the ticket when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "reason": "Not done yet",
+          "revision": "1"
+        }
+      }
+    },
+    {
+      "id": "tickets.reconcile.all",
+      "name": "reconcile-tickets",
+      "action": "Project ticket reconciliation",
+      "context": "project",
+      "detail": "Reconciles every ticket of the project at its current revision, after its Missions store was edited outside Luuna, and lists the tickets that changed (with their status), how many did not and any that failed with the reason.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "plans.create",
       "name": "plan",
       "action": "Planning",
@@ -2234,6 +2316,10 @@
       "flags": {
         "project": {
           "description": "only this project"
+        },
+        "closed": {
+          "boolean": true,
+          "description": "also show closed tickets"
         }
       },
       "example": {
@@ -2257,6 +2343,10 @@
       "flags": {
         "project": {
           "description": "only this project"
+        },
+        "closed": {
+          "boolean": true,
+          "description": "also show closed tickets"
         }
       },
       "example": {

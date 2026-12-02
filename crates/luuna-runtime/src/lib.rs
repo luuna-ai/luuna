@@ -809,6 +809,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/tickets/{id}/reconcile",
             post(writer::reconcile_ticket),
         )
+        .route("/api/v1/tickets/{id}/close", post(writer::close_ticket))
+        .route("/api/v1/tickets/{id}/reopen", post(writer::reopen_ticket))
         .route("/api/v1/shutdown", post(request_shutdown))
         .route("/api/v1/doctor", get(doctor::doctor))
         .route("/api/v1/runs", get(list_runs).post(start_run))
@@ -838,6 +840,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{id}/tickets",
             get(writer::list_tickets).post(writer::create_ticket),
+        )
+        .route(
+            "/api/v1/projects/{id}/tickets/reconcile",
+            post(writer::reconcile_tickets),
         )
         .route(
             "/api/v1/tickets/{id}",

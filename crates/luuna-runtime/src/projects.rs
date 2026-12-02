@@ -1279,6 +1279,7 @@ pub async fn import_project(
             ticket_type: exported.ticket_type,
             priority: exported.priority,
             labels: exported.labels.clone(),
+            status: Default::default(),
             created_at: exported.created_at.clone(),
             updated_at: exported.updated_at.clone(),
         };

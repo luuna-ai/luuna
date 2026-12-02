@@ -122,6 +122,9 @@ export function useWorkflowActions({ client, projectId, repositoryId, settings, 
     plan,
     approve,
     update: (ticket, request) => guarded("Ticket edit", async (signal) => { if (client) await client.updateTicket(ticket.id, request, signal); }),
+    // At the revision shown; the reason only when one was typed (ADR 0082).
+    close: (ticket, reason) => guarded("Ticket closing", async (signal) => { if (client) await client.closeTicket(ticket.id, { expected_revision: ticket.revision, ...(reason ? { reason } : {}) }, signal); }),
+    reopen: (ticket, reason) => guarded("Ticket reopening", async (signal) => { if (client) await client.reopenTicket(ticket.id, { expected_revision: ticket.revision, ...(reason ? { reason } : {}) }, signal); }),
     implement: (run, taskId) => guarded(taskId ? "Task resumption" : "Implementation", async (signal) => { if (client) await client.implement(run.id, { ...(taskId && { task_id: taskId }), ...model() }, signal); }),
     cancel: (run) => guarded("Cancellation", async (signal) => { if (client) await client.cancelRun(run.id, signal); }),
     validate: (run, view) => guarded("Validation", async (signal) => {

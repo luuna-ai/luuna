@@ -1,0 +1,591 @@
+//! Ticket status, closing and reopening through Missions, and reconciling every ticket of a
+//! project (ADR 0082). Native Missions on disposable private stores: no Bun, no network, no
+//! developer checkout, synthetic records only.
+use super::*;
+use crate::RuntimeConfig;
+use axum::{
+    body::{to_bytes, Body},
+    http::Request,
+};
+use luuna_domain::{DirtyState, RepositoryIdentity, RepositoryObservation, SCHEMA_VERSION};
+use tower::ServiceExt;
+
+const PROJECT: &str = "missions-fixture";
+
+fn config(path: &std::path::Path) -> RuntimeConfig {
+    RuntimeConfig {
+        data_dir: path.join("private"),
+        pi_program: "node".into(),
+        git_program: "git".into(),
+        pi_launcher_args: vec![],
+        provider: None,
+        model: None,
+        token: "synthetic-missions-token-at-least-32-bytes".into(),
+        max_run_seconds: 10,
+    }
+}
+
+fn legacy(id: &str) -> Ticket {
+    Ticket {
+        schema_version: SCHEMA_VERSION.into(),
+        id: id.into(),
+        project_id: PROJECT.into(),
+        revision: 1,
+        source: TicketSource::LuunaSqliteTemporary,
+        title: format!("Fixture {id}"),
+        intent: "Implement the test feature".into(),
+        acceptance_criteria: vec!["The isolated check passes".into()],
+        repository_ids: vec!["app".into()],
+        purpose: luuna_domain::TicketPurpose::Feature,
+        ticket_type: Default::default(),
+        priority: DEFAULT_TICKET_PRIORITY,
+        labels: vec![],
+        status: Default::default(),
+        created_at: "2026-12-01T00:00:00.000Z".into(),
+        updated_at: "2026-12-01T00:00:00.000Z".into(),
+    }
+}
+
+/// A registered project, not yet enabled.
+fn registered(directory: &tempfile::TempDir) -> AppState {
+    let state = AppState::open(config(directory.path()))
+        .unwrap()
+        .without_components();
+    let observation = RepositoryObservation {
+        local_path: state
+            .config
+            .data_dir
+            .join("unused-developer-root")
+            .to_string_lossy()
+            .into_owned(),
+        identity: RepositoryIdentity {
+            remote: Some("https://example.invalid/test.git".into()),
+            push_remote: None,
+            root_commits: vec!["1".repeat(40)],
+            shallow: false,
+        },
+        head_commit: "1".repeat(40),
+        branch: Some("main".into()),
+        remote_default_branch: None,
+        local_branches: vec!["main".into()],
+        dirty: DirtyState::default(),
+        git_version: "git version 2.43.0".into(),
+        observed_at: "2026-12-01T00:00:00Z".into(),
+    };
+    state
+        .store
+        .lock()
+        .unwrap()
+        .register_project(PROJECT, "Fixture", &[("app".into(), observation)])
+        .unwrap();
+    state
+}
+
+/// A project with components enabled on a fresh private Missions store.
+async fn enabled(directory: &tempfile::TempDir) -> AppState {
+    let state = registered(directory);
+    state
+        .store
+        .lock()
+        .unwrap()
+        .begin_component_enable(PROJECT)
+        .unwrap();
+    call(&state, PROJECT, &["init".into()]).await.unwrap();
+    state
+        .store
+        .lock()
+        .unwrap()
+        .finish_component_enable(PROJECT)
+        .unwrap();
+    state
+}
+
+/// One ticket delivered to Missions, at revision 1.
+async fn delivered(state: &AppState, id: &str) -> Ticket {
+    let (ticket, created) = create_projection(state, &legacy(id), &format!("key-{id}"))
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(ticket.source, TicketSource::Missions);
+    ticket
+}
+
+async fn run(state: &AppState, args: &[&str]) -> Value {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    call(state, PROJECT, &args).await.unwrap()
+}
+
+async fn issue_of(state: &AppState, ticket: &Ticket) -> String {
+    source(state, ticket).await.unwrap()["source_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn show(state: &AppState, issue: &str) -> Value {
+    run(state, &["show", issue]).await["issue"].clone()
+}
+
+/// The managed Missions issues file: what a write would change.
+fn issues_file(state: &AppState) -> Vec<u8> {
+    let path = integrations::workspace(state, PROJECT)
+        .unwrap()
+        .path()
+        .join(".luuna/missions/issues.jsonl");
+    std::fs::read(path).unwrap()
+}
+
+fn stored(state: &AppState, id: &str) -> Ticket {
+    state.store.lock().unwrap().get_ticket(id).unwrap().unwrap()
+}
+
+fn events(state: &AppState, kind: &str) -> Vec<Value> {
+    state
+        .store
+        .lock()
+        .unwrap()
+        .project_events_after(PROJECT, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.event_type == kind)
+        .map(|event| event.payload)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_external_close_is_projected_and_planning_stays_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    assert_eq!(ticket.status, TicketStatus::Open);
+    ensure_current(&state, &ticket).await.unwrap();
+    let issue = issue_of(&state, &ticket).await;
+    run(&state, &["update", &issue, "--status=closed"]).await;
+    let closed = reconcile(&state, &ticket, 1).await.unwrap();
+    assert_eq!(closed.status, TicketStatus::Closed);
+    assert_eq!(closed.revision, 2);
+    assert_eq!(
+        ensure_current(&state, &closed).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_reconciled_before_the_status_existed_advances_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(&state, &["close", &issue]).await;
+    // What a runtime without ADR 0082 stored: the current fingerprint, no status.
+    let (binding, _, _, hash) = current(&state, &ticket).await.unwrap();
+    let old = state
+        .store
+        .lock()
+        .unwrap()
+        .reconcile_missions_ticket(&ticket, 1, binding.source_id.as_deref().unwrap(), &hash)
+        .unwrap();
+    assert_eq!((old.revision, old.status), (2, TicketStatus::Open));
+    let backfilled = reconcile(&state, &old, 2).await.unwrap();
+    assert_eq!(backfilled.revision, 3);
+    assert_eq!(backfilled.status, TicketStatus::Closed);
+    let again = reconcile(&state, &backfilled, 3).await.unwrap();
+    assert_eq!(again, backfilled);
+}
+
+#[tokio::test]
+async fn in_progress_and_blocked_are_projected_from_the_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    // Not --claim, which reads the user's name.
+    run(&state, &["update", &issue, "--status=in_progress"]).await;
+    let working = reconcile(&state, &ticket, 1).await.unwrap();
+    assert_eq!(working.status, TicketStatus::InProgress);
+    let blocker = run(&state, &["create", "--title=External dependency"]).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(&state, &["block", &issue, "--by", &blocker]).await;
+    let blocked = reconcile(&state, &working, 2).await.unwrap();
+    assert_eq!(blocked.status, TicketStatus::Blocked);
+    assert_eq!(blocked.revision, 3);
+    run(&state, &["update", &blocker, "--status=closed"]).await;
+    let unblocked = reconcile(&state, &blocked, 3).await.unwrap();
+    assert_eq!(unblocked.status, TicketStatus::InProgress);
+    assert_eq!(unblocked.revision, 4);
+    ensure_current(&state, &unblocked).await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_and_reopening_go_through_missions_with_the_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let closed = change_status(&state, &ticket, 1, StatusChange::Close, Some(" Shipped "))
+        .await
+        .unwrap();
+    assert_eq!(closed.status, TicketStatus::Closed);
+    assert_eq!(closed.revision, 2);
+    assert_eq!(stored(&state, "ticket-a"), closed);
+    let record = show(&state, &issue).await;
+    assert_eq!(record["status"], "closed");
+    assert_eq!(record["closeReason"], "Shipped");
+    assert_eq!(
+        events(&state, "ticket.closed"),
+        vec![json!({
+            "ticket_id": "ticket-a", "previous_revision": 1, "revision": 2,
+            "source_id": issue, "status": "closed", "reason": "Shipped"
+        })]
+    );
+    assert_eq!(
+        ensure_current(&state, &closed).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    let reopened = change_status(&state, &closed, 2, StatusChange::Reopen, None)
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, TicketStatus::Open);
+    assert_eq!(reopened.revision, 3);
+    let record = show(&state, &issue).await;
+    assert_eq!(record["status"], "open");
+    assert!(record.get("closeReason").is_none_or(|reason| reason == ""));
+    assert_eq!(
+        events(&state, "ticket.reopened"),
+        vec![json!({
+            "ticket_id": "ticket-a", "previous_revision": 2, "revision": 3,
+            "source_id": issue, "status": "open"
+        })]
+    );
+    ensure_current(&state, &reopened).await.unwrap();
+}
+
+#[tokio::test]
+async fn reopening_a_closed_ticket_with_an_open_blocker_projects_blocked() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let blocker = run(&state, &["create", "--title=External dependency"]).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(&state, &["block", &issue, "--by", &blocker]).await;
+    let blocked = reconcile(&state, &ticket, 1).await.unwrap();
+    assert_eq!(
+        (blocked.revision, blocked.status),
+        (2, TicketStatus::Blocked)
+    );
+    let closed = change_status(&state, &blocked, 2, StatusChange::Close, Some("Paused"))
+        .await
+        .unwrap();
+    assert_eq!((closed.revision, closed.status), (3, TicketStatus::Closed));
+    // Missions close clears its dependents' blockers, never its own.
+    let reopened = change_status(&state, &closed, 3, StatusChange::Reopen, None)
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, TicketStatus::Blocked);
+    assert_eq!(reopened.revision, 4);
+    let record = show(&state, &issue).await;
+    assert_eq!(record["status"], "open");
+    assert_eq!(record["blockedBy"], json!([blocker]));
+    let reopened_events = events(&state, "ticket.reopened");
+    assert_eq!(reopened_events.len(), 1);
+    assert_eq!(reopened_events[0]["status"], "blocked");
+    assert!(reopened_events[0].get("reason").is_none());
+}
+
+#[tokio::test]
+async fn reopening_an_in_progress_source_writes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(&state, &["update", &issue, "--status=in_progress"]).await;
+    let working = reconcile(&state, &ticket, 1).await.unwrap();
+    let before = issues_file(&state);
+    let updated_at = show(&state, &issue).await["updatedAt"].clone();
+    let same = change_status(&state, &working, 2, StatusChange::Reopen, Some("Again"))
+        .await
+        .unwrap();
+    assert_eq!(same, working);
+    assert_eq!(same.status, TicketStatus::InProgress);
+    assert_eq!(issues_file(&state), before);
+    assert_eq!(show(&state, &issue).await["updatedAt"], updated_at);
+    assert!(events(&state, "ticket.reopened").is_empty());
+}
+
+#[tokio::test]
+async fn closing_a_closed_source_writes_nothing_and_reconciles() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(&state, &["close", &issue, "--reason=Done elsewhere"]).await;
+    let before = issues_file(&state);
+    let closed_at = show(&state, &issue).await["closedAt"].clone();
+    let closed = change_status(&state, &ticket, 1, StatusChange::Close, Some("Shipped"))
+        .await
+        .unwrap();
+    assert_eq!((closed.revision, closed.status), (2, TicketStatus::Closed));
+    assert_eq!(issues_file(&state), before);
+    let record = show(&state, &issue).await;
+    assert_eq!(record["closedAt"], closed_at);
+    assert_eq!(record["closeReason"], "Done elsewhere");
+    // Luuna's projection moved into closed here, so the close is recorded once.
+    assert_eq!(events(&state, "ticket.closed").len(), 1);
+    let again = change_status(&state, &closed, 2, StatusChange::Close, None)
+        .await
+        .unwrap();
+    assert_eq!(again, closed);
+    assert_eq!(issues_file(&state), before);
+    assert_eq!(events(&state, "ticket.closed").len(), 1);
+}
+
+#[tokio::test]
+async fn stale_revisions_and_legacy_projects_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let before = issues_file(&state);
+    for change in [StatusChange::Close, StatusChange::Reopen] {
+        assert_eq!(
+            change_status(&state, &ticket, 2, change, None)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(issues_file(&state), before);
+    let legacy_directory = tempfile::tempdir().unwrap();
+    let legacy_state = registered(&legacy_directory);
+    let (local, _) = legacy_state
+        .store
+        .lock()
+        .unwrap()
+        .create_ticket(&legacy("ticket-l"), "key-l")
+        .unwrap();
+    for change in [StatusChange::Close, StatusChange::Reopen] {
+        let refusal = change_status(&legacy_state, &local, 1, change, None)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.0, StatusCode::CONFLICT);
+        assert!(refusal.1.contains("enable components"), "{}", refusal.1);
+    }
+    assert_eq!(
+        reconcile_all(&legacy_state, PROJECT).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(stored(&legacy_state, "ticket-l"), local);
+}
+
+#[tokio::test]
+async fn reasons_are_refused_before_any_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let before = issues_file(&state);
+    for reason in [
+        "x".repeat(luuna_domain::MAX_TICKET_STATUS_REASON_BYTES + 1),
+        "a\nb".into(),
+        "a\u{7}".into(),
+    ] {
+        let refusal = change_status(&state, &ticket, 1, StatusChange::Close, Some(&reason))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.0, StatusCode::UNPROCESSABLE_ENTITY, "{reason:?}");
+        assert_eq!(issues_file(&state), before);
+        assert_eq!(stored(&state, "ticket-a").revision, 1);
+    }
+    // The reason is checked first, even where the change itself would be refused.
+    let legacy_directory = tempfile::tempdir().unwrap();
+    let legacy_state = registered(&legacy_directory);
+    let (local, _) = legacy_state
+        .store
+        .lock()
+        .unwrap()
+        .create_ticket(&legacy("ticket-l"), "key-l")
+        .unwrap();
+    assert_eq!(
+        change_status(&legacy_state, &local, 1, StatusChange::Close, Some("a\nb"))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[tokio::test]
+async fn reconcile_all_reports_each_ticket_and_goes_past_a_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let closed = delivered(&state, "ticket-a").await;
+    let _unchanged = delivered(&state, "ticket-b").await;
+    let broken = delivered(&state, "ticket-c").await;
+    run(&state, &["close", &issue_of(&state, &closed).await]).await;
+    let broken_issue = issue_of(&state, &broken).await;
+    run(
+        &state,
+        &[
+            "update",
+            &broken_issue,
+            "--description=not a Luuna envelope",
+        ],
+    )
+    .await;
+    let summary = reconcile_all(&state, PROJECT).await.unwrap();
+    assert_eq!(summary["project_id"], PROJECT);
+    assert_eq!(
+        summary["reconciled"],
+        json!([{"ticket_id": "ticket-a", "previous_revision": 1, "revision": 2, "status": "closed"}])
+    );
+    assert_eq!(summary["unchanged"], 1);
+    let failed = summary["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["ticket_id"], "ticket-c");
+    assert_eq!(failed[0]["revision"], 1);
+    assert!(failed[0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
+    assert_eq!(stored(&state, "ticket-a").status, TicketStatus::Closed);
+    // A second run finds nothing new; the broken envelope still fails on its own.
+    let again = reconcile_all(&state, PROJECT).await.unwrap();
+    assert_eq!(again["reconciled"], json!([]));
+    assert_eq!(again["unchanged"], 2);
+    assert_eq!(again["failed"].as_array().unwrap().len(), 1);
+}
+
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", state.config.token));
+    if body.is_some() {
+        request = request.header("content-type", "application/json");
+    }
+    let body = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let response = crate::router(state.clone())
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn the_routes_close_reopen_and_reconcile_every_ticket() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    delivered(&state, "ticket-a").await;
+    let unauthenticated = crate::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/tickets/ticket-a/close")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"expected_revision": 1}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    let close = "/api/v1/tickets/ticket-a/close";
+    let (status, _) = send(
+        &state,
+        "POST",
+        close,
+        Some(json!({"expected_revision": 1, "unknown": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = send(
+        &state,
+        "POST",
+        close,
+        Some(json!({"expected_revision": 1, "reason": "x".repeat(1001)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["error"].as_str().unwrap().contains("1000 bytes"));
+    assert_eq!(stored(&state, "ticket-a").revision, 1);
+    let (status, closed) = send(
+        &state,
+        "POST",
+        close,
+        Some(json!({"expected_revision": 1, "reason": "Shipped"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (closed["status"].clone(), closed["revision"].clone()),
+        (json!("closed"), json!(2))
+    );
+    let (status, listed) = send(
+        &state,
+        "GET",
+        &format!("/api/v1/projects/{PROJECT}/tickets"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["status"], "closed");
+    let (status, reopened) = send(
+        &state,
+        "POST",
+        "/api/v1/tickets/ticket-a/reopen",
+        Some(json!({"expected_revision": 2})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        reopened.get("status").is_none(),
+        "open is omitted: {reopened}"
+    );
+    assert_eq!(reopened["revision"], 3);
+    let (status, missing) = send(
+        &state,
+        "POST",
+        "/api/v1/tickets/ticket-missing/reopen",
+        Some(json!({"expected_revision": 1})),
+    )
+    .await;
+    assert_eq!(
+        (status, missing["error"].clone()),
+        (StatusCode::NOT_FOUND, json!("ticket not found"))
+    );
+    let (status, summary) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/projects/{PROJECT}/tickets/reconcile"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        summary,
+        json!({"project_id": PROJECT, "reconciled": [], "unchanged": 1, "failed": []})
+    );
+    let (status, _) = send(
+        &state,
+        "POST",
+        "/api/v1/projects/no-such-project/tickets/reconcile",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn a_close_is_a_store_write() {
+    assert!(crate::stores::WRITES.contains(&"close"));
+}

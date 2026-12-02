@@ -80,7 +80,8 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
                 app.context.insert("proposal-hash".into(), hash);
             }
         }
-        "create-ticket" | "edit-ticket" | "reconcile-ticket" => open(app, Screen::Missions),
+        "create-ticket" | "edit-ticket" | "reconcile-ticket" | "close-ticket" | "reopen-ticket"
+        | "reconcile-tickets" => open(app, Screen::Missions),
         "remember" | "correct-memory" | "forget" | "promote" => open(app, Screen::Memory),
         "save-prompt" => open(app, Screen::Prompts),
         "approve" => open(app, Screen::Plan),
@@ -94,7 +95,8 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
     }
     if app.active_request.is_some() {
         let preferred = match command {
-            "create-ticket" | "edit-ticket" | "reconcile-ticket" => {
+            "create-ticket" | "edit-ticket" | "reconcile-ticket" | "close-ticket"
+            | "reopen-ticket" => {
                 let id = text(&v, "id");
                 if id.is_empty() {
                     app.context.get("ticket").cloned().unwrap_or_default()
