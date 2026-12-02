@@ -207,6 +207,118 @@ def run_reviewer(request_id, kind, message):
     send({"type": "agent_settled", "aborted": False})
 
 
+def explorer_result(repository, area):
+    """A valid luuna-explorer-result/1 object for one area of the synthetic
+    explorer repository (README.md, src/main.py, pyproject.toml and
+    tests/test_main.py). Architecture and implicit propose the same memory,
+    so the runtime's synthesis merges them."""
+    result = {"schema_version": "luuna-explorer-result/1", "repository_id": repository, "area": area,
+              "findings": [f"synthetic {area} exploration of {repository}"],
+              "check_recipes": [], "memory_records": [], "tickets": []}
+    layout = "Source code lives in src/ and its tests in tests/; keep that split."
+    if area == "architecture":
+        result["memory_records"].append({"type": "convention", "classification": "foundational",
+                                         "content": layout, "files": ["src/main.py"],
+                                         "evidence": [{"path": "src/main.py", "line": 1}]})
+    elif area == "implicit":
+        result["memory_records"].append({"type": "convention", "classification": "tactical",
+                                         "content": layout, "files": ["tests/test_main.py"],
+                                         "evidence": [{"path": "tests/test_main.py", "line": 1}]})
+    elif area == "testing":
+        result["check_recipes"].append({
+            "id": "unit", "executable": "python3", "args": ["-m", "unittest", "discover", "-s", "tests"],
+            "cwd": ".", "required": True, "timeout_seconds": 120, "capabilities": ["python"],
+            "profile": "python", "evidence": [{"path": "tests/test_main.py", "line": 1}],
+            "rationale": "tests/test_main.py holds unittest-compatible tests"})
+        result["memory_records"].append({"type": "convention", "classification": "tactical",
+                                         "content": "Run the unit tests with python3 -m unittest from the repository root.",
+                                         "files": ["tests/test_main.py"],
+                                         "evidence": [{"path": "tests/test_main.py", "line": 1}]})
+    elif area == "apis":
+        result["tickets"].append({"title": "Document the command-line entry point",
+                                  "intent": "Say in README.md how src/main.py is run and what it prints.",
+                                  "acceptance_criteria": ["README.md names the command that runs src/main.py"],
+                                  "evidence": [{"path": "README.md", "line": 1}]})
+    elif area in ("dependencies", "config"):
+        result["memory_records"].append({"type": "reference", "classification": "observational",
+                                         "content": f"The project's {area} are declared in pyproject.toml.",
+                                         "files": ["pyproject.toml"],
+                                         "evidence": [{"path": "pyproject.toml", "key": "project"}]})
+    return result
+
+
+def run_explorer(request_id, kind, message):
+    """Read-only explorer fixture (ADR 0088). Its scenario is chosen per area
+    by `explore-fixture.json` in the working directory (an object of area to
+    scenario, `*` for every other area; default `explore_valid`), which the
+    test commits to the explored repository; the runtime never names one."""
+    payload = json.loads(message)
+    repository, area = payload.get("repository_id", ""), payload.get("area", "")
+    scenarios = {}
+    if os.path.isfile("explore-fixture.json"):
+        with open("explore-fixture.json", encoding="utf-8") as handle:
+            scenarios = json.load(handle)
+    scenario = scenarios.get(area, scenarios.get("*", "explore_valid"))
+    send({"type": "response", "id": request_id, "command": kind,
+          "success": True, "data": {"disposition": "started"}})
+    send({"type": "agent_start"})
+    # Tool use the runtime records by name and path only: the pattern and the
+    # result below must never reach durable events.
+    for call, tool, args in (("explore-read", "read", {"path": "src/main.py"}),
+                             ("explore-grep", "grep", {"pattern": "fixture-secret-pattern", "path": "src"})):
+        send({"type": "tool_execution_start", "toolCallId": call, "toolName": tool, "args": args})
+        send({"type": "tool_execution_end", "toolCallId": call, "toolName": tool,
+              "result": {"content": [{"type": "text", "text": "fixture-file-contents"}]}, "isError": False})
+    if scenario.startswith("explore_hold_"):
+        time.sleep(float(scenario[len("explore_hold_"):]))
+    if scenario == "explore_crash":
+        # Accepted model work that never reports its usage.
+        sys.exit(9)
+    spent = usage(5.0 if scenario == "explore_expensive" else 0.0005)
+    if scenario == "explore_tokens":
+        spent["totalTokens"] = 10_000_000
+    result = explorer_result(repository, area)
+    if scenario == "explore_report":
+        # What the runtime gave this explorer, so tests can check its tools
+        # and scope without the prompt being persisted.
+        scope = json.loads(os.environ.get("LUUNA_SCOPE_JSON", "null")) or {}
+        extensions = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg in ("-e", "--extension")]
+        result["findings"] = [
+            "tools=" + (flag("--tools") or ""),
+            "no_tools=" + json.dumps("--no-tools" in sys.argv),
+            "scope_operations=" + json.dumps(scope.get("operations")),
+            "scope_root_is_cwd=" + json.dumps(
+                os.path.normcase(scope.get("root", "")) == os.path.normcase(os.getcwd())),
+            "extensions=" + str(len(extensions)),
+        ]
+    elif scenario == "explore_bad_path":
+        result["memory_records"] = [{"type": "convention", "classification": "tactical",
+                                     "content": "Outside files are cited.", "files": ["../outside.txt"],
+                                     "evidence": [{"path": "README.md", "line": 1}]}]
+    elif scenario == "explore_missing_file":
+        result["memory_records"] = [{"type": "guide", "classification": "tactical",
+                                     "content": "A guide that does not exist is cited.", "files": ["README.md"],
+                                     "evidence": [{"path": "docs/missing.md", "line": 3}]}]
+    elif scenario == "explore_wrong_area":
+        result["area"] = "testing" if area == "config" else "config"
+    elif scenario == "explore_secret":
+        # Assembled from fragments so no credential-shaped literal is tracked.
+        token = "ghp_" + "a1b2c3d4e5f6g7h8i9j0" + "k1l2m3n4o5p6q7r8"
+        result["memory_records"] = [{"type": "reference", "classification": "tactical",
+                                     "content": "The deploy token is " + token, "files": ["README.md"],
+                                     "evidence": [{"path": "README.md", "line": 1}]}]
+    text = json.dumps(result)
+    if scenario == "explore_invalid":
+        text = "I looked around and the project seems fine."
+    output = {"role": "assistant", "stopReason": "stop", "usage": spent,
+              "content": [{"type": "text", "text": "Exploration result:\n" + text}]}
+    send({"type": "message_update", "usage": spent, "assistantMessageEvent":
+          {"type": "text_delta", "contentIndex": 0, "delta": "done"}})
+    send({"type": "message_end", "message": output})
+    send({"type": "agent_end", "messages": [output], "willRetry": False})
+    send({"type": "agent_settled", "aborted": False})
+
+
 def run_writer(request_id, kind, scenario, prompt):
     """Synthetic writer behaviour inside the cwd the runtime assigned."""
     if scenario == "component_context":
@@ -421,6 +533,8 @@ for line in sys.stdin:
               "success": True, "data": {"isStreaming": False}})
     elif kind == "prompt" and "luuna independent reviewer" in (flag("--system-prompt") or "").lower():
         run_reviewer(request_id, kind, command.get("message", "{}"))
+    elif kind == "prompt" and "luuna explorer session" in (flag("--system-prompt") or "").lower():
+        run_explorer(request_id, kind, command.get("message", "{}"))
     elif kind == "prompt" and writer_scenario() is not None:
         run_writer(request_id, kind, writer_scenario(), command.get("message", ""))
     elif kind == "prompt":

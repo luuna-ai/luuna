@@ -1418,6 +1418,124 @@ pub async fn run(
             set.set("kept", J::Arr(kept));
             Ok(set)
         }
+        "explorations.start" => {
+            // ADR 0088: the runtime alone starts the explorers; this sends the shared builder's
+            // body, then follows the run's events until it settles and shows the exploration.
+            let form = builders::ExplorationForm {
+                areas: input.list("area"),
+                repositories: input.list("repository"),
+                max_explorers: input.text_if("max-explorers"),
+                timeout_seconds: input.text_if("timeout"),
+                cost_usd_micros: input.text_if("cost"),
+                max_tokens: input.text_if("max-tokens"),
+                provider: input.text_if("provider"),
+                model: input.text_if("model"),
+                idempotency_key: input.text_if("key"),
+            };
+            let request = builders::exploration_request(&form).map_err(|f| refusal(f.message()))?;
+            let started = client
+                .post(
+                    &format!("/projects/{}/explorations", e(0)),
+                    Some(&request),
+                    s,
+                )
+                .await?;
+            let Some(id) = started
+                .get("id")
+                .as_str()
+                .map(str::to_owned)
+                .filter(|_| !input.truthy("no-follow"))
+            else {
+                return Ok(started);
+            };
+            let last = std::sync::Mutex::new(J::Num(0.0));
+            client
+                .follow_events(
+                    &id,
+                    0.0,
+                    s,
+                    &mut |event| {
+                        *last.lock().unwrap() = event.get("sequence").clone();
+                        io.emit(&event);
+                    },
+                    &mut |failure, _| {
+                        let seen = last.lock().unwrap().js();
+                        io.note(&format!("Runtime outage while following {id}: {} Reconnecting; replay resumes after sequence {seen}.", describe_failure(failure)));
+                    },
+                    &mut |_| io.note(&format!("Reconnected to the runtime; following {id}.")),
+                )
+                .await?;
+            client
+                .get(
+                    &format!("/projects/{}/explorations/{}", e(0), encode_component(&id)),
+                    s,
+                )
+                .await
+        }
+        "explorations.list" => {
+            client
+                .get(&format!("/projects/{}/explorations", e(0)), s)
+                .await
+        }
+        "explorations.show" => {
+            client
+                .get(&format!("/projects/{}/explorations/{}", e(0), e(1)), s)
+                .await
+        }
+        "explorations.proposals" => {
+            client
+                .get(
+                    &format!("/projects/{}/explorations/{}/proposals", e(0), e(1)),
+                    s,
+                )
+                .await
+        }
+        "explorations.cancel" => {
+            client
+                .post(
+                    &format!("/projects/{}/explorations/{}/cancel", e(0), e(1)),
+                    None,
+                    s,
+                )
+                .await
+        }
+        "explorations.proposals.accept" | "explorations.proposals.reject" => {
+            let by = js_trim(
+                &input
+                    .flag("by")
+                    .map(FlagValue::text)
+                    .unwrap_or_else(|| "developer".into()),
+            );
+            if by.is_empty()
+                || bytes(&by) > LIMIT_APPROVER
+                || by.starts_with("agent:")
+                || by.starts_with("roots:")
+                || by == "roots"
+            {
+                return Err(refusal("Supply your explicit human name, at most 200 UTF-8 bytes; agent and Roots identities are refused."));
+            }
+            let mut body = obj![("by", by)];
+            if let Some(reason) = input.flag("reason") {
+                body.set("reason", J::from(reason.text()));
+            }
+            let verb = if command.id == "explorations.proposals.accept" {
+                "accept"
+            } else {
+                "reject"
+            };
+            client
+                .post(
+                    &format!(
+                        "/projects/{}/explorations/{}/proposals/{}/{verb}",
+                        e(0),
+                        e(1),
+                        e(2)
+                    ),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "memory.retention.show" => {
             client
                 .get(&format!("/projects/{}/memory/retention", e(0)), s)
@@ -2634,7 +2752,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 84);
+        assert_eq!(table.commands.len(), 91);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

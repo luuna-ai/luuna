@@ -948,6 +948,231 @@
       }
     },
     {
+      "id": "explorations.start",
+      "name": "explore",
+      "action": "Exploration",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "area": {
+          "repeat": true,
+          "description": "an area to explore (repeatable or comma-separated): architecture, dependencies, testing, apis, config, implicit; all six when omitted"
+        },
+        "repository": {
+          "repeat": true,
+          "description": "a registered repository to explore (repeatable); all of them when omitted"
+        },
+        "max-explorers": {
+          "description": "explorers that run at once, at most the project policy's max_explorers"
+        },
+        "timeout": {
+          "description": "seconds each explorer may run (default 300, at most 3600)"
+        },
+        "cost": {
+          "description": "cost budget of the whole exploration in micro-dollars (default 1000000)"
+        },
+        "max-tokens": {
+          "description": "tokens each explorer may use (default 500000)"
+        },
+        "provider": {
+          "description": "provider override"
+        },
+        "model": {
+          "description": "model override"
+        },
+        "key": {
+          "description": "idempotency key; repeating a start with it returns the same exploration"
+        },
+        "no-follow": {
+          "boolean": true,
+          "description": "return once started instead of following the events until it settles"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {
+          "area": "testing"
+        }
+      }
+    },
+    {
+      "id": "explorations.list",
+      "name": "explorations",
+      "action": "Exploration listing",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "explorations.show",
+      "name": "explore-show",
+      "action": "Exploration",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "exploration",
+          "description": "exploration id, short id or latest",
+          "prompt": "Exploration id"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough",
+          "exploration-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "explorations.proposals",
+      "name": "explore-proposals",
+      "action": "Exploration proposals",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "exploration",
+          "description": "exploration id, short id or latest",
+          "prompt": "Exploration id"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough",
+          "exploration-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "explorations.cancel",
+      "name": "explore-cancel",
+      "action": "Exploration cancellation",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "exploration",
+          "description": "exploration id, short id or latest",
+          "prompt": "Exploration id"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough",
+          "exploration-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "explorations.proposals.accept",
+      "name": "explore-accept",
+      "action": "Accept an exploration proposal",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "exploration",
+          "description": "exploration id, short id or latest",
+          "prompt": "Exploration id"
+        },
+        {
+          "name": "proposal",
+          "description": "proposal id (check-1, memory-1, ticket-1)",
+          "prompt": "Proposal id"
+        }
+      ],
+      "flags": {
+        "by": {
+          "description": "your explicit human name (default: developer)"
+        },
+        "reason": {
+          "description": "reason for the decision"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "exploration-1",
+          "check-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "explorations.proposals.reject",
+      "name": "explore-reject",
+      "action": "Reject an exploration proposal",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "exploration",
+          "description": "exploration id, short id or latest",
+          "prompt": "Exploration id"
+        },
+        {
+          "name": "proposal",
+          "description": "proposal id (check-1, memory-1, ticket-1)",
+          "prompt": "Proposal id"
+        }
+      ],
+      "flags": {
+        "by": {
+          "description": "your explicit human name (default: developer)"
+        },
+        "reason": {
+          "description": "reason for the decision"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "exploration-1",
+          "check-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "prompts.list",
       "name": "prompts",
       "action": "Prompt listing",
