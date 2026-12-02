@@ -2161,7 +2161,7 @@ async fn run(
     }
 
     // ── 8 agents ───────────────────────────────────────────────────────────
-    g.begin(7, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise and prompts they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
+    g.begin(7, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise, prompts and intent they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
     let tools = runner.available();
     let agents = g.answers.as_ref().map(|a| (a.claude, a.codex));
     if agents == Some((false, false)) {
@@ -2414,7 +2414,7 @@ async fn run(
             if wanted.contains(&"onboard") {
                 let previews = run_all(
                     "Preparing the instructions".into(),
-                    tools.clone(),
+                    tools.iter().filter(|t| t.onboard).cloned().collect(),
                     fixed(&["onboard", "--stdout"]),
                 )
                 .await;
@@ -2454,6 +2454,7 @@ async fn run(
                     {
                         let writable: Vec<_> = tools
                             .iter()
+                            .filter(|t| t.onboard)
                             .filter(|t| {
                                 previews
                                     .iter()

@@ -1660,7 +1660,7 @@ export function explorationRequest(form: ExplorationForm): StartExplorationReque
 
 function intentHuman<T extends IntentHumanRequest>(request: T): T {
   const by = request.by.trim();
-  if (!by || new TextEncoder().encode(by).length > 200 || by.startsWith("agent:") || by.startsWith("roots:") || by === "roots") throw new Error("Supply your explicit human name, at most 200 UTF-8 bytes; agent and Roots identities are refused.");
+  if (!by || new TextEncoder().encode(by).length > 200 || by.startsWith("agent:") || by.startsWith("roots:") || by === "roots") throw new Error("Supply your explicit human name, at most 200 UTF-8 bytes; agent identities and the reserved roots identity are refused.");
   return { ...request, by };
 }
 

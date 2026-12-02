@@ -29,6 +29,7 @@ PROJECTS  Register repositories, confirm their manifest and record a baseline.
   remove-project <project>          Remove a project from every list, keeping its records
   components <project>              Show whether project components are enabled
   enable-components <project>       Enable Missions, Atlas and Beacon for a project
+  intent-init <project>             Initialize intent
   store-mode <project>              Show where a project's component data is stored and what it can
                                     be changed to
   set-store-mode <project>          Choose the runtime store or a registered repository's own stores
@@ -186,6 +187,57 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts config <subcommand>       Read and write .luuna/beacon/config.yaml
   prompts onboard                   Add the prompts section to CLAUDE.md or AGENTS.md
 
+INTENT
+  Why the project exists and where you want it to go, in your own words. Agents may ask, note and
+  propose; only a person accepts.
+  intent show [project]             Show accepted intent
+  intent proposals [project]        List pending intent proposals
+  intent questions [project]        List intent questions
+  intent sprouts [project]          List open sprouts
+  intent accept [project] <proposal>
+                                    Accept an intent proposal
+  intent reject [project] <proposal>
+                                    Reject an intent proposal
+  intent reject-sprout [project] <sprout>
+                                    Reject an intent sprout
+  intent init                       Create .luuna/roots/ in the current folder
+  intent setup claude [--project|--user] [--remove]
+                                    Install the agent hooks: prime on start, guard on edits
+  intent guard                      Agent hook handler that setup installs: refuses agent edits to
+                                    .luuna/roots/human/
+  intent plant [statement]          Write down a new idea. With no statement, opens $EDITOR
+  intent think [id]                 Think an idea through, answering the open questions
+  intent flow [id]                  Think, review and plant in one session while an agent works
+                                    alongside
+  intent adopt <sprout-id>          Turn an agent's sprout into your own idea
+  intent mv <id> <new-slug>         Rename an idea or sprout (the id stays)
+  intent tend                       Review proposals, sprouts and expiring items interactively
+  intent link <a> <b> <rel>         Link two ideas directly
+  intent scan [id]                  Find mentions in edits made outside a session
+  intent unlink <edge-id>           Remove a link
+  intent commit <id>                Mark an idea committed
+  intent status <id> <status>       Change an idea's status
+  intent compost <id>               Retire an idea
+  intent tier <id> [0-3|default]    Set how much agents may do on one idea
+  intent context <id>               One idea in full for an agent: prose, neighbors, history
+  intent prime                      Accepted intent as agent context
+  intent drift                      Ideas a repository change touches (the Stop hook at tier 3)
+  intent ask <id> <question>        An agent asks you a question about an idea
+  intent note <id> --file <path>    An agent attaches research or a diagram to an idea
+  intent propose edge|split|merge|compost …
+                                    An agent proposes a link, split, merge or retirement
+  intent sprout <statement>         An agent proposes a new idea for you to adopt or reject
+  intent heading <text> --cite <id>:<quote>
+                                    An agent says where a flow session is going
+  intent show-idea <id>             One idea or sprout with its links, questions and history
+  intent blame <id>                 Which question each line of an idea answered
+  intent list                       List ideas and sprouts
+  intent queue                      What needs you: open questions, pending proposals, sprouts
+  intent log [id]                   Event history, for everything or one idea
+  intent view                       The whole picture: anchors, what serves them, tensions,
+                                    questions
+  intent verify                     Check the human/agent boundary and the graph
+
 REPOSITORIES  Every repository of a project at once, and a shell that reaches only them (ADR 0036).
   repos list [project]              Show every registered checkout of a project: branch, upstream,
                                     dirty state and recipes
@@ -249,20 +301,6 @@ PUBLICATION  Push the reviewed commits and open pull requests; merging stays you
   publication <run>                 Show the publication record with CI and merge observation
   reconcile-publication <run>       Reconcile a partial publication, retrying only missing steps
   publication-repair <run>          Repair a published candidate after its pull request failed CI
-
-INTENT (ROOTS)
-  Accepted intent is decided by a person. intent <verb> and intent-<verb> are the same command.
-  intent-show <project>             Show accepted intent
-  intent-init <project>             Initialize intent
-  intent-proposals <project>        List pending intent proposals
-  intent-questions <project>        List intent questions
-  intent-sprouts <project>          List open sprouts
-  intent-accept <project> <proposal>
-                                    Accept an intent proposal
-  intent-reject <project> <proposal>
-                                    Reject an intent proposal
-  intent-reject-sprout <project> <sprout>
-                                    Reject an intent sprout
 
 RUNTIME  Isolated sessions and the service itself.
   start-session <prompt>            Start an isolated Pi session without repository tools

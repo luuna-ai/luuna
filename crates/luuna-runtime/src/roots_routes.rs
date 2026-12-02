@@ -42,13 +42,13 @@ fn safe(error: ApiError) -> ApiError {
     }
     let message = match error.0 {
         StatusCode::NOT_FOUND => "not found",
-        StatusCode::CONFLICT if error.1 == "Roots is not set up for this project" => {
-            "Roots is not set up for this project"
+        StatusCode::CONFLICT if error.1 == "Intent is not set up for this project" => {
+            "Intent is not set up for this project"
         }
-        StatusCode::CONFLICT if error.1 == "Roots is already set up for this project" => {
-            "Roots is already set up for this project"
+        StatusCode::CONFLICT if error.1 == "Intent is already set up for this project" => {
+            "Intent is already set up for this project"
         }
-        StatusCode::CONFLICT => "This intent operation conflicts with the current Roots store",
+        StatusCode::CONFLICT => "This intent operation conflicts with the current intent store",
         StatusCode::FORBIDDEN => "Only an explicit human name can decide intent",
         StatusCode::UNPROCESSABLE_ENTITY => "The intent request is invalid",
         _ => "The intent operation failed; see the runtime log",

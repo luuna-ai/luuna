@@ -1652,7 +1652,7 @@ pub async fn run(
                 || by.starts_with("roots:")
                 || by == "roots"
             {
-                return Err(refusal("Supply your explicit human name, at most 200 UTF-8 bytes; agent and Roots identities are refused."));
+                return Err(refusal("Supply your explicit human name, at most 200 UTF-8 bytes; agent identities and the reserved roots identity are refused."));
             }
             let mut body = obj![("by", by)];
             for name in ["reason", "rel", "keep"] {

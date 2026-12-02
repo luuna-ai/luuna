@@ -1,0 +1,6 @@
+{
+  "success": true,
+  "command": "version",
+  "name": "luuna-intent",
+  "version": "0.1.0"
+}

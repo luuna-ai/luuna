@@ -1,4 +1,4 @@
-//! Roots, called natively: the runtime's in-process API over roots-core.
+//! Roots, called natively: the runtime's in-process API over luuna-intent.
 //!
 //! Every call reaches the project's own Roots store, which lives in the
 //! component store the store resolver picks
@@ -7,7 +7,7 @@
 //! not create a Roots store: a project without `.luuna/roots/config.yaml` in
 //! its store is refused with 409.
 //!
-//! Actors. roots-core takes the acting identity as a plain string and does not
+//! Actors. luuna-intent takes the acting identity as a plain string and does not
 //! check it on accept or reject, so this module owns the check. The runtime
 //! builds both identities itself and never takes one from the process
 //! environment, from git configuration or from a `.luuna` file:
@@ -25,25 +25,25 @@
 //! where the human name comes from, and must keep the human routes
 //! unreachable from agent sessions.
 //!
-//! Every operation is async and runs roots-core on the blocking pool, because
-//! roots-core takes file locks that sleep while they wait. Errors map to
+//! Every operation is async and runs luuna-intent on the blocking pool, because
+//! luuna-intent takes file locks that sleep while they wait. Errors map to
 //! statuses as follows: not found 404, conflict 409, guard 403, invalid input
 //! 422, anything else 500 with the cause in the runtime log only. No message
 //! carries a host path.
 use crate::{internal, not_found, ApiError, AppState};
 use axum::http::StatusCode;
-use roots_core::actor::{is_agent_actor, is_human_actor, parse_actor, ActorKind};
-use roots_core::config::{load_config, RootsConfig};
-use roots_core::decisions::{accept_proposal, reject_proposal, AcceptOptions, Decision};
-use roots_core::errors::{ErrorCode, RootsError, RootsResult};
-use roots_core::graph::read_graph;
-use roots_core::model::{EdgeRecord, NodeRecord, ProposalKind, ProposalRecord, QuestionRecord};
-use roots_core::paths::{roots_paths, RootsPaths};
-use roots_core::proposals::{pending_proposals, propose_as_agent, read_proposals, ProposeInput};
-use roots_core::questions::{ask_agent_question, read_questions, AskInput};
-use roots_core::resolve::{resolve_node, ResolveOptions};
-use roots_core::sprouts::{file_sprout, open_sprouts, reject_sprout, SproutInput};
-use roots_core::time_crate::OffsetDateTime;
+use luuna_intent::actor::{is_agent_actor, is_human_actor, parse_actor, ActorKind};
+use luuna_intent::config::{load_config, RootsConfig};
+use luuna_intent::decisions::{accept_proposal, reject_proposal, AcceptOptions, Decision};
+use luuna_intent::errors::{ErrorCode, RootsError, RootsResult};
+use luuna_intent::graph::read_graph;
+use luuna_intent::model::{EdgeRecord, NodeRecord, ProposalKind, ProposalRecord, QuestionRecord};
+use luuna_intent::paths::{roots_paths, RootsPaths};
+use luuna_intent::proposals::{pending_proposals, propose_as_agent, read_proposals, ProposeInput};
+use luuna_intent::questions::{ask_agent_question, read_questions, AskInput};
+use luuna_intent::resolve::{resolve_node, ResolveOptions};
+use luuna_intent::sprouts::{file_sprout, open_sprouts, reject_sprout, SproutInput};
+use luuna_intent::time_crate::OffsetDateTime;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -51,7 +51,7 @@ use std::path::Path;
 /// approval's `approved_by` has.
 const MAX_HUMAN_NAME_BYTES: usize = 200;
 
-const NOT_SET_UP: &str = "Roots is not set up for this project";
+const NOT_SET_UP: &str = "Intent is not set up for this project";
 
 /// A human actor, `human:<name>`, built only by [`HumanActor::local_user`].
 ///
@@ -69,7 +69,7 @@ impl HumanActor {
     /// supplied. Never pass a name read from the process environment, from git
     /// configuration, from a `.luuna` file or from an agent session.
     ///
-    /// Refuses with 403 anything roots-core classifies as an agent or as
+    /// Refuses with 403 anything luuna-intent classifies as an agent or as
     /// Roots itself (`agent:…`, `roots`, `roots:…`), and with 422 an empty,
     /// over-long or otherwise invalid name.
     pub fn local_user(name: &str) -> Result<Self, ApiError> {
@@ -111,7 +111,7 @@ impl HumanActor {
 fn not_a_human() -> ApiError {
     ApiError(
         StatusCode::FORBIDDEN,
-        "only a human can do this; an agent or Roots actor is refused".into(),
+        "only a human can do this; an agent or the reserved roots actor is refused".into(),
     )
 }
 
@@ -417,7 +417,7 @@ impl RootsStore {
     }
 
     /// The agent's identity string, checked against this store's project and
-    /// roots-core's agent rule.
+    /// luuna-intent's agent rule.
     fn agent_by(&self, agent: &AgentActor) -> Result<String, ApiError> {
         if agent.project_id != self.project_id {
             return Err(ApiError(
@@ -434,7 +434,7 @@ impl RootsStore {
         Ok(agent.as_str().to_owned())
     }
 
-    /// The human's identity string, checked against roots-core's human rule.
+    /// The human's identity string, checked against luuna-intent's human rule.
     fn human_by(human: &HumanActor) -> Result<String, ApiError> {
         if !is_human_actor(human.as_str()) {
             return Err(not_a_human());
@@ -576,7 +576,7 @@ impl RootsStore {
     }
 }
 
-/// The status a roots-core error answers with.
+/// The status a luuna-intent error answers with.
 fn roots_status(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::NotFound => StatusCode::NOT_FOUND,
@@ -591,7 +591,7 @@ fn roots_status(code: ErrorCode) -> StatusCode {
     }
 }
 
-/// Map a roots-core error to the runtime's error. A 500 goes through
+/// Map a luuna-intent error to the runtime's error. A 500 goes through
 /// `internal`, so its cause reaches only the runtime log. A message that
 /// names the store's location, and the not-initialised message (which names
 /// a folder), are replaced by a fixed text.
@@ -606,10 +606,10 @@ fn roots_error(error: RootsError, root: &Path) -> ApiError {
     let root = root.to_string_lossy();
     if !root.is_empty() && error.message.contains(root.as_ref()) {
         let text = match status {
-            StatusCode::NOT_FOUND => "Roots could not find what was asked for",
-            StatusCode::CONFLICT => "Roots refused the request because of a conflict",
-            StatusCode::FORBIDDEN => "Roots refused the request",
-            _ => "Roots refused the request as invalid",
+            StatusCode::NOT_FOUND => "Intent could not find what was asked for",
+            StatusCode::CONFLICT => "Intent refused the request because of a conflict",
+            StatusCode::FORBIDDEN => "Intent refused the request",
+            _ => "Intent refused the request as invalid",
         };
         return ApiError(status, text.into());
     }

@@ -13,7 +13,7 @@ pub const DEFAULT_NAME: &str = "luuna-tui";
 /// The sections of commands that are not in a group of the command map (crate::map), in
 /// workflow order. The map's groups follow them in `lu --help`. Each command is listed once;
 /// a command neither here nor in the map lands in "Other commands", never nowhere.
-pub const HELP_GROUPS: [(&str, &str, &[&str]); 5] = [
+pub const HELP_GROUPS: [(&str, &str, &[&str]); 4] = [
     (
         "Start here",
         "Is the runtime up, and what needs attention?",
@@ -34,6 +34,7 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 5] = [
             "remove-project",
             "components",
             "enable-components",
+            "intent-init",
             "store-mode",
             "set-store-mode",
             "migrate",
@@ -55,11 +56,6 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 5] = [
             "reconcile-publication",
             "publication-repair",
         ],
-    ),
-    (
-        "Intent (Roots)",
-        "Accepted intent is decided by a person. intent <verb> and intent-<verb> are the same command.",
-        &["intent-show", "intent-init", "intent-proposals", "intent-questions", "intent-sprouts", "intent-accept", "intent-reject", "intent-reject-sprout"],
     ),
     (
         "Runtime",
@@ -173,20 +169,6 @@ pub fn group_page(word: &str, options: &Options) -> Option<String> {
     }
     out.push(String::new());
     Some(out.join("\n"))
-}
-
-/// The local intent group page; it needs no runtime or token.
-pub fn intent_group(options: &Options) -> String {
-    let (title, blurb, names) = HELP_GROUPS
-        .iter()
-        .find(|(title, _, _)| *title == "Intent (Roots)")
-        .expect("intent help group");
-    let lines = names
-        .iter()
-        .filter_map(|name| help_command(name))
-        .map(|command| format!("  {} {}", options.name, commands::usage(command)))
-        .collect::<Vec<_>>();
-    format!("{title}\n{blurb}\n\n{}\n", lines.join("\n"))
 }
 
 fn context_arg(name: &str) -> Option<&'static str> {

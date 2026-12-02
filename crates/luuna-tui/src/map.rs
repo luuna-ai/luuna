@@ -80,6 +80,14 @@ const fn beacon(
 ) -> Verb {
     component(word, "beacon", command, args, summary)
 }
+const fn intent(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "intent", command, args, summary)
+}
 const fn component(
     word: &'static str,
     component: &'static str,
@@ -252,6 +260,57 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        word: "intent",
+        title: "Intent",
+        blurb: "Why the project exists and where you want it to go, in your own words. Agents may ask, \
+                note and propose; only a person accepts.",
+        aliases: &[],
+        note: "Intent lives in .luuna/roots/, a name kept so existing projects need no migration. \
+               plant, think, flow, adopt and tend open your editor or an interactive session, so they \
+               need a terminal. Agent verbs take --as agent:<name>. accept and reject decide proposals \
+               through the runtime; adopt and reject-sprout decide sprouts.",
+        verbs: &[
+            rt("show", "intent-show"),
+            rt("proposals", "intent-proposals"),
+            rt("questions", "intent-questions"),
+            rt("sprouts", "intent-sprouts"),
+            rt("accept", "intent-accept"),
+            rt("reject", "intent-reject"),
+            rt("reject-sprout", "intent-reject-sprout"),
+            intent("init", &["init"], "", "Create .luuna/roots/ in the current folder"),
+            intent("setup", &["setup"], " claude [--project|--user] [--remove]", "Install the agent hooks: prime on start, guard on edits"),
+            intent("guard", &["guard"], "", "Agent hook handler that setup installs: refuses agent edits to .luuna/roots/human/"),
+            intent("plant", &["plant"], " [statement]", "Write down a new idea. With no statement, opens $EDITOR"),
+            intent("think", &["think"], " [id]", "Think an idea through, answering the open questions"),
+            intent("flow", &["flow"], " [id]", "Think, review and plant in one session while an agent works alongside"),
+            intent("adopt", &["adopt"], " <sprout-id>", "Turn an agent's sprout into your own idea"),
+            intent("mv", &["mv"], " <id> <new-slug>", "Rename an idea or sprout (the id stays)"),
+            intent("tend", &["tend"], "", "Review proposals, sprouts and expiring items interactively"),
+            intent("link", &["link"], " <a> <b> <rel>", "Link two ideas directly"),
+            intent("scan", &["scan"], " [id]", "Find mentions in edits made outside a session"),
+            intent("unlink", &["unlink"], " <edge-id>", "Remove a link"),
+            intent("commit", &["commit"], " <id>", "Mark an idea committed"),
+            intent("status", &["status"], " <id> <status>", "Change an idea's status"),
+            intent("compost", &["compost"], " <id>", "Retire an idea"),
+            intent("tier", &["tier"], " <id> [0-3|default]", "Set how much agents may do on one idea"),
+            intent("context", &["context"], " <id>", "One idea in full for an agent: prose, neighbors, history"),
+            intent("prime", &["prime"], "", "Accepted intent as agent context"),
+            intent("drift", &["drift"], "", "Ideas a repository change touches (the Stop hook at tier 3)"),
+            intent("ask", &["ask"], " <id> <question>", "An agent asks you a question about an idea"),
+            intent("note", &["note"], " <id> --file <path>", "An agent attaches research or a diagram to an idea"),
+            intent("propose", &["propose"], " edge|split|merge|compost …", "An agent proposes a link, split, merge or retirement"),
+            intent("sprout", &["sprout"], " <statement>", "An agent proposes a new idea for you to adopt or reject"),
+            intent("heading", &["heading"], " <text> --cite <id>:<quote>", "An agent says where a flow session is going"),
+            intent("show-idea", &["show-idea"], " <id>", "One idea or sprout with its links, questions and history"),
+            intent("blame", &["blame"], " <id>", "Which question each line of an idea answered"),
+            intent("list", &["list"], "", "List ideas and sprouts"),
+            intent("queue", &["queue"], "", "What needs you: open questions, pending proposals, sprouts"),
+            intent("log", &["log"], " [id]", "Event history, for everything or one idea"),
+            intent("view", &["view"], "", "The whole picture: anchors, what serves them, tensions, questions"),
+            intent("verify", &["verify"], "", "Check the human/agent boundary and the graph"),
+        ],
+    },
+    Group {
         word: "repos",
         title: "Repositories",
         blurb: "Every repository of a project at once, and a shell that reaches only them (ADR 0036).",
@@ -366,6 +425,8 @@ pub fn component_program(component: &str) -> &'static str {
     match component {
         "missions" => "luuna-missions",
         "atlas" => "luuna-atlas",
+        // Intent's help names `lu intent` itself (ADR 0080); this is the name it used before.
+        "intent" => "luuna-roots",
         _ => "luuna-beacon",
     }
 }
@@ -527,6 +588,11 @@ pub fn component_page(
             Target::Runtime(_) => String::new(),
         },
         component = match verb.target {
+            // Intent keeps the store name it had before ADR 0080.
+            Target::Component {
+                component: "intent",
+                ..
+            } => "roots",
             Target::Component { component, .. } => component,
             Target::Runtime(_) => "",
         }
@@ -543,6 +609,10 @@ fn own_name(verb: &Verb) -> &'static str {
         Target::Component {
             component: "atlas", ..
         } => "Atlas",
+        Target::Component {
+            component: "intent",
+            ..
+        } => "Intent",
         Target::Component { .. } => "Beacon",
         Target::Runtime(_) => "the runtime",
     }

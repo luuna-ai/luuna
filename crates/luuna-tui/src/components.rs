@@ -1,5 +1,5 @@
 //! Native component commands for the terminal guide.
-//! Atlas, Beacon and Missions use compiled Rust libraries.
+//! Atlas, Beacon, Missions and Intent use compiled Rust libraries.
 //! All command environments exclude the runtime connection URL and token.
 use std::path::{Path, PathBuf};
 
@@ -11,9 +11,12 @@ pub struct Component {
     pub what: &'static str,
     pub prime: &'static [&'static str],
     pub hooks: bool,
+    /// Whether it writes a section into CLAUDE.md or AGENTS.md (`onboard`). Intent reaches
+    /// agents through its session-start hook instead.
+    pub onboard: bool,
 }
 
-pub const COMPONENTS: [Component; 3] = [
+pub const COMPONENTS: [Component; 4] = [
     Component {
         name: "missions",
         brand: "Missions",
@@ -21,6 +24,7 @@ pub const COMPONENTS: [Component; 3] = [
         what: "tickets and plans",
         prime: &["prime", "--compact"],
         hooks: true,
+        onboard: true,
     },
     Component {
         name: "atlas",
@@ -29,6 +33,7 @@ pub const COMPONENTS: [Component; 3] = [
         what: "expertise and memory",
         prime: &["prime"],
         hooks: true,
+        onboard: true,
     },
     Component {
         name: "beacon",
@@ -37,6 +42,16 @@ pub const COMPONENTS: [Component; 3] = [
         what: "versioned prompts",
         prime: &["prime", "--compact"],
         hooks: false,
+        onboard: true,
+    },
+    Component {
+        name: "intent",
+        brand: "Intent",
+        store: ".luuna/roots",
+        what: "why the project exists",
+        prime: &["prime"],
+        hooks: true,
+        onboard: false,
     },
 ];
 
@@ -153,6 +168,16 @@ impl Runner for ComponentRunner {
                     luuna_components::run_beacon_native(Path::new(cwd), &args, env, Vec::new())
                         .await
                         .map(|o| (o.exit_code, o.stdout, o.stderr))
+                }
+                "intent" => {
+                    let cwd = PathBuf::from(cwd);
+                    return tokio::task::spawn_blocking(move || run_intent_captured(&cwd, &args))
+                        .await
+                        .unwrap_or_else(|error| Outcome {
+                            code: 1,
+                            stdout: String::new(),
+                            stderr: format!("{error}\n"),
+                        });
                 }
                 _ => {
                     return Outcome {
@@ -338,15 +363,20 @@ mod native_all_tests {
     async fn empty_install_runs_every_native_component() {
         let dir = tempfile::tempdir().unwrap();
         let runner = ComponentRunner::locate(dir.path());
-        assert_eq!(runner.available().len(), 3);
-        for name in ["atlas", "beacon", "missions"] {
+        assert_eq!(runner.available().len(), 4);
+        for (name, store) in [
+            ("atlas", "atlas"),
+            ("beacon", "beacon"),
+            ("missions", "missions"),
+            ("intent", "roots"),
+        ] {
             let result = runner
                 .run(name, vec!["init".into()], dir.path().to_str().unwrap())
                 .await;
             assert_eq!(result.code, 0, "{name}: {}", result.stderr);
             assert!(dir
                 .path()
-                .join(format!(".luuna/{name}/config.yaml"))
+                .join(format!(".luuna/{store}/config.yaml"))
                 .is_file());
         }
     }
@@ -362,6 +392,7 @@ pub fn removed_name(name: &str) -> Option<&'static str> {
         "luuna-missions" | "missions" | "lms" | "lm" | "seeds" => Some("tickets"),
         "luuna-atlas" | "atlas" | "lat" | "la" | "mulch" => Some("memory"),
         "luuna-beacon" | "lbc" | "beacon" | "lb" | "canopy" => Some("prompts"),
+        "luuna-roots" | "lrt" | "roots" => Some("intent"),
         _ => None,
     }
 }
@@ -372,7 +403,7 @@ pub fn removed_name(name: &str) -> Option<&'static str> {
 pub fn hook_program(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "luuna-missions" | "luuna-atlas" | "luuna-beacon" | "lbc"
+        "luuna-missions" | "luuna-atlas" | "luuna-beacon" | "lbc" | "luuna-roots"
     )
 }
 
@@ -404,6 +435,9 @@ pub fn reads_stdin(component: &str, args: &[String]) -> bool {
 /// commands that read it (`reads_stdin`).
 pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     use std::io::{IsTerminal, Read, Write};
+    if name == "intent" {
+        return run_intent(args).await;
+    }
     let result = async {
         let args = if args.is_empty() {
             vec!["--help".into()]
@@ -447,6 +481,51 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     }
 }
 
+/// The environment a component command sees: this process's, without the runtime connection.
+fn component_environment() -> std::collections::BTreeMap<String, String> {
+    std::env::vars()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("LUUNA_API_TOKEN") && !k.eq_ignore_ascii_case("LUUNA_URL")
+        })
+        .collect()
+}
+
+/// `lu intent <verb>` (ADR 0080): the Intent commands run in this process on the real terminal,
+/// because plant, think, flow, adopt and tend open an editor or an interactive session. The
+/// streams, the working directory and the exit status are the process's own.
+async fn run_intent(args: &[String]) -> i32 {
+    let args = if args.is_empty() {
+        vec!["--help".to_string()]
+    } else {
+        args.to_vec()
+    };
+    let env = component_environment();
+    tokio::task::spawn_blocking(move || {
+        let mut io = luuna_intent_cli::io::ProcessIo::from_process().with_environment(env);
+        luuna_intent_cli::run_cli(&args, &mut io)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        eprintln!("Luuna intent: {error}");
+        1
+    })
+}
+
+/// One Intent command with captured output, for the guide: no terminal, empty stdin.
+fn run_intent_captured(cwd: &Path, args: &[String]) -> Outcome {
+    let mut io = luuna_intent_cli::io::MemoryIo::new(cwd);
+    io.env = component_environment();
+    io.env.insert("NO_COLOR".into(), "1".into());
+    io.stdin_is_tty = false;
+    io.stdout_is_tty = false;
+    let code = luuna_intent_cli::run_cli(args, &mut io);
+    Outcome {
+        code,
+        stdout: strip_ansi(&io.stdout),
+        stderr: strip_ansi(&io.stderr),
+    }
+}
+
 /// The `lu <group> <verb> --help` page of a component verb (ADR 0076): the component's own
 /// options and subcommands under a usage line that names the lu verb. The component's help is
 /// read in a scratch folder, so asking for help never touches a store.
@@ -466,6 +545,32 @@ pub async fn verb_page(
     args.extend(sub.iter().cloned());
     args.push("--help".into());
     let scratch = std::env::temp_dir();
+    if component == "intent" {
+        // Intent's own help already names `lu intent <verb>` (ADR 0080). Its usage and summary
+        // lines give way to the map's, as every component page's do; its description and
+        // options follow.
+        let help = run_intent_captured(&scratch, &args);
+        let mut out = crate::map::component_page(program, group, verb, sub, "");
+        let body: Vec<&str> = help
+            .stdout
+            .lines()
+            .skip_while(|l| l.starts_with("Usage: ") || l.trim().is_empty())
+            .skip_while(|l| !l.trim().is_empty())
+            .collect();
+        let body = body.join("\n");
+        let body = body.trim();
+        if !body.is_empty() {
+            let at = out.find("\nRuns ").unwrap_or(out.len());
+            out.insert_str(
+                at,
+                &format!(
+                    "\n{}\n",
+                    body.replace("lu intent ", &format!("{program} intent "))
+                ),
+            );
+        }
+        return out;
+    }
     let help = ComponentRunner
         .run(component, args, &scratch.to_string_lossy())
         .await;

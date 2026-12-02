@@ -1,6 +1,6 @@
 # ADR 0046: Roots called natively
 
-Date: 2026-11-12. Status: accepted under the owner's signed migration charter (step 2).
+Date: 2026-11-12. Status: accepted under the owner's signed migration charter (step 2). Decisions 1 to 4 are amended by [ADR 0080](0080-intent-is-part-of-lu.md): roots-core and roots-cli are now `crates/luuna-intent` and `crates/luuna-intent-cli` in the root workspace, and `roots/` is gone.
 
 Builds on [ADR 0044](0044-one-repository-and-agent-shipping.md) and [ADR 0045](0045-per-project-store-mode.md), which remain in force. It supersedes no ADR.
 

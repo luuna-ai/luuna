@@ -17,6 +17,25 @@ const NAMES: [&str; 8] = [
     "reject",
     "reject-sprout",
 ];
+/// The runtime verbs of `lu intent` (ADR 0080). `intent-init` keeps only its flat name: the
+/// `init` verb creates the store in the current folder instead, as the other groups' do.
+const GROUPED: [&str; 7] = [
+    "show",
+    "proposals",
+    "questions",
+    "sprouts",
+    "accept",
+    "reject",
+    "reject-sprout",
+];
+/// The words that run a runtime intent command: its verb, or the flat name for init.
+fn words(verb: &str) -> Vec<String> {
+    if verb == "init" {
+        vec!["intent-init".into()]
+    } else {
+        vec!["intent".into(), verb.into()]
+    }
+}
 fn run(cwd: &Path, args: &[&str], url: &str, extra: &[(&str, &str)]) -> Output {
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
@@ -50,21 +69,24 @@ fn run(cwd: &Path, args: &[&str], url: &str, extra: &[(&str, &str)]) -> Output {
 fn local_group_help_is_complete_and_unknown_verbs_are_usage_errors() {
     let cwd = tempfile::tempdir().unwrap();
     let mock = support::serve(|_| support::json(json!({})));
-    for (args, code) in [
-        (vec!["intent"], 2),
-        (vec!["intent", "--help"], 0),
-        (vec!["intent", "-h"], 0),
-        (vec!["help", "intent"], 0),
+    for args in [
+        vec!["intent"],
+        vec!["intent", "--help"],
+        vec!["intent", "-h"],
+        vec!["help", "intent"],
     ] {
         let out = run(cwd.path(), &args, &mock.url(), &[("LUUNA_API_TOKEN", "")]);
-        assert_eq!(out.status.code(), Some(code));
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        for name in NAMES {
-            assert!(text.contains(&format!("intent-{name}")), "{text}");
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8_lossy(&out.stdout);
+        for name in GROUPED
+            .iter()
+            .chain(["init", "plant", "think", "tend", "show-idea"].iter())
+        {
+            assert!(
+                text.contains(&format!("intent {name} "))
+                    || text.contains(&format!("intent {name}\n")),
+                "{name}: {text}"
+            );
         }
     }
     let out = run(cwd.path(), &["intent", "bogus"], &mock.url(), &[]);
@@ -72,15 +94,16 @@ fn local_group_help_is_complete_and_unknown_verbs_are_usage_errors() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Unknown command intent bogus"));
     let out = run(cwd.path(), &["help"], &mock.url(), &[]);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("INTENT (ROOTS)"));
-    for name in NAMES {
-        assert_eq!(
-            text.split_whitespace()
-                .filter(|word| *word == format!("intent-{name}"))
-                .count(),
-            1,
-            "{text}"
-        );
+    assert!(text.contains("\nINTENT\n"));
+    assert_eq!(
+        text.split_whitespace()
+            .filter(|word| *word == "intent-init")
+            .count(),
+        1,
+        "{text}"
+    );
+    for name in GROUPED {
+        assert!(!text.contains(&format!("intent-{name} ")), "{text}");
     }
     assert!(mock.take().is_empty());
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
@@ -115,10 +138,9 @@ fn grouped_and_flat_commands_match_every_catalog_route() {
             .iter()
             .map(|a| a.as_str().unwrap())
             .collect::<Vec<_>>();
-        for mut argv in [
-            vec![name],
-            vec!["intent", name.strip_prefix("intent-").unwrap()],
-        ] {
+        let verb = name.strip_prefix("intent-").unwrap();
+        let grouped = words(verb);
+        for mut argv in [vec![name], grouped.iter().map(String::as_str).collect()] {
             argv.extend(&args);
             argv.push("--json");
             let out = run(cwd.path(), &argv, &mock.url(), &[]);
@@ -151,7 +173,9 @@ fn human_commands_default_to_developer_and_refuse_agent_identity_before_sending(
     let cwd = tempfile::tempdir().unwrap();
     let mock = support::serve(|_| support::json(json!({})));
     for verb in ["init", "accept", "reject", "reject-sprout"] {
-        let mut args = vec!["intent", verb, "walkthrough"];
+        let head = words(verb);
+        let mut args: Vec<&str> = head.iter().map(String::as_str).collect();
+        args.push("walkthrough");
         if verb != "init" {
             args.push(if verb == "reject-sprout" {
                 "r-1"
@@ -236,7 +260,9 @@ fn checkout_and_environment_cannot_supply_the_human_name() {
         ("LOGNAME", "mallory"),
     ];
     for verb in ["init", "accept", "reject", "reject-sprout"] {
-        let mut args = vec!["intent", verb, "walkthrough"];
+        let head = words(verb);
+        let mut args: Vec<&str> = head.iter().map(String::as_str).collect();
+        args.push("walkthrough");
         if verb != "init" {
             args.push("p-1");
         }
@@ -268,12 +294,28 @@ fn command_help_is_identical_for_flat_and_grouped_names_without_a_token() {
             &[("LUUNA_API_TOKEN", "")],
         );
         assert!(expected.status.success());
-        for args in [vec!["help", "intent", verb], vec!["intent", verb, "--help"]] {
-            let out = run(cwd.path(), &args, &mock.url(), &[("LUUNA_API_TOKEN", "")]);
-            assert!(out.status.success());
-            assert_eq!(out.stdout, expected.stdout);
-            assert_eq!(out.stderr, expected.stderr);
+        assert!(String::from_utf8_lossy(&expected.stdout).contains(&flat));
+        if verb == "init" {
+            continue;
         }
+        // The grouped page is the same command's page with its usage spelled `intent <verb>`
+        // (ADR 0076), and both ways of asking for it print it.
+        let grouped = run(
+            cwd.path(),
+            &["intent", verb, "--help"],
+            &mock.url(),
+            &[("LUUNA_API_TOKEN", "")],
+        );
+        assert!(grouped.status.success());
+        assert!(String::from_utf8_lossy(&grouped.stdout).contains(&format!("intent {verb}")));
+        let help = run(
+            cwd.path(),
+            &["help", "intent", verb],
+            &mock.url(),
+            &[("LUUNA_API_TOKEN", "")],
+        );
+        assert_eq!(help.stdout, grouped.stdout);
+        assert_eq!(help.stderr, grouped.stderr);
     }
     assert!(mock.take().is_empty());
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);

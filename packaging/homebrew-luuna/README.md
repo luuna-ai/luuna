@@ -37,6 +37,7 @@ luuna-runtime --help
 lu tickets --help
 lu memory --help
 lu prompts --help
+lu intent --help
 ```
 
 Upgrade with `brew upgrade luuna`; remove the managed software with

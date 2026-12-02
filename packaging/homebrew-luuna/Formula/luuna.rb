@@ -19,8 +19,8 @@ class Luuna < Formula
     system "cargo", "build", "--locked", "--release", "-p", "luuna-runtime", "-p", "luuna-tui", "-p", "luuna-sandbox"
     (libexec/"bin").install "target/release/luuna-runtime", "target/release/luuna-tui", "target/release/luuna-sbx"
 
-    # The terminal client's two names; the component commands are `lu tickets|memory|prompts`
-    # (ADR 0076, 0078).
+    # The terminal client's two names; the component commands are `lu tickets|memory|prompts|intent`
+    # (ADR 0076, 0078, 0080).
     %w[lu luuna].each do |command|
       bin.install_symlink libexec/"bin/luuna-tui" => command
     end

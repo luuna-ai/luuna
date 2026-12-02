@@ -8,23 +8,23 @@
 //! configuration). No test needs a component toolchain, the network or a
 //! model.
 use luuna_domain::{DirtyState, RepositoryIdentity, RepositoryObservation};
+use luuna_intent::config::{default_config, write_config};
+use luuna_intent::events::read_events;
+use luuna_intent::graph::{graph_records, read_graph};
+use luuna_intent::model::{
+    Graph, IdeaStatus, NodeKind, NodeRecord, NodeStatus, ProposalKind, ProposalStatus,
+};
+use luuna_intent::paths::{prose_file_name, roots_paths, RootsPaths};
+use luuna_intent::proposals::read_proposals;
+use luuna_intent::prose::canonical_node_dir;
+use luuna_intent::questions::read_questions;
+use luuna_intent::store::write_jsonl_file;
 use luuna_runtime::roots::{
     AcceptRequest, AgentActor, HumanActor, ProposalRequest, QuestionRequest, RootsStore,
     SproutRequest,
 };
 use luuna_runtime::{AppState, RuntimeConfig};
 use luuna_storage::Store;
-use roots_core::config::{default_config, write_config};
-use roots_core::events::read_events;
-use roots_core::graph::{graph_records, read_graph};
-use roots_core::model::{
-    Graph, IdeaStatus, NodeKind, NodeRecord, NodeStatus, ProposalKind, ProposalStatus,
-};
-use roots_core::paths::{prose_file_name, roots_paths, RootsPaths};
-use roots_core::proposals::read_proposals;
-use roots_core::prose::canonical_node_dir;
-use roots_core::questions::read_questions;
-use roots_core::store::write_jsonl_file;
 use std::path::Path;
 use std::process::Command;
 

@@ -1,0 +1,17 @@
+[package]
+name = "luuna-intent-cli"
+description = "The `lu intent` commands: capture, think, tend and read a project's intent (ADR 0080)"
+version.workspace = true
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[lib]
+name = "luuna_intent_cli"
+path = "src/lib.rs"
+
+[dependencies]
+luuna-intent = { path = "../luuna-intent" }
+serde = { version = "1.0.228", features = ["derive"] }
+time = { version = "0.3.44", features = ["formatting", "macros", "parsing"] }

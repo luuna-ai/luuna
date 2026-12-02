@@ -418,26 +418,6 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         ));
         Next::Exit(2)
     };
-    if name.as_deref() == Some("intent") {
-        match rest.first().map(String::as_str) {
-            None => {
-                process.out(&help::intent_group(&options));
-                return Next::Exit(2);
-            }
-            Some("--help" | "-h") => {
-                process.out(&help::intent_group(&options));
-                return Next::Exit(0);
-            }
-            Some(verb) => {
-                let flat = format!("intent-{verb}");
-                if by_name(&flat).is_none() {
-                    return unknown(process, &format!("intent {verb}"));
-                }
-                name = Some(flat);
-                rest.remove(0);
-            }
-        }
-    }
     // The command map (ADR 0076): `<group> <verb>` runs the one target the map gives it.
     // A group word that is also a flat command (tickets, memory, prompts, plan, run, orbit)
     // still runs that command when the next word is not a verb, so `lu tickets <project>` works.
@@ -526,19 +506,6 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
                 return Next::Exit(0);
             }
         }
-    }
-    if name.as_deref() == Some("help") && rest.first().is_some_and(|topic| topic == "intent") {
-        if rest.len() == 1 {
-            process.out(&help::intent_group(&options));
-            return Next::Exit(0);
-        }
-        if rest.len() == 2 {
-            if let Some(command) = help_command(&format!("intent-{}", rest[1])) {
-                process.out(&command_help(command, &options));
-                return Next::Exit(0);
-            }
-        }
-        return unknown(process, &rest.join(" "));
     }
     match name.as_deref() {
         None | Some("--help") | Some("-h") => {

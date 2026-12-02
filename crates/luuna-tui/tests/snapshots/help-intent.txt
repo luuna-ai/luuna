@@ -1,0 +1,64 @@
+INTENT
+  Why the project exists and where you want it to go, in your own words. Agents may ask, note and
+  propose; only a person accepts.
+
+  luuna-tui intent show [project]           Show accepted intent
+  luuna-tui intent proposals [project]      List pending intent proposals
+  luuna-tui intent questions [project]      List intent questions
+  luuna-tui intent sprouts [project]        List open sprouts
+  luuna-tui intent accept [project] <proposal>
+                                            Accept an intent proposal
+  luuna-tui intent reject [project] <proposal>
+                                            Reject an intent proposal
+  luuna-tui intent reject-sprout [project] <sprout>
+                                            Reject an intent sprout
+  luuna-tui intent init                     Create .luuna/roots/ in the current folder
+  luuna-tui intent setup claude [--project|--user] [--remove]
+                                            Install the agent hooks: prime on start, guard on edits
+  luuna-tui intent guard                    Agent hook handler that setup installs: refuses agent
+                                            edits to .luuna/roots/human/
+  luuna-tui intent plant [statement]        Write down a new idea. With no statement, opens $EDITOR
+  luuna-tui intent think [id]               Think an idea through, answering the open questions
+  luuna-tui intent flow [id]                Think, review and plant in one session while an agent
+                                            works alongside
+  luuna-tui intent adopt <sprout-id>        Turn an agent's sprout into your own idea
+  luuna-tui intent mv <id> <new-slug>       Rename an idea or sprout (the id stays)
+  luuna-tui intent tend                     Review proposals, sprouts and expiring items
+                                            interactively
+  luuna-tui intent link <a> <b> <rel>       Link two ideas directly
+  luuna-tui intent scan [id]                Find mentions in edits made outside a session
+  luuna-tui intent unlink <edge-id>         Remove a link
+  luuna-tui intent commit <id>              Mark an idea committed
+  luuna-tui intent status <id> <status>     Change an idea's status
+  luuna-tui intent compost <id>             Retire an idea
+  luuna-tui intent tier <id> [0-3|default]  Set how much agents may do on one idea
+  luuna-tui intent context <id>             One idea in full for an agent: prose, neighbors, history
+  luuna-tui intent prime                    Accepted intent as agent context
+  luuna-tui intent drift                    Ideas a repository change touches (the Stop hook at tier
+                                            3)
+  luuna-tui intent ask <id> <question>      An agent asks you a question about an idea
+  luuna-tui intent note <id> --file <path>  An agent attaches research or a diagram to an idea
+  luuna-tui intent propose edge|split|merge|compost …
+                                            An agent proposes a link, split, merge or retirement
+  luuna-tui intent sprout <statement>       An agent proposes a new idea for you to adopt or reject
+  luuna-tui intent heading <text> --cite <id>:<quote>
+                                            An agent says where a flow session is going
+  luuna-tui intent show-idea <id>           One idea or sprout with its links, questions and history
+  luuna-tui intent blame <id>               Which question each line of an idea answered
+  luuna-tui intent list                     List ideas and sprouts
+  luuna-tui intent queue                    What needs you: open questions, pending proposals,
+                                            sprouts
+  luuna-tui intent log [id]                 Event history, for everything or one idea
+  luuna-tui intent view                     The whole picture: anchors, what serves them, tensions,
+                                            questions
+  luuna-tui intent verify                   Check the human/agent boundary and the graph
+
+luuna-tui intent <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
+Runtime verbs go through the runtime with its approvals and records; the others run on the current
+folder's .luuna/ store and need no runtime.
+[project] defaults to the project of the current folder.
+Intent lives in .luuna/roots/, a name kept so existing projects need no migration. plant, think,
+flow, adopt and tend open your editor or an interactive session, so they need a terminal. Agent
+verbs take --as agent:<name>. accept and reject decide proposals through the runtime; adopt and
+reject-sprout decide sprouts.

@@ -4,10 +4,10 @@
 //! model.
 use axum::http::StatusCode;
 use luuna_domain::{DirtyState, RepositoryIdentity, RepositoryObservation, StoreMode};
+use luuna_intent::config::{default_config, write_config};
+use luuna_intent::paths::roots_paths;
 use luuna_runtime::{roots::RootsStore, AppState, RuntimeConfig};
 use luuna_storage::{write_project_store_mode, Store};
-use roots_core::config::{default_config, write_config};
-use roots_core::paths::roots_paths;
 use std::{fs, path::Path, path::PathBuf};
 
 const TOKEN: &str = "synthetic-test-token-with-at-least-32-bytes";
@@ -146,7 +146,7 @@ fn a_store_without_a_roots_config_is_not_set_up_and_nothing_is_created() {
 
     let error = RootsStore::for_project(&state, "app").unwrap_err();
     assert_eq!(error.0, StatusCode::CONFLICT);
-    assert_eq!(error.1, "Roots is not set up for this project");
+    assert_eq!(error.1, "Intent is not set up for this project");
     assert!(!managed_store(data.path(), "app").exists());
 
     // An existing managed workspace without Roots stays as it was.

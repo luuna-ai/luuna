@@ -243,6 +243,95 @@ fn component_verbs_run_on_the_folders_store_like_the_old_names() {
         String::from_utf8_lossy(&resolved.stderr)
     );
     assert!(text(&resolved).contains("Review it"), "{}", text(&resolved));
+    // Intent (ADR 0080): the store is made in the folder, an agent's sprout lands in it, and the
+    // read verbs, prime, the hook setup and the guard all run through lu intent.
+    let init = run(cwd, &["intent", "init", "--json"]);
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert!(cwd.join(".luuna/roots/config.yaml").is_file());
+    let sprouted = run(
+        cwd,
+        &[
+            "intent",
+            "sprout",
+            "The tool works offline",
+            "--as",
+            "agent:test",
+            "--json",
+        ],
+    );
+    assert!(
+        sprouted.status.success(),
+        "{}{}",
+        text(&sprouted),
+        String::from_utf8_lossy(&sprouted.stderr)
+    );
+    let sprouted: serde_json::Value = serde_json::from_slice(&sprouted.stdout).unwrap();
+    let sprout = sprouted["id"].as_str().expect("a sprout id").to_string();
+    let listed = run(cwd, &["intent", "list", "--kind", "sprout", "--json"]);
+    assert!(listed.status.success());
+    assert!(text(&listed).contains(&sprout), "{}", text(&listed));
+    let shown = run(cwd, &["intent", "show-idea", &sprout, "--json"]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    assert!(text(&shown).contains("works offline"));
+    let primed = run(cwd, &["intent", "prime"]);
+    assert!(primed.status.success());
+    assert!(text(&primed).contains("lu intent"), "{}", text(&primed));
+    let setup = run(cwd, &["intent", "setup", "claude", "--dry-run", "--json"]);
+    assert!(setup.status.success());
+    assert!(
+        text(&setup).contains("\"lu intent guard\""),
+        "{}",
+        text(&setup)
+    );
+    let verified = run(cwd, &["intent", "verify"]);
+    assert!(
+        verified.status.success(),
+        "{}{}",
+        text(&verified),
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    // The human tree is refused to an agent by the guard the hooks call.
+    let mut guard = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
+    guard
+        .args(["intent", "guard"])
+        .current_dir(cwd)
+        .env("LUUNA_ROOTS_AGENT", "agent:test")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = guard.spawn().unwrap();
+    {
+        use std::io::Write;
+        let target = cwd.join(".luuna/roots/human/x.md");
+        let input = serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": target},
+            "cwd": cwd,
+        });
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+    }
+    let refused = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("\"deny\""),
+        "{}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    // A human command without a terminal is refused, not run blind.
+    let planted = run(cwd, &["intent", "plant", "No terminal here"]);
+    assert!(!planted.status.success());
     // A component failure keeps its exit status and message.
     let missing = run(cwd, &["tickets", "close", "no-such-issue"]);
     assert!(!missing.status.success());

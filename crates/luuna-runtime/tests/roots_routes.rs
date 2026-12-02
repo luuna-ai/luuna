@@ -163,7 +163,7 @@ async fn missing_store_is_refused_and_init_has_exact_roots_layout_and_is_not_rep
     ] {
         let (status, body) = request(&app, method, path, Some(json!({"by":"alice"})), true).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"], "Roots is not set up for this project");
+        assert_eq!(body["error"], "Intent is not set up for this project");
     }
     let root = managed(data.path());
     assert!(!root.exists());
@@ -181,7 +181,7 @@ async fn missing_store_is_refused_and_init_has_exact_roots_layout_and_is_not_rep
     assert_eq!(body["edges"], json!([]));
     assert_eq!(
         fs::read_to_string(root.join("config.yaml")).unwrap(),
-        roots_core::config::render_initial_config(&roots_core::config::default_config("app"))
+        luuna_intent::config::render_initial_config(&luuna_intent::config::default_config("app"))
     );
     assert_eq!(
         fs::read_to_string(root.join(".gitignore")).unwrap(),
@@ -359,7 +359,7 @@ async fn init_refuses_links_at_every_managed_directory_and_existing_file() {
     }
 }
 fn seed_ideas(data: &Path) {
-    use roots_core::{
+    use luuna_intent::{
         graph::graph_records,
         model::{Graph, IdeaStatus, NodeKind, NodeRecord, NodeStatus},
         paths::{prose_file_name, roots_paths},
@@ -407,7 +407,7 @@ async fn proposal(state: &AppState, rel: &str) -> String {
         .propose(
             &AgentActor::for_run(state, "app", "r1").unwrap(),
             ProposalRequest {
-                kind: roots_core::model::ProposalKind::Edge,
+                kind: luuna_intent::model::ProposalKind::Edge,
                 nodes: vec!["r-a1b2".into(), "r-c3d4".into()],
                 rel: Some(rel.into()),
                 reason: Some("One place makes backups simple".into()),
