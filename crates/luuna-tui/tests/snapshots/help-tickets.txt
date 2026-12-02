@@ -7,8 +7,13 @@ TICKETS
   luuna-tui tickets show <ticket>           Show one ticket
   luuna-tui tickets edit <ticket>           Edit a ticket at its expected revision; plans made for
                                             the earlier revision become stale
+  luuna-tui tickets close-ticket <ticket>   Close a ticket through its source, with an optional
+                                            reason; the revision advances
+  luuna-tui tickets reopen-ticket <ticket>  Reopen a closed ticket through its source; the revision
+                                            advances
   luuna-tui tickets source <ticket>         Show a ticket's source identity and reconciliation state
   luuna-tui tickets reconcile <ticket>      Reconcile a ticket edited outside Luuna
+  luuna-tui tickets reconcile-all [project] Reconcile every ticket of a project edited outside Luuna
   luuna-tui tickets query                   List issues with filters: status, type, label, priority,
                                             assignee
   luuna-tui tickets new-issue               Create an issue directly in the store (agents; lu
@@ -53,3 +58,6 @@ folder's .luuna/ store and need no runtime.
 [project] defaults to the project of the current folder.
 <ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its record in
 .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).
+close-ticket and reopen-ticket change a <ticket> through the runtime from any folder, while close
+closes an <issue> in the current folder's store; reconcile-all then brings a project's tickets up to
+date.

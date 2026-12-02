@@ -56,8 +56,12 @@ TICKETS
   tickets show <ticket>             Show one ticket
   tickets edit <ticket>             Edit a ticket at its expected revision; plans made for the
                                     earlier revision become stale
+  tickets close-ticket <ticket>     Close a ticket through its source, with an optional reason; the
+                                    revision advances
+  tickets reopen-ticket <ticket>    Reopen a closed ticket through its source; the revision advances
   tickets source <ticket>           Show a ticket's source identity and reconciliation state
   tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
+  tickets reconcile-all [project]   Reconcile every ticket of a project edited outside Luuna
   tickets query                     List issues with filters: status, type, label, priority,
                                     assignee
   tickets new-issue                 Create an issue directly in the store (agents; lu tickets create

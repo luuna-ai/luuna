@@ -11,6 +11,13 @@ use std::{
 use tokio::process::Command;
 
 const PI_PACKAGE: &[u8] = include_bytes!("../../../tools/pi/package.json");
+/// The OpenAI OAuth launcher (ADR 0049). It is embedded, as the Pi manifest
+/// is, so a release without a source tree can run Luuna's own Pi through it
+/// (ADR 0089).
+const OAUTH_LAUNCHER: &[u8] = include_bytes!("../../../tools/pi/oauth-launch.mjs");
+/// The folder in Luuna's private tools folder the OAuth launcher is written
+/// to. It is separate from `pi`, so it survives a Pi update.
+const OAUTH_FOLDER: &str = "pi-oauth";
 /// Luuna always runs the latest Pi release (ADR 0074).
 const PI_NAME: &str = "@earendil-works/pi-coding-agent";
 /// A launch looks for a newer Pi release at most this often.
@@ -79,6 +86,7 @@ fn allowed(name: &str) -> bool {
             | "LUUNA_DATA_DIR"
             | "LUUNA_PI_COMMAND"
             | "LUUNA_PI_ARGS_JSON"
+            | "LUUNA_PI_AUTH_FILE"
             | "LUUNA_COMPONENTS_ROOT"
             | "LUUNA_BUN"
             | "LUUNA_GITHUB_TOKEN"
@@ -433,6 +441,301 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     ))
 }
 
+/// The fix for a split identity: one local runtime, two service tokens and
+/// usually two data folders (ADR 0089).
+const SPLIT_IDENTITY_FIX: &str = "Fix: run lu init in a shell that exports the LUUNA_API_TOKEN and LUUNA_DATA_DIR that runtime was started with, so Luuna saves them; or stop that runtime and open Luuna again, so it starts with the saved settings";
+
+/// What the runtime answering at a URL says about a service token.
+enum TokenCheck {
+    Accepted,
+    /// 401 or 403: the runtime was started with another token.
+    Rejected,
+    /// No usable answer: "HTTP <status>" or "no answer", never the client's
+    /// error text, which could repeat what the runtime sent.
+    Unknown(String),
+}
+
+/// Asks the runtime at `url` for its projects with `token`, for 5 seconds.
+async fn check_token(url: &str, token: &str) -> TokenCheck {
+    use crate::failures::Failure;
+    let Ok(client) = Client::new(url, token) else {
+        return TokenCheck::Unknown("no answer".into());
+    };
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get("/projects", &Signal::never()),
+    )
+    .await
+    {
+        Ok(Ok(_)) => TokenCheck::Accepted,
+        Ok(Err(Failure::Api {
+            status: 401 | 403, ..
+        })) => TokenCheck::Rejected,
+        Ok(Err(Failure::Api { status, .. })) => TokenCheck::Unknown(format!("HTTP {status}")),
+        _ => TokenCheck::Unknown("no answer".into()),
+    }
+}
+
+/// Before `lu init` prepares anything, saves the identity this shell supplies
+/// in the private settings, so init never mints a second one beside a runtime
+/// started elsewhere (ADR 0089). Returns notes for stderr, never a token.
+pub async fn adopt_identity(vars: &mut BTreeMap<String, String>) -> io::Result<Vec<String>> {
+    adopt_environment_identity(
+        vars,
+        |name| std::env::var(name).ok(),
+        crate::cli::DEFAULT_URL,
+        directory,
+    )
+    .await
+}
+
+/// [`adopt_identity`] with the environment, the default URL and the private
+/// directory given, for tests.
+///
+/// For the default local URL, a non-empty `LUUNA_API_TOKEN` and
+/// `LUUNA_DATA_DIR` (made absolute) are adopted; an absolute
+/// `LUUNA_PI_AUTH_FILE` always is. When a runtime answers on the default URL,
+/// the token Luuna would save (this shell's, else the saved one) is checked
+/// against it first: nothing is saved unless it is accepted, and with no
+/// token at all Luuna stops rather than mint one beside that runtime. The
+/// data folder saved before is left in place.
+#[doc(hidden)]
+pub async fn adopt_environment_identity(
+    vars: &mut BTreeMap<String, String>,
+    env: impl Fn(&str) -> Option<String>,
+    default_url: &str,
+    private: impl FnOnce() -> io::Result<PathBuf>,
+) -> io::Result<Vec<String>> {
+    let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+    let mut changes: BTreeMap<&str, String> = BTreeMap::new();
+    if let Some(auth) = set("LUUNA_PI_AUTH_FILE") {
+        if !Path::new(&auth).is_absolute() {
+            return Err(io::Error::other(
+                "LUUNA_PI_AUTH_FILE must be the absolute path of your OpenAI OAuth login file; nothing was saved",
+            ));
+        }
+        changes.insert("LUUNA_PI_AUTH_FILE", auth);
+    }
+    let url = set("LUUNA_URL")
+        .or_else(|| vars.get("LUUNA_URL").cloned())
+        .unwrap_or_else(|| default_url.into());
+    if url == default_url {
+        let shell_token = set("LUUNA_API_TOKEN");
+        if let Some(token) = &shell_token {
+            changes.insert("LUUNA_API_TOKEN", token.clone());
+        }
+        if let Some(folder) = set("LUUNA_DATA_DIR") {
+            let folder = std::path::absolute(&folder)?;
+            changes.insert("LUUNA_DATA_DIR", folder.to_string_lossy().into_owned());
+        }
+        if answers(&url).await {
+            let saved_token = vars
+                .get("LUUNA_API_TOKEN")
+                .filter(|v| !v.trim().is_empty())
+                .cloned();
+            let which = if shell_token.is_some() {
+                "the LUUNA_API_TOKEN from this shell"
+            } else {
+                "the LUUNA_API_TOKEN saved in Luuna's private settings"
+            };
+            let Some(token) = shell_token.or(saved_token) else {
+                return Err(io::Error::other(format!(
+                    "A Luuna runtime started elsewhere already answers on {url}, and no LUUNA_API_TOKEN is set or saved; Luuna does not mint a second identity beside it, and nothing was saved. Export the LUUNA_API_TOKEN and LUUNA_DATA_DIR that runtime was started with and run lu init again, or stop that runtime first"
+                )));
+            };
+            match check_token(&url, &token).await {
+                TokenCheck::Accepted => {}
+                TokenCheck::Rejected => {
+                    return Err(io::Error::other(format!(
+                        "The runtime on {url} rejects {which}: a split identity, two service tokens (and usually two data folders) for one local runtime. Nothing was saved. {SPLIT_IDENTITY_FIX}"
+                    )))
+                }
+                TokenCheck::Unknown(status) => {
+                    return Err(io::Error::other(format!(
+                        "Luuna could not confirm that the runtime on the default port accepts this token ({status}); nothing was saved. Run lu init again, or lu doctor"
+                    )))
+                }
+            }
+        }
+    }
+    changes.retain(|name, value| vars.get(*name) != Some(value));
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let private = private()?;
+    secure_dir(&private)?;
+    let _lock = MintLock::acquire(&private).await?;
+    let before = vars.clone();
+    let mut notes = Vec::new();
+    for (name, value) in changes {
+        notes.push(match (name, before.get(name)) {
+            ("LUUNA_API_TOKEN", _) => "Saved this shell's LUUNA_API_TOKEN in Luuna's private settings (value not shown), so the desktop and other shells use the same token.".to_owned(),
+            ("LUUNA_DATA_DIR", Some(old)) => format!(
+                "Saved this shell's LUUNA_DATA_DIR ({value}) in Luuna's private settings. The data folder saved before, {old}, is left in place; Luuna does not delete or merge it."
+            ),
+            ("LUUNA_DATA_DIR", None) => format!(
+                "Saved this shell's LUUNA_DATA_DIR ({value}) in Luuna's private settings."
+            ),
+            _ => format!(
+                "Saved LUUNA_PI_AUTH_FILE ({value}) in Luuna's private settings: Luuna's own Pi uses OpenAI OAuth."
+            ),
+        });
+        vars.insert(name.to_owned(), value);
+    }
+    merge_changes(&private.join("environment.json"), &before, vars)?;
+    Ok(notes)
+}
+
+/// Whether two data folder paths name the same folder: compared by their
+/// real paths when both exist, otherwise as written.
+fn same_folder(a: &str, b: &str) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => Path::new(a) == Path::new(b),
+    }
+}
+
+/// Which Pi the runtime Luuna starts launches, and how it reaches a model.
+fn pi_note(
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &BTreeMap<String, String>,
+    tools: Option<&Path>,
+) -> String {
+    let oauth_elsewhere = if auth_file(env, vars).is_some() {
+        " LUUNA_PI_AUTH_FILE is set, but Luuna adds the OAuth launcher only to its own Pi; your command has to use it itself."
+    } else {
+        ""
+    };
+    // The Pi the runtime launches, decided as the runtime's environment is: a
+    // blank override gives way to the saved value (see [`owned_pi_launch`]).
+    let overrides = |name: &str| overriding(env, name);
+    if overrides("LUUNA_PI_COMMAND").is_some() || overrides("LUUNA_PI_ARGS_JSON").is_some() {
+        return format!("Pi: your own (LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON in this shell's environment). Luuna launches it as given and never updates it.{oauth_elsewhere}");
+    }
+    if tools.is_some_and(|tools| owns_pi_with(&overrides, vars, &pi_entry(&tools.join("pi")))) {
+        // Updates follow [`owns_pi`], where any exported override, even a
+        // blank one, has always meant the user's own Pi.
+        let updates = if env("LUUNA_PI_COMMAND").is_some() || env("LUUNA_PI_ARGS_JSON").is_some() {
+            "This shell exports an empty LUUNA_PI_COMMAND or LUUNA_PI_ARGS_JSON, so lu init and launches from this shell do not update it; unset it to keep Pi on the latest release."
+        } else {
+            "lu init and launches keep it on the latest release."
+        };
+        return match auth_file(env, vars) {
+            Some((path, source)) if Path::new(&path).is_absolute() => format!(
+                "Pi: Luuna's own, using OpenAI OAuth through the OAuth launcher (LUUNA_PI_AUTH_FILE from the {}). {updates}",
+                source.label()
+            ),
+            Some(_) => "Pi: Luuna's own, set to use OpenAI OAuth, but LUUNA_PI_AUTH_FILE is not an absolute path, so Luuna does not start the runtime; correct it with lu auth set LUUNA_PI_AUTH_FILE.".into(),
+            None => format!("Pi: Luuna's own, using provider API keys. {updates}"),
+        };
+    }
+    if vars.contains_key("LUUNA_PI_COMMAND") || vars.contains_key("LUUNA_PI_ARGS_JSON") {
+        return format!("Pi: your own (saved in Luuna's private settings). Luuna launches it as given and never updates it.{oauth_elsewhere}");
+    }
+    "Pi: not set up. Run lu init to install Luuna's own Pi.".into()
+}
+
+/// Notes `lu doctor` prints before the runtime's report (ADR 0089): which Pi
+/// Luuna launches and in which mode and, when a runtime answers on the
+/// default URL, whether it is the one the saved settings name. Token values
+/// are never printed.
+pub async fn doctor_notes(vars: &BTreeMap<String, String>) -> Vec<String> {
+    let tools = directory().ok().map(|private| private.join("tools"));
+    doctor_notes_for(vars, process_env, crate::cli::DEFAULT_URL, tools.as_deref()).await
+}
+
+/// [`doctor_notes`] with the environment, the default URL and Luuna's tools
+/// folder given, for tests.
+///
+/// The saved token is checked when one is saved, because the desktop and
+/// other shells use it; otherwise this shell's, with a note that only this
+/// shell has it.
+#[doc(hidden)]
+pub async fn doctor_notes_for(
+    vars: &BTreeMap<String, String>,
+    env: impl Fn(&str) -> Option<String>,
+    default_url: &str,
+    tools: Option<&Path>,
+) -> Vec<String> {
+    use crate::failures::Failure;
+    let mut notes = vec![pi_note(&env, vars, tools)];
+    let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+    let saved = |name: &str| vars.get(name).filter(|v| !v.trim().is_empty()).cloned();
+    let url = set("LUUNA_URL")
+        .or_else(|| vars.get("LUUNA_URL").cloned())
+        .unwrap_or_else(|| default_url.into());
+    if url != default_url || !answers(&url).await {
+        return notes;
+    }
+    for name in ["LUUNA_API_TOKEN", "LUUNA_DATA_DIR"] {
+        if let (Some(shell), Some(kept)) = (set(name), saved(name)) {
+            if shell != kept {
+                notes.push(format!(
+                    "This shell's {name} differs from the one saved in Luuna's private settings: this shell uses its own, the desktop and other shells the saved one."
+                ));
+            }
+        }
+    }
+    let (token, from_shell) = match (saved("LUUNA_API_TOKEN"), set("LUUNA_API_TOKEN")) {
+        (Some(token), _) => (token, false),
+        (None, Some(token)) => {
+            notes.push("LUUNA_API_TOKEN is only in this shell's environment; the desktop and other shells do not have it. Run lu init in this shell to save it, with LUUNA_DATA_DIR, in Luuna's private settings.".into());
+            (token, true)
+        }
+        (None, None) => {
+            notes.push(format!(
+                "A Luuna runtime started elsewhere answers on {url}, and no LUUNA_API_TOKEN is set or saved. Export the LUUNA_API_TOKEN and LUUNA_DATA_DIR it was started with and run lu init to adopt it."
+            ));
+            return notes;
+        }
+    };
+    let Ok(client) = Client::new(&url, &token) else {
+        return notes;
+    };
+    let report = match tokio::time::timeout(
+        Duration::from_secs(35),
+        client.get("/doctor", &Signal::never()),
+    )
+    .await
+    {
+        Ok(Ok(report)) => report,
+        Ok(Err(Failure::Api { status: 401, .. })) => {
+            notes.push(if from_shell {
+                format!(
+                    "The runtime on {url} rejects this shell's LUUNA_API_TOKEN: it was started with another token. {SPLIT_IDENTITY_FIX}."
+                )
+            } else {
+                format!(
+                    "Split identity: the runtime on {url} rejects the LUUNA_API_TOKEN saved in Luuna's private settings, so the desktop and other shells cannot use it; it was started with another token and usually another data folder. {SPLIT_IDENTITY_FIX}."
+                )
+            });
+            return notes;
+        }
+        Ok(Err(Failure::Api { status, .. })) => {
+            notes.push(format!(
+                "Luuna could not read the diagnostics of the runtime on {url} (HTTP {status}), so its identity was not checked."
+            ));
+            return notes;
+        }
+        _ => {
+            notes.push(format!(
+                "Luuna could not read the diagnostics of the runtime on {url} (no answer), so its identity was not checked."
+            ));
+            return notes;
+        }
+    };
+    match (report.get("data_dir").as_str(), saved("LUUNA_DATA_DIR")) {
+        (None, _) => notes.push(format!(
+            "The runtime on {url} does not report its data folder (an older runtime), so Luuna cannot compare it with the saved LUUNA_DATA_DIR."
+        )),
+        (Some(running), Some(kept)) if !same_folder(running, &kept) => notes.push(format!(
+            "Split identity: the runtime on {url} uses the data folder {running}, but Luuna's private settings name {kept} as LUUNA_DATA_DIR; projects registered in one are not in the other. {SPLIT_IDENTITY_FIX}."
+        )),
+        _ => {}
+    }
+    notes
+}
+
 /// `lu auth status | set <NAME> | remove <NAME>` (ADR 0070). Status shows
 /// where each credential comes from and never a value; `set` reads the value
 /// hidden (or from stdin when it is not a terminal) and keeps it in the
@@ -452,7 +755,7 @@ pub fn auth(args: &[String]) -> io::Result<String> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["--help" | "-h" | "help"] => Ok("lu auth status          where each credential comes from (never its value)\nlu auth set <NAME>      save a credential: in the keychain when there is one, else the private settings file\nlu auth remove <NAME>   forget a saved credential\nOrder used: environment, keychain, private settings file. Names: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, MISTRAL_API_KEY, GROQ_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, LUUNA_GITHUB_TOKEN. LUUNA_KEYCHAIN=off keeps everything in the settings file.\n".into()),
+        ["--help" | "-h" | "help"] => Ok("lu auth status          where each credential comes from (never its value)\nlu auth set <NAME>      save a credential: in the keychain when there is one, else the private settings file\nlu auth remove <NAME>   forget a saved credential\nOrder used: environment, keychain, private settings file. Names: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, MISTRAL_API_KEY, GROQ_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, LUUNA_GITHUB_TOKEN. LUUNA_KEYCHAIN=off keeps everything in the settings file.\nLUUNA_PI_AUTH_FILE (the absolute path of an OpenAI OAuth login file, kept in the settings file, never the keychain) makes Luuna's own Pi use OpenAI OAuth; lu auth remove LUUNA_PI_AUTH_FILE goes back to provider keys.\n".into()),
         [] | ["status"] => {
             let mut out = format!(
                 "Credentials (values are never shown). Keychain: {}.\n",
@@ -461,13 +764,50 @@ pub fn auth(args: &[String]) -> io::Result<String> {
             for (name, source) in credentials::status(&env, &vars, keychain.as_deref()) {
                 out.push_str(&format!("  {name:<20} {}\n", source.label()));
             }
-            let pi = std::env::var_os("LUUNA_PI_AUTH_FILE").is_some();
             out.push_str(&format!(
                 "  {:<20} {}\n",
                 "LUUNA_PI_AUTH_FILE",
-                if pi { "environment" } else { "not set" }
+                auth_file(&env, &vars).map_or("not set", |(_, source)| source.label())
             ));
             Ok(out)
+        }
+        // The OAuth login file is a path, not a secret: it is kept in the
+        // settings file, never the keychain (ADR 0089).
+        ["set", "LUUNA_PI_AUTH_FILE"] => {
+            let mut process = crate::cli::Process::real();
+            let value = crate::cli::read_secret(
+                "LUUNA_PI_AUTH_FILE (absolute path of the OpenAI OAuth login file)",
+                &mut process,
+            )
+            .map_err(|_| io::Error::other("Cancelled; nothing was saved"))?;
+            let value = value.trim();
+            if value.is_empty() || !Path::new(value).is_absolute() {
+                return Err(io::Error::other(
+                    "LUUNA_PI_AUTH_FILE must be an absolute path; nothing was saved",
+                ));
+            }
+            secure_dir(&private)?;
+            let _lock = MintLock::acquire_blocking(&private)?;
+            let mut vars = load(&path)?;
+            vars.insert("LUUNA_PI_AUTH_FILE".into(), value.to_owned());
+            save(&path, &vars)?;
+            Ok("\nLUUNA_PI_AUTH_FILE saved in Luuna's private settings file. Luuna's own Pi uses OpenAI OAuth from the next runtime start (lu shutdown, then open Luuna); a Pi you chose yourself is not changed.\n".into())
+        }
+        ["remove", "LUUNA_PI_AUTH_FILE"] => {
+            let _lock = if private.is_dir() {
+                Some(MintLock::acquire_blocking(&private)?)
+            } else {
+                None
+            };
+            let mut vars = load(&path)?;
+            if vars.remove("LUUNA_PI_AUTH_FILE").is_some() {
+                save(&path, &vars)?;
+            }
+            Ok(if auth_file(&env, &BTreeMap::new()).is_some() {
+                "LUUNA_PI_AUTH_FILE removed from Luuna's storage; it is still set in this shell's environment.\n".into()
+            } else {
+                "LUUNA_PI_AUTH_FILE removed. Luuna's own Pi uses provider keys from the next runtime start.\n".into()
+            })
         }
         ["set", name] => {
             let mut process = crate::cli::Process::real();
@@ -512,7 +852,17 @@ pub fn auth(args: &[String]) -> io::Result<String> {
 
 /// Prepares interactive init; callers relaunch with the returned environment rather
 /// than mutating process environment after Tokio has started worker threads.
-pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
+pub async fn prepare(root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
+    prepare_with(root, vars, true).await
+}
+
+/// [`prepare`], asking for a missing provider key only when `ask_key`: `lu init --yes`
+/// asks nothing and says how to set one (ADR 0085).
+pub async fn prepare_with(
+    _root: &Path,
+    vars: &mut BTreeMap<String, String>,
+    ask_key: bool,
+) -> io::Result<()> {
     let private = directory()?;
     secure_dir(&private)?;
     let mut before = vars.clone();
@@ -607,8 +957,12 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
         crate::credentials::source(k, &env, vars, keychain.as_deref())
             != crate::credentials::Source::Missing
             || std::env::var(format!("LUUNA_PI_{k}")).is_ok_and(|v| !v.is_empty())
-    }) && std::env::var_os("LUUNA_PI_AUTH_FILE").is_none()
+    }) && auth_file(&env, vars).is_none()
     {
+        if !ask_key {
+            eprintln!("No provider key is set in the environment, the keychain or Luuna's settings, and lu init --yes asks nothing, so none was requested. Model runs fail until one is set: lu auth set OPENROUTER_API_KEY (or another provider's key name).");
+            return save_changes(&private, &before, vars).await;
+        }
         let place = keychain
             .as_ref()
             .map(|k| k.name())
@@ -627,18 +981,44 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
     save_changes(&private, &before, vars).await
 }
 
+/// The package folder of Luuna's own Pi inside its tools folder `pi`.
+fn pi_package(pi: &Path) -> PathBuf {
+    pi.join("node_modules").join(PI_NAME)
+}
+
 /// The entry point of Luuna's own Pi inside its tools folder `pi`.
 fn pi_entry(pi: &Path) -> PathBuf {
-    pi.join("node_modules")
-        .join(PI_NAME)
-        .join("dist/bundle/cli.js")
+    pi_package(pi).join("dist/bundle/cli.js")
+}
+
+/// A variable of this process's environment, set even when empty, which is
+/// how [`owns_pi`] has always decided that a Pi is the user's own.
+fn process_env(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+/// A non-blank environment value of `name`: what a runtime Luuna starts
+/// actually gets, since a blank one is replaced by the saved value there
+/// (see [`unset`]).
+fn overriding(env: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name).filter(|value| !value.trim().is_empty())
 }
 
 /// Whether the saved settings run Luuna's own Pi from its private tools
 /// folder, rather than a Pi the user chose. Only that one is ever updated.
 fn owns_pi(vars: &BTreeMap<String, String>, entry: &Path) -> bool {
-    std::env::var_os("LUUNA_PI_COMMAND").is_none()
-        && std::env::var_os("LUUNA_PI_ARGS_JSON").is_none()
+    owns_pi_with(&process_env, vars, entry)
+}
+
+/// [`owns_pi`] with the environment given. A `LUUNA_PI_COMMAND` or
+/// `LUUNA_PI_ARGS_JSON` in the environment always means the user's own Pi.
+fn owns_pi_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &BTreeMap<String, String>,
+    entry: &Path,
+) -> bool {
+    env("LUUNA_PI_COMMAND").is_none()
+        && env("LUUNA_PI_ARGS_JSON").is_none()
         && vars.get("LUUNA_PI_COMMAND").is_some_and(|program| {
             Path::new(program)
                 .file_stem()
@@ -648,6 +1028,96 @@ fn owns_pi(vars: &BTreeMap<String, String>, entry: &Path) -> bool {
             serde_json::from_str::<Vec<PathBuf>>(args)
                 .is_ok_and(|args| args.len() == 1 && args[0] == entry)
         })
+}
+
+/// The OpenAI OAuth login file Luuna's own Pi uses (ADR 0089), and where it
+/// is configured: a non-empty environment value first, then the private
+/// settings file. `None` means Luuna's own Pi uses provider API keys.
+fn auth_file(
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &BTreeMap<String, String>,
+) -> Option<(String, crate::credentials::Source)> {
+    use crate::credentials::Source;
+    let set = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    set(env("LUUNA_PI_AUTH_FILE"))
+        .map(|path| (path, Source::Environment))
+        .or_else(|| {
+            set(vars.get("LUUNA_PI_AUTH_FILE").cloned()).map(|path| (path, Source::Settings))
+        })
+}
+
+/// The launcher arguments that run Luuna's own Pi with OpenAI OAuth (ADR
+/// 0049, 0089): `None` unless the settings run Luuna's own Pi and an auth
+/// file is configured. Writes the embedded OAuth launcher to its own private
+/// tools folder, only when its bytes differ, and returns the OAuth form with
+/// absolute paths. The saved settings keep the plain form, so `lu init` and
+/// launches still recognise and update this Pi; `vars` is never changed. A
+/// relative auth file is an error: Luuna never falls back to an API key.
+#[doc(hidden)]
+pub fn owned_pi_launch(
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &BTreeMap<String, String>,
+    tools: &Path,
+) -> io::Result<Option<Vec<String>>> {
+    // Ownership is decided on the folder as `lu init` saved it, and on the
+    // overrides the runtime gets: a blank LUUNA_PI_COMMAND or
+    // LUUNA_PI_ARGS_JSON gives way to the saved value, so the runtime still
+    // launches Luuna's own Pi and needs the launcher.
+    let overrides = |name: &str| overriding(env, name);
+    if !owns_pi_with(&overrides, vars, &pi_entry(&tools.join("pi"))) {
+        return Ok(None);
+    }
+    let Some((auth, _)) = auth_file(env, vars) else {
+        return Ok(None);
+    };
+    if !Path::new(&auth).is_absolute() {
+        return Err(io::Error::other(
+            "LUUNA_PI_AUTH_FILE must be the absolute path of your OpenAI OAuth login file; Luuna does not fall back to an API key. Correct it with lu auth set LUUNA_PI_AUTH_FILE, or remove it",
+        ));
+    }
+    let tools = std::path::absolute(tools)?;
+    let folder = tools.join(OAUTH_FOLDER);
+    secure_dir(&folder)?;
+    let launcher = folder.join("oauth-launch.mjs");
+    write_if_different(&launcher, OAUTH_LAUNCHER)?;
+    Ok(Some(vec![
+        launcher.to_string_lossy().into_owned(),
+        "--luuna-auth-file".into(),
+        auth,
+        "--luuna-pi-root".into(),
+        pi_package(&tools.join("pi")).to_string_lossy().into_owned(),
+    ]))
+}
+
+/// Replaces `path` with `bytes` through a temporary file and a rename, so a
+/// runtime starting at the same time never reads half a file. Nothing is
+/// written when the file already holds exactly these bytes.
+fn write_if_different(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing private tools folder"))?;
+    let temp = parent.join(format!(".write-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = (|| {
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Held while Luuna's own Pi is installed or replaced, so two processes never
@@ -943,6 +1413,14 @@ async fn start_runtime_with_path(
         for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
             command.env(name, value);
         }
+        // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
+        // launcher (ADR 0089); the saved settings keep the plain form.
+        if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
+            command.env(
+                "LUUNA_PI_ARGS_JSON",
+                serde_json::to_string(&args).map_err(io::Error::other)?,
+            );
+        }
         if let Some(path) = &path {
             command.env("PATH", path);
         }
@@ -1026,6 +1504,13 @@ pub async fn desktop_connection() -> io::Result<String> {
         ));
     }
     start_runtime_with_path(&vars, Some(desktop_search_path())).await?;
+    // A token the running runtime rejects is never handed to the desktop
+    // (ADR 0089); an unconfirmed check keeps the connection as before.
+    if matches!(check_token(&url, &token).await, TokenCheck::Rejected) {
+        return Err(io::Error::other(
+            "the runtime on the default port rejects the service token Luuna saved (a split identity), so the desktop cannot use it; run lu doctor in a terminal for the fix",
+        ));
+    }
     serde_json::to_string(&serde_json::json!({"url": url, "token": token}))
         .map_err(io::Error::other)
 }
@@ -1038,10 +1523,28 @@ pub async fn ensure_runtime(vars: &BTreeMap<String, String>) -> io::Result<()> {
     )
     .await
     .map_err(|_| io::Error::other("Runtime diagnostics timed out"))?
-    .map_err(|_| io::Error::other("Runtime diagnostics failed"))?;
+    .map_err(|failure| match failure {
+        crate::failures::Failure::Api { status: 401, .. } => io::Error::other(format!(
+            "The runtime that answers rejects the service token Luuna uses: a split identity. {SPLIT_IDENTITY_FIX}. lu doctor explains more"
+        )),
+        _ => io::Error::other("Runtime diagnostics failed"),
+    })?;
     for item in doctor.get("items").items() {
         if item.get("status").as_str() != Some("ok") {
             eprintln!("{}: {}", item.get("name").js(), item.get("detail").js());
+        }
+    }
+    // The data folder Luuna would start the runtime with: this shell's, else
+    // the saved one.
+    let folder = std::env::var("LUUNA_DATA_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| vars.get("LUUNA_DATA_DIR").cloned());
+    if let (Some(running), Some(folder)) = (doctor.get("data_dir").as_str(), folder) {
+        if !same_folder(running, &folder) {
+            eprintln!(
+                "Split identity: the runtime that answers uses the data folder {running}, but Luuna's settings name {folder} as LUUNA_DATA_DIR. {SPLIT_IDENTITY_FIX}."
+            );
         }
     }
     if doctor.get("ok") != &crate::js::J::Bool(true) {
@@ -1188,5 +1691,79 @@ mod tests {
         fs::write(dir.path().join("real"), "{}").unwrap();
         std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
         assert!(load(&dir.path().join("link")).is_err());
+    }
+
+    /// Settings that run Luuna's own Pi from `tools`, as `lu init` saves them.
+    fn owned_settings(tools: &Path, auth: &Path) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (
+                "LUUNA_PI_COMMAND".to_owned(),
+                "/usr/local/bin/node".to_owned(),
+            ),
+            (
+                "LUUNA_PI_ARGS_JSON".to_owned(),
+                serde_json::to_string(&[pi_entry(&tools.join("pi"))]).unwrap(),
+            ),
+            (
+                "LUUNA_PI_AUTH_FILE".to_owned(),
+                auth.to_string_lossy().into_owned(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn luunas_own_pi_with_oauth_configured_is_still_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        let vars = owned_settings(&tools, &dir.path().join("pi-auth.json"));
+        let none = |_: &str| None;
+        let entry = pi_entry(&tools.join("pi"));
+        assert!(owns_pi_with(&none, &vars, &entry));
+        // The OAuth form is applied to the runtime only: the saved settings
+        // keep the plain form, so init and launches still update this Pi.
+        let args = owned_pi_launch(&none, &vars, &tools).unwrap().unwrap();
+        assert_eq!(args[1], "--luuna-auth-file");
+        assert!(owns_pi_with(&none, &vars, &entry));
+        // The auth file is a setting the private settings file may hold.
+        let path = dir.path().join("private/environment.json");
+        save(&path, &vars).unwrap();
+        assert_eq!(load(&path).unwrap(), vars);
+        // A Pi named in the environment is the user's own, as before.
+        let chosen = |name: &str| (name == "LUUNA_PI_COMMAND").then(|| "/opt/pi/bin/pi".to_owned());
+        assert!(!owns_pi_with(&chosen, &vars, &entry));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_oauth_launcher_is_rewritten_only_when_it_differs() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        let vars = owned_settings(&tools, &dir.path().join("pi-auth.json"));
+        let none = |_: &str| None;
+        owned_pi_launch(&none, &vars, &tools).unwrap().unwrap();
+        let folder = tools.join(OAUTH_FOLDER);
+        let launcher = folder.join("oauth-launch.mjs");
+        assert_eq!(fs::read(&launcher).unwrap(), OAUTH_LAUNCHER);
+        assert_eq!(
+            fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let first = fs::metadata(&launcher).unwrap().ino();
+        owned_pi_launch(&none, &vars, &tools).unwrap().unwrap();
+        assert_eq!(
+            fs::metadata(&launcher).unwrap().ino(),
+            first,
+            "an identical launcher was written again"
+        );
+        fs::write(&launcher, "stale launcher").unwrap();
+        owned_pi_launch(&none, &vars, &tools).unwrap().unwrap();
+        assert_eq!(fs::read(&launcher).unwrap(), OAUTH_LAUNCHER);
+        // Only the launcher is left: no temporary file.
+        let names: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["oauth-launch.mjs"]);
     }
 }

@@ -60,7 +60,7 @@ pub async fn call_missions_in(store: &StoreRoot, args: &[String]) -> Result<Valu
     arguments(args, &[])?;
     if !matches!(
         args[0].as_str(),
-        "init" | "create" | "show" | "list" | "search" | "update" | "block"
+        "init" | "create" | "show" | "list" | "search" | "update" | "block" | "close"
     ) {
         return Err(ComponentError::Protocol);
     }

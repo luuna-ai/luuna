@@ -966,13 +966,19 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                 ));
             } else {
                 let purpose = f(&card, "purpose")?;
+                let status = card.get("status");
                 let run = f(&card, "run_id")?;
                 lines.push(format!(
-                    "  [ticket] {} · {} · {} r{}{}{}",
+                    "  [ticket] {} · {} · {} r{}{}{}{}{}",
                     s(f(&card, "title")?),
                     s(f(&card, "project_id")?),
                     sid(f(&card, "ticket_id")?),
                     s(f(&card, "ticket_revision")?),
+                    if status.truthy() {
+                        format!(" · {}", s(status).replace('_', " "))
+                    } else {
+                        String::new()
+                    },
                     if purpose.truthy() {
                         format!(" · {}", reason_text(purpose)?.replace('_', " "))
                     } else {
@@ -987,6 +993,11 @@ pub fn format_board(board: &J, colour: bool) -> R<String> {
                         )
                     } else {
                         " · no plan yet".into()
+                    },
+                    if matches!(f(&card, "stale")?, J::Bool(true)) {
+                        " · stale: the ticket changed after this plan; plan again"
+                    } else {
+                        ""
                     }
                 ));
             }
@@ -1276,6 +1287,40 @@ pub fn format_doctor(report: &J) -> R<String> {
     Ok(lines.join("\n"))
 }
 
+/// A purge's answer (ADR 0087): what was deleted, where the backup is, and
+/// the checkouts and `.luuna` stores it left alone.
+fn format_purge(v: &J) -> R<String> {
+    let deleted = f(v, "deleted")?;
+    let rows: f64 = entries(deleted)?.iter().map(|(_, n)| n.to_number()).sum();
+    let mut lines = vec![
+        format!(
+            "Purged project {}; its records are deleted for good.",
+            s(f(v, "purged")?)
+        ),
+        format!(
+            "Deleted {rows} rows ({} runs) and moved {} folders into the backup.",
+            or(o(deleted, "runs"), "0"),
+            count(f(v, "moved")?)
+        ),
+        format!("Backup of everything deleted: {}", s(f(v, "backup")?)),
+    ];
+    for checkout in iterate(f(v, "kept_checkouts")?)? {
+        lines.push(format!(
+            "Not touched: {} at {}",
+            s(f(&checkout, "repository_id")?),
+            s(f(&checkout, "local_path")?)
+        ));
+    }
+    let store = o(v, "repository_store");
+    if !store.nullish() {
+        lines.push(format!(
+            "Tickets, memory and prompts in {}/.luuna stay there.",
+            s(f(store, "local_path")?)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn format_ticket(ticket: &J) -> R<String> {
     let usage = f(ticket, "usage")?;
     let usage_text = if usage.truthy() {
@@ -1290,8 +1335,13 @@ fn format_ticket(ticket: &J) -> R<String> {
     } else {
         String::new()
     };
-    // Type, priority and labels only when they differ from task, P2 and none.
+    // The status first, then type, priority and labels, each only when it
+    // differs from open, task, P2 and none (ADR 0058, ADR 0082).
     let mut triage = Vec::new();
+    let status = f(ticket, "status")?;
+    if !status.nullish() && status.as_str() != Some("open") {
+        triage.push(s(status).replace('_', " "));
+    }
     let priority = f(ticket, "priority")?;
     if !priority.nullish() {
         triage.push(format!("P{}", s(priority)));
@@ -1318,6 +1368,38 @@ fn format_ticket(ticket: &J) -> R<String> {
         s(f(ticket, "intent")?),
         join(f(ticket, "acceptance_criteria")?, " | ")?
     ))
+}
+
+/// What reconciling every ticket of a project changed (ADR 0082): one line per changed ticket with
+/// its new status, the unchanged count, and each failure with its reason.
+fn format_reconciled_tickets(summary: &J) -> R<String> {
+    let reconciled = f(summary, "reconciled")?;
+    let failed = f(summary, "failed")?;
+    let mut lines = vec![format!(
+        "{}: {} ticket(s) reconciled, {} unchanged, {} failed",
+        s(f(summary, "project_id")?),
+        s(&len(reconciled)?),
+        s(f(summary, "unchanged")?),
+        s(&len(failed)?)
+    )];
+    for row in iterate(reconciled)? {
+        lines.push(format!(
+            "  {}  r{} -> r{}  {}",
+            sid(f(&row, "ticket_id")?),
+            s(f(&row, "previous_revision")?),
+            s(f(&row, "revision")?),
+            s(f(&row, "status")?).replace('_', " ")
+        ));
+    }
+    for row in iterate(failed)? {
+        lines.push(format!(
+            "  {}  r{}  failed: {}",
+            sid(f(&row, "ticket_id")?),
+            s(f(&row, "revision")?),
+            s(f(&row, "reason")?)
+        ));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn format_discovery(discovery: &J) -> R<String> {
@@ -1669,6 +1751,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
             Ok(format!("{}  {}  {}\n  {}\n  provenance: {}", sid(f(r, "id")?), s(f(r, "scope")?), shash(f(r, "hash")?), s(f(r, "content")?), s(f(r, "provenance")?)))
         })?,
         "memory.create" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?)),
+        "projects.remove" if !o(v, "purged").nullish() => format_purge(v)?,
         "projects.remove" => format!("Removed project {}. Its records stay on disk; register the same folders again to bring it back.", s(f(v, "removed")?)),
         "memory.delete" => if f(v, "deleted")?.truthy() { "Memory deleted." } else { "Memory not deleted." }.into(),
         "prompts.list" => listed(v, "No prompts.", |prompt| {
@@ -1682,7 +1765,8 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         })?,
         "intent.proposals.accept" | "intent.proposals.reject" => listed(f(v, "proposals")?, "No proposals decided.", |r| Ok(format!("{}  {}  {}", s(f(r, "id")?), s(f(r, "status")?), s(f(r, "decidedBy")?))))?,
         "intent.sprouts.reject" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "status")?), s(f(v, "decidedBy")?)),
-        "tickets.create" | "tickets.show" | "tickets.reconcile" | "tickets.update" => format_ticket(v)?,
+        "tickets.create" | "tickets.show" | "tickets.reconcile" | "tickets.update" | "tickets.close" | "tickets.reopen" => format_ticket(v)?,
+        "tickets.reconcile.all" => format_reconciled_tickets(v)?,
         "memory.update" => format!("{}  {}  {}\n  {}\n  provenance: {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?), s(f(v, "content")?), s(f(v, "provenance")?)),
         "memory.user.export" => {
             let memory = f(v, "memory")?;

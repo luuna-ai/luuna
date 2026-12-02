@@ -211,6 +211,27 @@ export interface ProjectView {
   prerequisites?: TestingPrerequisite[];
 }
 
+/** A registered checkout a purge left exactly where and as it was (ADR 0087). */
+export interface KeptCheckout {
+  repository_id: string;
+  local_path: string;
+}
+
+/** What a purge deleted for good, and where the backup of all of it is (ADR 0087). */
+export interface ProjectPurgeResult {
+  purged: string;
+  was_removed: boolean;
+  /** The backup folder under the data folder's backups: a database snapshot, the moved folders and purge.json. */
+  backup: string;
+  /** Rows deleted per table; tables without a deleted row are left out. */
+  deleted: Record<string, number>;
+  /** Data-folder-relative folders moved into the backup. */
+  moved: string[];
+  kept_checkouts: KeptCheckout[];
+  /** The checkout whose .luuna stores (tickets, memory, prompts) stay where they are, in repository store mode. */
+  repository_store: KeptCheckout | null;
+}
+
 export type CheckStatus = "passed" | "failed" | "blocked" | "cancelled" | "interrupted";
 export type BaselineStatus = "running" | CheckStatus;
 
@@ -305,6 +326,12 @@ export type TicketPurpose = "feature" | "testing_setup";
 /** The Missions issue type (ADR 0058); `task`, the default, is omitted from serialization. */
 export type TicketType = "task" | "bug" | "feature" | "epic";
 
+/**
+ * Where a ticket's work stands, as its Missions record says (ADR 0082); `open`, the default, is
+ * omitted from serialization. `blocked` is derived: a blocker of the record is not closed.
+ */
+export type TicketStatus = "open" | "in_progress" | "blocked" | "closed";
+
 export interface Ticket {
   usage?: TicketUsage;
   schema_version: string;
@@ -324,6 +351,8 @@ export interface Ticket {
   priority?: number;
   /** Lowercase labels; absent means none. */
   labels?: string[];
+  /** The Missions status, projected when the ticket is reconciled; absent means open (ADR 0082). */
+  status?: TicketStatus;
   created_at: string;
   updated_at: string;
 }
@@ -361,6 +390,24 @@ export interface UpdateTicketRequest {
   priority?: number;
   /** The whole new list; `[]` removes every label. */
   labels?: string[];
+}
+
+/** The longest reason a close or a reopen may record, in UTF-8 bytes after trimming (ADR 0082). */
+export const MAX_TICKET_STATUS_REASON_BYTES = 1000;
+
+/** `POST /tickets/{id}/close` and `/reopen`: the revision the client read, and why. */
+export interface TicketStatusRequest {
+  expected_revision: number;
+  /** One line; kept in the project's events and, for a close, in the Missions record. */
+  reason?: string;
+}
+
+/** `POST /projects/{id}/tickets/reconcile`: what reconciling every ticket of a project changed. */
+export interface TicketsReconciled {
+  project_id: string;
+  reconciled: { ticket_id: string; previous_revision: number; revision: number; status: TicketStatus }[];
+  unchanged: number;
+  failed: { ticket_id: string; revision: number; reason: string }[];
 }
 
 export interface ComponentStatus {
@@ -1799,9 +1846,19 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repositoryId)}/rebind`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
-  /** Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk; registering the same repositories at the same folders brings it back. */
-  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }> {
-    return this.request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", signal });
+  /**
+   * Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk;
+   * registering the same repositories at the same folders brings it back. With `{ purge: true }`
+   * (ADR 0087) the project, listed or removed, is purged instead: its records are deleted for good
+   * after a backup, the request restating the project ID as its confirmation, and its registered
+   * checkouts and their .luuna stores are not touched.
+   */
+  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }>;
+  removeProject(projectId: string, signal: AbortSignal | undefined, options: { purge: true }): Promise<ProjectPurgeResult>;
+  removeProject(projectId: string, signal?: AbortSignal, options?: { purge: true }): Promise<{ removed: string } | ProjectPurgeResult> {
+    const id = encodeURIComponent(projectId);
+    const query = options?.purge ? `?purge=true&confirm=${id}` : "";
+    return this.request(`/projects/${id}${query}`, { method: "DELETE", signal });
   }
 
   listBaselines(id: string, signal?: AbortSignal): Promise<BaselineEvidence[]> {
@@ -1832,6 +1889,21 @@ export class LuunaClient {
     return this.request(`/tickets/${encodeURIComponent(id)}/reconcile`, {
       method: "POST", body: JSON.stringify({ expected_revision: expectedRevision }), signal,
     });
+  }
+
+  /** Closes a ticket through its source; the runtime advances the revision and stales earlier plans (ADR 0082). */
+  closeTicket(id: string, request: TicketStatusRequest, signal?: AbortSignal): Promise<Ticket> {
+    return this.request(`/tickets/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify(ticketStatusBody(request)), signal });
+  }
+
+  /** Reopens a closed ticket through its source; it comes back blocked while one of its own blockers is open (ADR 0082). */
+  reopenTicket(id: string, request: TicketStatusRequest, signal?: AbortSignal): Promise<Ticket> {
+    return this.request(`/tickets/${encodeURIComponent(id)}/reopen`, { method: "POST", body: JSON.stringify(ticketStatusBody(request)), signal });
+  }
+
+  /** Reconciles every ticket of a project edited outside Luuna, each at its current revision (ADR 0082). */
+  reconcileTickets(projectId: string, signal?: AbortSignal): Promise<TicketsReconciled> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/tickets/reconcile`, { method: "POST", signal });
   }
 
   /** Edits a ticket at the revision the client read; the runtime advances the revision and stales earlier plans. */
@@ -2200,6 +2272,18 @@ async function failureOf(response: Response): Promise<ApiError> {
   };
   const refusal = [400, 409, 413, 415, 422, 503].includes(response.status) ? await runtimeRefusal(response) : undefined;
   return new ApiError(response.status, refusal?.reason ?? messages[response.status] ?? `Runtime request failed (HTTP ${response.status}).`, refusal !== undefined, refusal?.prerequisite);
+}
+
+/**
+ * A close or reopen body: the revision, and the trimmed reason only when one is given. A bad
+ * revision or an over-long reason is refused before sending; the runtime remains the authority.
+ */
+function ticketStatusBody(request: TicketStatusRequest): TicketStatusRequest {
+  if (!Number.isSafeInteger(request.expected_revision) || request.expected_revision < 1) throw new Error("Invalid ticket revision.");
+  const reason = request.reason?.trim() ?? "";
+  const bytes = new TextEncoder().encode(reason).length;
+  if (bytes > MAX_TICKET_STATUS_REASON_BYTES) throw new Error(`The reason is ${bytes} bytes; the runtime accepts at most ${MAX_TICKET_STATUS_REASON_BYTES} (UTF-8).`);
+  return reason ? { expected_revision: request.expected_revision, reason } : { expected_revision: request.expected_revision };
 }
 
 /**

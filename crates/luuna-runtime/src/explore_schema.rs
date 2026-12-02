@@ -416,6 +416,7 @@ fn ticket_rule(field: &str, ticket: &TicketProposal, repository_id: &str) -> Res
         ticket_type: Default::default(),
         priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
         labels: Vec::new(),
+        status: Default::default(),
         created_at: "1970-01-01T00:00:00.000Z".into(),
         updated_at: "1970-01-01T00:00:00.000Z".into(),
     }

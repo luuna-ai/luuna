@@ -942,6 +942,7 @@ async fn components_real_promotion_widens_scope_and_export_keeps_private_memory_
         ticket_type: Default::default(),
         priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
         labels: vec![],
+        status: Default::default(),
         created_at: "2026-10-21T00:00:00.000Z".into(),
         updated_at: "2026-10-21T00:00:00.000Z".into(),
     };

@@ -1,11 +1,12 @@
-import type { BaselineEvidence, BaselineStatus, ProjectView, RunRecord, RunState, TestingPrerequisite, Ticket, TicketPurpose } from "./index.ts";
+import type { BaselineEvidence, BaselineStatus, ProjectView, RunRecord, RunState, TestingPrerequisite, Ticket, TicketPurpose, TicketStatus } from "./index.ts";
 
 /**
  * Read-only projections of authoritative state for the experience surfaces of docs/09-experience.md
  * (Home and Kanban; ADR 0027 point 4). Both clients render these from the same records, so the
  * desktop panels and `luuna-tui home` / `luuna-tui board` show one projection. Nothing here
  * decides anything: a card opens the existing panel of its ticket, and no column can be entered
- * by moving a card, because the runtime's run state is the only source of a column.
+ * by moving a card, because the runtime's run state is the only source of a column (for a waiting
+ * plan, together with the ticket revision it was made for: ADR 0083).
  */
 
 export type BoardColumnId = "backlog" | "testing_prerequisite" | "plan" | "approval" | "implementation" | "checks" | "review" | "prs";
@@ -21,7 +22,7 @@ export interface BoardColumn {
 export const BOARD_COLUMNS: readonly BoardColumn[] = [
   { id: "backlog", title: "Backlog", description: "Tickets without a plan revision." },
   { id: "testing_prerequisite", title: "Testing prerequisite", description: "Repositories whose latest baseline shows no usable testing setup (the runtime offers a testing-setup ticket), and workflows blocked by a check that could not run (testing_blocked)." },
-  { id: "plan", title: "Discovery / plan", description: "Workflows in discovery or exploration (discovered, exploring, queued, running), and settled workflows whose next step is the next plan revision (completed, failed, cancelled, interrupted)." },
+  { id: "plan", title: "Discovery / plan", description: "Workflows in discovery or exploration (discovered, exploring, queued, running), and settled workflows whose next step is the next plan revision (completed, failed, cancelled, interrupted), and stale plans made for an earlier ticket revision (plan_ready, approved)." },
   { id: "approval", title: "Approval", description: "Plan revisions waiting for the developer's exact-hash approval (plan_ready)." },
   { id: "implementation", title: "Implementation", description: "Approved plans and running writers (approved, implementing)." },
   { id: "checks", title: "Checks", description: "Candidates whose required checks run or wait to run (validating)." },
@@ -60,9 +61,12 @@ export interface BoardCard {
   ticket_id?: string;
   ticket_revision?: number;
   purpose?: TicketPurpose;
+  /** The ticket's status when it is not open (ADR 0082). */
+  status?: TicketStatus;
   run_id?: string;
   state?: RunState;
   plan_revision?: number;
+  stale?: boolean;
   repository_id?: string;
   reason?: string;
 }
@@ -71,6 +75,13 @@ export interface BoardInput {
   projects: ProjectView[];
   tickets: Ticket[];
   runs: RunRecord[];
+  /** Closed tickets are left out unless this is set (ADR 0082). */
+  includeClosed?: boolean;
+}
+
+/** Whether a ticket's Missions record is closed (ADR 0082); Home and the board leave these out by default. */
+export function isClosedTicket(ticket: Pick<Ticket, "status">): boolean {
+  return ticket.status === "closed";
 }
 
 export interface BoardProjection {
@@ -90,7 +101,13 @@ export function latestWorkflow(ticket: Pick<Ticket, "id">, runs: RunRecord[]): R
   return latest;
 }
 
-/** Every ticket as a card in the column of its latest workflow's state, plus one card per testing-setup offer. */
+/** A waiting plan (plan_ready, approved) made for an earlier revision of its ticket than the current one (ADR 0083). */
+export function isStalePlan(run: Pick<RunRecord, "state" | "metadata">, ticket: Pick<Ticket, "revision">): boolean {
+  const planned = run.metadata.ticket_revision;
+  return (run.state === "plan_ready" || run.state === "approved") && typeof planned === "number" && typeof ticket.revision === "number" && planned !== ticket.revision;
+}
+
+/** Every ticket (but closed ones, unless asked) as a card in the column of its latest workflow's state, plus one card per testing-setup offer. */
 export function boardProjection(input: BoardInput): BoardProjection {
   const cards: BoardCard[] = [];
   for (const view of input.projects) {
@@ -99,16 +116,20 @@ export function boardProjection(input: BoardInput): BoardProjection {
     }
   }
   for (const ticket of input.tickets) {
+    if (!input.includeClosed && isClosedTicket(ticket)) continue;
     const run = latestWorkflow(ticket, input.runs);
+    const stale = run !== undefined && isStalePlan(run, ticket);
     cards.push({
-      column: run ? RUN_COLUMN[run.state] : "backlog",
+      column: run ? (stale ? "plan" : RUN_COLUMN[run.state]) : "backlog",
       kind: "ticket",
       project_id: ticket.project_id,
       title: ticket.title,
       ticket_id: ticket.id,
       ticket_revision: ticket.revision,
       ...(ticket.purpose && ticket.purpose !== "feature" && { purpose: ticket.purpose }),
+      ...(ticket.status && ticket.status !== "open" && { status: ticket.status }),
       ...(run && { run_id: run.id, state: run.state, plan_revision: Number(run.metadata.plan_revision ?? 0) }),
+      ...(stale && { stale: true }),
     });
   }
   return { columns: BOARD_COLUMNS.map((column) => ({ column, cards: cards.filter((card) => card.column === column.id) })), note: BOARD_NOTE };
@@ -155,6 +176,8 @@ export interface HomeInput {
   /** Tickets per project id. */
   tickets: Record<string, Ticket[]>;
   runs: RunRecord[];
+  /** Closed tickets are left out of the counts and blockers unless this is set (ADR 0082). */
+  includeClosed?: boolean;
 }
 
 export interface HomeSummary {
@@ -208,7 +231,7 @@ export function homeSummary(input: HomeInput): HomeSummary {
     const repositoryIds = view.repositories.map((repository) => repository.repository_id);
     const latest = latestBaselinePerRepository(input.baselines[id] ?? [], repositoryIds);
     const prerequisites = view.prerequisites ?? [];
-    const tickets = input.tickets[id] ?? [];
+    const tickets = (input.tickets[id] ?? []).filter((ticket) => input.includeClosed || !isClosedTicket(ticket));
     const workflows = input.runs.filter((run) => run.project_id === id && run.metadata.kind === "workflow");
     projects.push({
       id,

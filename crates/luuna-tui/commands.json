@@ -324,6 +324,11 @@
         }
       ],
       "flags": {
+        "purge": {
+          "boolean": true,
+          "description": "deletes the project's records for good instead of keeping them; a backup of everything deleted goes to the data folder's backups first, and registered checkouts and their .luuna stores are never touched; --confirm then confirms the purge",
+          "prompt": "Delete its records for good instead of keeping them (yes/no)"
+        },
         "confirm": {
           "boolean": true,
           "description": "confirms the project should leave every list; its records stay on disk and registering the same folders brings it back",
@@ -1664,6 +1669,88 @@
       }
     },
     {
+      "id": "tickets.close",
+      "name": "close-ticket",
+      "action": "Ticket closing",
+      "context": "ticket",
+      "detail": "Closes the ticket's Missions record through the runtime and reconciles it, from any folder: the revision advances, plans made for the earlier revision are stale, and Home and the board leave the ticket out (--closed shows it). lu tickets close closes an <issue> in the current folder's .luuna/missions/ store instead, without the runtime.",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "reason": {
+          "description": "why the ticket is closed (one line, at most 1000 bytes)",
+          "prompt": "Reason (empty for none)"
+        },
+        "revision": {
+          "description": "the ticket revision this client read (read from the ticket when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "reason": "Shipped",
+          "revision": "1"
+        }
+      }
+    },
+    {
+      "id": "tickets.reopen",
+      "name": "reopen-ticket",
+      "action": "Ticket reopening",
+      "context": "ticket",
+      "detail": "Reopens the ticket's Missions record through the runtime and reconciles it: the revision advances. A ticket whose own blocker is still open comes back blocked. Planning a closed ticket is refused until it is reopened.",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "reason": {
+          "description": "why the ticket is reopened (one line, at most 1000 bytes; kept in the project's events)",
+          "prompt": "Reason (empty for none)"
+        },
+        "revision": {
+          "description": "the ticket revision this client read (read from the ticket when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "reason": "Not done yet",
+          "revision": "1"
+        }
+      }
+    },
+    {
+      "id": "tickets.reconcile.all",
+      "name": "reconcile-tickets",
+      "action": "Project ticket reconciliation",
+      "context": "project",
+      "detail": "Reconciles every ticket of the project at its current revision, after its Missions store was edited outside Luuna, and lists the tickets that changed (with their status), how many did not and any that failed with the reason.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "plans.create",
       "name": "plan",
       "action": "Planning",
@@ -2454,6 +2541,10 @@
       "flags": {
         "project": {
           "description": "only this project"
+        },
+        "closed": {
+          "boolean": true,
+          "description": "also show closed tickets"
         }
       },
       "example": {
@@ -2477,6 +2568,10 @@
       "flags": {
         "project": {
           "description": "only this project"
+        },
+        "closed": {
+          "boolean": true,
+          "description": "also show closed tickets"
         }
       },
       "example": {
@@ -2492,7 +2587,7 @@
       "action": "Project setup",
       "context": "runtime",
       "title": "Set up a project with the Luuna suite, step by step",
-      "detail": "Opens the workbench's guided setup: registers the repository, confirms its manifest, runs a baseline, enables Missions, Atlas and Beacon, onboards and primes the coding agents that work in the repository, and opens the first ticket. Each runtime step is the action named below; skip any and run it later.",
+      "detail": "Opens the workbench's guided setup: registers the repository, confirms its manifest, runs a baseline, enables Missions, Atlas and Beacon, onboards and primes the coding agents that work in the repository, and opens the first ticket. Each runtime step is the action named below; skip any and run it later. With --yes it asks nothing and needs no terminal: the flags below answer the questions, and a step without an answer is skipped, so nothing runs checks or writes outside .luuna/ unless a flag asks for it.",
       "uses": [
         "health",
         "projects.list",
@@ -2515,6 +2610,36 @@
         },
         "project": {
           "description": "continue setting up this registered project"
+        },
+        "yes": {
+          "description": "set up without questions or a terminal; plain text, or one result object with --json (default: the interactive guide)",
+          "boolean": true
+        },
+        "name": {
+          "description": "with --yes: the project name of a new registration (default: the folder name)"
+        },
+        "repository-id": {
+          "description": "with --yes: the repository id of a new registration (default: the folder name as an id)"
+        },
+        "check": {
+          "description": "with --yes: add this command as a required check to the manifest it confirms (default: none added)",
+          "repeat": true
+        },
+        "confirm-manifest": {
+          "description": "with --yes: confirm the discovered manifest (default: leave it unconfirmed)",
+          "boolean": true
+        },
+        "baseline": {
+          "description": "with --yes: run or skip the baseline (default: skip)"
+        },
+        "suite": {
+          "description": "with --yes: enable or skip Missions, Atlas and Beacon (default: skip)"
+        },
+        "agents": {
+          "description": "with --yes: onboard claude, codex, claude,codex or none (default: none)"
+        },
+        "ticket": {
+          "description": "with --yes: skip, the only answer (default: skip)"
         }
       },
       "example": {

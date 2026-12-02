@@ -31,8 +31,9 @@ const CODEX_START: &str = "# luuna-atlas:start — managed by `lu memory setup c
 /// before ADR 0078, so setup and `--remove` find and replace them.
 const CODEX_MARK: &str = "# luuna-atlas:start";
 const CODEX_END: &str = "# luuna-atlas:end";
+/// The Codex session-start hook: the same `lu prime` the Claude hooks run (ADR 0086).
 fn codex_block() -> String {
-    format!("{CODEX_START}\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"lu memory prime\"\nstatusMessage = \"Loading lu memory expertise\"\n{CODEX_END}")
+    format!("{CODEX_START}\n[features]\ncodex_hooks = true\n\n[[hooks.SessionStart]]\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"{}\"\nstatusMessage = \"Loading Luuna context\"\n{CODEX_END}", onboard::section::PRIME_COMMAND)
 }
 fn trim(c: &str) -> &str {
     c.trim_end_matches([' ', '\r', '\n', '\t'])
@@ -131,15 +132,21 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
             } else {
                 onboard::read(&toml)?
             };
+            // The Luuna section onboarding writes (ADR 0086); an Atlas-marked one is older.
+            let bytes = super::text_bytes::decode(&ac);
+            let (section, onboarded) = onboard::section::apply(&bytes);
             let aa = onboard::has_marker_section(&ac);
             let ta = tc.contains(CODEX_MARK);
-            // A block from before ADR 0078 (or any other edit) is replaced by the current one.
+            // A block from before ADR 0078 or 0086 (or any other edit) is replaced by the current one.
             let stale = ta && !tc.contains(&codex_block());
             if check {
                 return Ok(if !agents.exists() {
                     Recipe::result(false, "AGENTS.md not found.")
-                } else if !aa {
-                    Recipe::result(false, "AGENTS.md exists but has no lu memory section.")
+                } else if onboard::section::status(&bytes) != onboard::section::Status::Current {
+                    Recipe::result(
+                        false,
+                        "AGENTS.md exists but its Luuna section is missing or outdated.",
+                    )
                 } else if !toml.exists() {
                     Recipe::result(false, ".codex/config.toml not found.")
                 } else if !ta {
@@ -169,12 +176,15 @@ fn builtin(a: &Action<'_>, provider: &str, action: &str) -> Result<Recipe> {
                     "No Codex integration found; nothing to remove.".into()
                 } else {
                     format!("Removed Codex integration: {}.", items.join(", "))
+                };
+                if ac.contains(onboard::section::START) {
+                    r.message +=
+                        " The Luuna section in AGENTS.md stays: it belongs to `lu memory onboard`.";
                 }
             } else {
-                if !aa {
-                    let section = onboard::footer("codex", &a.config().unwrap_or_default());
-                    r = r.write(agents, Some(append(&ac, &section)), false);
-                    items.push("AGENTS.md lu memory section")
+                if onboarded != onboard::section::Action::Unchanged {
+                    r = r.write(agents, Some(super::text_bytes::encode(&section)), false);
+                    items.push("AGENTS.md Luuna section")
                 }
                 if stale {
                     r = r.write(

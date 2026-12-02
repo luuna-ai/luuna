@@ -290,8 +290,8 @@ pub(crate) fn user_store(state: &AppState) -> StoreRoot {
 /// Component commands that change a store; only these are followed by a
 /// commit (ADR 0068). A change another command made is picked up by the next
 /// commit.
-const WRITES: [&str; 8] = [
-    "create", "update", "block", "add", "record", "edit", "delete", "schema",
+pub(crate) const WRITES: [&str; 9] = [
+    "create", "update", "block", "close", "add", "record", "edit", "delete", "schema",
 ];
 
 /// Whether a checkout at `head` is still at a plan's `base` (ADR 0068, 0077):

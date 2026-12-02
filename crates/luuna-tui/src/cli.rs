@@ -603,14 +603,24 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         }
     };
     if command.is_guide() {
+        // `init --yes` asks nothing and needs no terminal (ADR 0085).
+        if input.truthy("yes") {
+            return Next::Exit(crate::prime::unattended(&input, process, &program).await);
+        }
+        let given = crate::prime::Answers::given(&input);
+        if !given.is_empty() {
+            let flags: Vec<String> = given.iter().map(|f| format!("--{f}")).collect();
+            process.err(&format!("{program} init: {} answer the guide's questions only with --yes; add --yes to set up without questions.\n", flags.join(", ")));
+            return Next::Exit(2);
+        }
         if !(process.stdin_terminal && process.stdout_terminal) {
-            process.err(&format!("{program} init is a guided setup and needs a terminal. Without one, run its steps as commands: register, discover, confirm, baseline, enable-components, create-ticket ({program} help).\n"));
+            process.err(&format!("{program} init is a guided setup and needs a terminal. Without one, run {program} init --yes with flags for its answers ({program} init --help), or run its steps as commands: register, discover, confirm, baseline, enable-components, create-ticket ({program} help).\n"));
             return Next::Exit(2);
         }
         let flags = input
             .flags
             .iter()
-            .filter(|(n, _)| n != "json")
+            .filter(|(n, _)| n != "json" && n != "yes")
             .map(|(n, v)| (n.clone(), v.text()))
             .collect();
         return Next::Workbench { guide: Some(flags) };
