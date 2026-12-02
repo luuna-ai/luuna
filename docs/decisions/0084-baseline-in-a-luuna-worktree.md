@@ -1,0 +1,48 @@
+# ADR 0084: A baseline of a checkout with changes runs in a temporary Luuna-owned worktree
+
+Date: 2026-12-01. Status: accepted (owner request, December 1, 2026). Amends [ADR 0079](0079-tidy-a-checkout-for-a-run.md): a checkout with changes outside `.luuna/` no longer blocks a baseline, and the ADR 0079 refusal and `lu repos tidy` remain for what needs the checkout itself.
+
+## Context
+
+Since ADR 0079 a baseline refuses a checkout with any change outside `.luuna/` and names `lu repos tidy --stash` as the way out. Every workflow needs a passed baseline, so both repositories the owner registered on the day of this record stopped there:
+
+- a notes vault that an editor application writes to continuously, so a stash is out of date within seconds;
+- a team repository with work in progress that the developer wants to keep where it is.
+
+Stashing moves the developer's work, which is the wrong remedy when that work is live. A baseline is evidence for one exact commit and tree; it does not need the developer's files, only that commit's. ADR 0079 considered running baselines in a Luuna-owned worktree at HEAD and left it as "a possible later change if blocked checkouts keep coming up"; [ADR 0007](0007-baseline-executor.md) point 3 anticipated it ("Luuna-owned worktrees (M2c) will remove that limitation"). Luuna already creates detached worktrees for writers with hardened Git (`GitInspector::add_detached_worktree`).
+
+## Decision
+
+1. **When.** A baseline runs in a temporary worktree only when the checkout has changes outside `.luuna/` (`GitInspector::code_changes` is not clean). A clean checkout still runs in place, so existing setups keep their warm caches, installed dependencies and evidence; always using a worktree would start every baseline cold.
+2. **Reuse the worktree code, not the writer lease table.** The worktree is created with `add_detached_worktree` (repository content filters disabled, hooks neutralised, absolute gitfile, submodules not populated, binding and HEAD verified) at the inspected HEAD commit, under the private data directory at `<data>/baseline-worktrees/<run>/<repository>`, apart from writer worktrees under `<data>/worktrees/`. The `worktree_leases` table is not used: its one-active-lease-per-repository rule would make a baseline and a writer of the same repository refuse each other, a lease is acquired only by an implementing run, and a lease means "keep the files", which restart recovery honours. Nothing under `baseline-worktrees` outlives its run.
+3. **Evidence.** The identity does not change: manifest hash, repository, and the commit and tree of the checkout's inspected HEAD. The checks run in the worktree. The baseline's `environment_fingerprint` is still probed against the registered checkout, because scheduling recomputes it there and requires equality (`BaselineEvidence::authorizes`); a fingerprint taken in the worktree would differ for repository-relative executables such as `node_modules/.bin/x` or `./gradlew` and refuse the writer. Each `CheckResult` keeps the executor's own fingerprint from the worktree, as candidate validation does.
+4. **Drift.** After the checks of a worktree baseline the runtime verifies, in order: the worktree is still bound to the registered repository, its HEAD is still the recorded commit, its tree and tracked content are unchanged (`verify_candidate`, which also refuses assume-unchanged and skip-worktree flags), and the registered repository keeps its identity. Any failure withholds the pass with "Luuna-owned worktree changed during the baseline: …". The developer's HEAD and files are theirs to change meanwhile and are not drift. Untracked output in the worktree is discarded with it, so no `checkout.untracked` event is written. A checkout baseline keeps its existing re-inspection unchanged.
+5. **Record.** The `baseline.started` payload gains `checkout`: `kind` is `developer_checkout`, `luuna_worktree`, or `none` when the baseline was blocked before any check ran; `reason` is a sentence; `developer_changes` (counts and paths) is present when the checkout had changes. `GET /api/v1/projects/{id}/baselines` adds that `checkout` to each item, read from the run's `baseline.started` event (baselines recorded earlier have none). The run records `baseline.worktree.created` `{repository_id, path, commit}`, then `baseline.worktree.removed` `{repository_id, path, by}` or `baseline.worktree.cleanup_failed` `{repository_id, path, by, reason}`, where `by` is `baseline` or `restart`. A completed worktree baseline's run says its checks passed "in a temporary Luuna-owned worktree; the developer's checkout was not touched".
+6. **Cleanup.** Every exit after the worktree exists removes it before the run settles: pass, failure, block, cancellation, shutdown, executor failure and a persistence failure. Removal first runs `git worktree remove --force`; if that fails, the runtime deletes the files and then Git's `<common>/worktrees/<name>` entry itself, but only for a real directory whose gitfile and entry name each other (`luuna_git::worktree_binding`); symbolic links are never followed, and an entry that cannot be verified is left for `git worktree prune`. At startup `AppState::open` removes everything under `baseline-worktrees/`, after the owner lock, the orphan reaping and the interruption of active runs and before any work is admitted, records `baseline.worktree.removed` with `by: "restart"` (or `cleanup_failed`) on the run when it exists, and never fails startup. Writer worktrees are never touched.
+7. **The ADR 0079 refusal stays for what needs the checkout.** When the worktree cannot be created the baseline is blocked with the ADR 0079 reason and its tidy remedy, followed by "a temporary Luuna-owned worktree at `<commit>` could not be created for the baseline: `<error>`"; nothing runs. A worktree baseline that fails or is blocked for any reason other than drift says that its checks ran in a temporary worktree without the checkout's untracked files and submodule contents, and that `lu repos tidy --stash` followed by a new baseline runs it in the checkout itself (`lu repos tidy --restore` brings the changes back). Refusals that do not depend on the checkout (container execution profile, no required check) are decided before any worktree is created. Tidy's refusal while a baseline runs is unchanged.
+
+## Consequences
+
+A developer with live or unfinished work starts a baseline and it runs; their checkout, stash list and Git status are left exactly as they were. Clean checkouts behave as before.
+
+Known limits:
+
+- A worktree baseline starts cold: no build cache, and no Git-ignored files such as installed dependencies or `.env`. Checks that need them fail or are blocked, and the reason names `lu repos tidy --stash`.
+- Content filters are disabled, so a Git LFS file is its pointer text; submodules are not populated; a sparse-checkout repository is checked out in full.
+- The fingerprint is probed in the checkout while the checks run in the worktree, so a repository-local tool present only in the checkout fingerprints as available and then fails or is blocked in the worktree.
+- Creating the worktree runs under Git's 30-second command bound; a very large repository falls back to the ADR 0079 refusal with the creation error.
+- The worktree takes the disk space of one checkout while the baseline runs.
+- A worker panic, or a removal that fails, leaves the worktree until the next start; a failed removal is recorded as `baseline.worktree.cleanup_failed`.
+- A check still runs with host permissions (not a sandbox) and can write outside its worktree or into the shared object store, as before.
+- Only macOS was exercised when this was decided; Windows path length and file locks on removal are not verified.
+
+## Evidence
+
+`crates/luuna-runtime/tests/baselines.rs`:
+
+- `a_dirty_checkout_runs_its_baseline_in_a_luuna_worktree_and_is_left_untouched`: with a staged, an unstaged and an untracked change the check sees only the committed files and runs in the run's worktree; the run completes with `checkout.kind` `luuna_worktree` and the counts; `baseline.worktree.created` and `baseline.worktree.removed` (before `run.completed`) are recorded; afterwards the worktree and its run folder are gone, Git lists only the checkout, and the checkout (`.git` included), its status and its stash list are unchanged.
+- `a_check_that_changes_its_worktree_cannot_produce_passed_evidence` and `a_check_that_moves_its_worktree_head_cannot_produce_passed_evidence`: a tracked edit or a commit in the worktree withholds the pass, naming the path or the moved HEAD, and the checkout is unchanged.
+- `cancelling_a_worktree_baseline_removes_its_worktree`: a cancelled worktree baseline removes its worktree before it settles.
+- `restart_removes_baseline_worktrees_a_dead_runtime_left`: a restart removes a registered leftover worktree with Git's record of it and a folder Git never populated, records `by: "restart"` on the run, and keeps a writer's worktree.
+- `a_dirty_checkout_whose_worktree_cannot_be_created_keeps_the_tidy_refusal`: when the worktree cannot be created the baseline is blocked with the `lu repos tidy --stash` remedy, `checkout.kind` `none`, and nothing runs.
+- `unconfirmed_projects_are_rejected_and_a_dirty_checkout_runs_in_a_luuna_worktree`, `luunas_own_store_changes_never_block_a_baseline` and `untracked_output_of_an_earlier_baseline_moves_the_next_baseline_into_a_luuna_worktree` replace the ADR 0079 expectations that a dirty checkout is blocked; `.luuna/`-only changes and a committed `.gitignore` still run in the checkout (`developer_checkout`). The other baseline tests, including the checkout drift, moved-HEAD and restart tests, are unchanged and pass.

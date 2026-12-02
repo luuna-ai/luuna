@@ -1,3 +1,11 @@
+pub mod agent_context;
+/// The Luuna section and rule R86, shared with Missions, Atlas and Beacon (ADR 0086).
+#[path = "../../luuna-missions/src/agent_onboarding.rs"]
+#[allow(
+    dead_code,
+    reason = "the file is shared with Missions, Atlas and Beacon (ADR 0086); the terminal client uses rule R86 only"
+)]
+mod agent_onboarding;
 pub mod app;
 pub mod bridge;
 pub mod builders;

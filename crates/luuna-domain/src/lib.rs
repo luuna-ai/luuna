@@ -78,6 +78,19 @@ impl RunState {
         )
     }
 
+    /// Non-terminal states in which no worker runs and the next step belongs
+    /// to the developer, so a cancel can settle the run directly.
+    pub fn cancellable_without_worker(self) -> bool {
+        matches!(
+            self,
+            Self::Discovered
+                | Self::PlanReady
+                | Self::Approved
+                | Self::Paused
+                | Self::TestingBlocked
+        )
+    }
+
     /// Structural lifecycle only. `Approved`/`Implementing` additionally require
     /// `Approval::authorize`; storage exposes those through its approval gate.
     pub fn transition(self, to: Self) -> Result<Self, DomainError> {
@@ -1500,6 +1513,41 @@ mod tests {
             RunState::TestingBlocked,
         ] {
             assert!(state.transition(RunState::Validating).is_err(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn only_idle_states_are_cancelled_without_a_worker() {
+        use RunState::*;
+        let all = [
+            Queued,
+            Running,
+            Completed,
+            Failed,
+            Cancelled,
+            Interrupted,
+            Discovered,
+            Exploring,
+            TestingBlocked,
+            PlanReady,
+            Approved,
+            Implementing,
+            Validating,
+            Reviewing,
+            Reviewed,
+            Paused,
+        ];
+        let idle = [Discovered, PlanReady, Approved, Paused, TestingBlocked];
+        for state in all {
+            assert_eq!(
+                state.cancellable_without_worker(),
+                idle.contains(&state),
+                "{state:?}"
+            );
+        }
+        for state in idle {
+            assert!(!state.is_terminal(), "{state:?}");
+            assert_eq!(state.transition(Cancelled).unwrap(), Cancelled);
         }
     }
     #[test]

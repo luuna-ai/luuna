@@ -1,6 +1,6 @@
 # ADR 0079: Luuna's own files never block a run, and `lu repos tidy` clears the rest
 
-Date: 2026-12-01. Status: accepted. The owner reported that workflows refuse to run when a repository's worktree is dirty and asked for that to be reconciled, with a quick way in `lu` and the TUI to get the worktree into a state where workflows run. This record narrows the baseline rule of [ADR 0017](0017-multi-repository-coordination.md) and amends [ADR 0036](0036-orbit-and-project-sandbox.md) and [ADR 0076](0076-one-lu-command-map.md).
+Date: 2026-12-01. Status: accepted. Amended by [ADR 0084](0084-baseline-in-a-luuna-worktree.md): a checkout with changes outside `.luuna/` no longer blocks a baseline; its checks run in a temporary Luuna-owned worktree, and this refusal and tidy remain for what needs the checkout itself. The owner reported that workflows refuse to run when a repository's worktree is dirty and asked for that to be reconciled, with a quick way in `lu` and the TUI to get the worktree into a state where workflows run. This record narrows the baseline rule of [ADR 0017](0017-multi-repository-coordination.md) and amends [ADR 0036](0036-orbit-and-project-sandbox.md) and [ADR 0076](0076-one-lu-command-map.md).
 
 ## Context
 

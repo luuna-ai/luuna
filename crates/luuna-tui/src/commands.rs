@@ -1027,6 +1027,21 @@ pub async fn run(
                 .await
         }
         "projects.remove" => {
+            // ADR 0087: --purge deletes the records for good; the runtime
+            // requires the project ID restated as confirm.
+            if input.truthy("purge") {
+                if !input.truthy("confirm") {
+                    return Err(refusal("Purging deletes the project's records for good: its tickets, runs, evidence and history. A backup of everything deleted goes to the data folder's backups first, and its registered checkouts and their .luuna stores are not touched. Repeat with --purge --confirm to purge it."));
+                }
+                return client
+                    .request(
+                        "DELETE",
+                        &format!("/projects/{}?purge=true&confirm={}", e(0), e(0)),
+                        None,
+                        s,
+                    )
+                    .await;
+            }
             if !input.truthy("confirm") {
                 return Err(refusal("Removing takes the project off every list and frees its folders; its records stay on disk, and registering the same folders brings it back. Repeat with --confirm to remove it."));
             }

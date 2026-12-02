@@ -1,5 +1,8 @@
 //! Project-scoped Claude hooks; map encoding and acknowledged scalar normalization follow Go.
+//! The session-start hook is the one `lu prime` that `lu memory setup claude` installs too
+//! (ADR 0086); the PreToolUse hook is Missions' own `lu tickets guard`.
 use crate::{
+    agent_onboarding as hooks_of,
     command::{options, output::Envelope, Context, Failure},
     config,
     error::Error,
@@ -11,14 +14,12 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs, io,
 };
-const SPECS: [(&str, &str, &str); 2] = [
-    ("SessionStart", "", "lu tickets prime --compact"),
-    (
-        "PreToolUse",
-        "Write|Edit|MultiEdit|NotebookEdit",
-        "lu tickets guard",
-    ),
-];
+const SESSION_START: &str = "SessionStart";
+const GUARD: (&str, &str, &str) = (
+    "PreToolUse",
+    "Write|Edit|MultiEdit|NotebookEdit",
+    "lu tickets guard",
+);
 fn object(v: &V) -> Option<&BTreeMap<String, V>> {
     if let V::Object(m) = v {
         Some(m)
@@ -33,32 +34,16 @@ fn array(v: &V) -> Option<&[V]> {
         None
     }
 }
-fn space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
-}
-fn ours(v: &V) -> bool {
-    let Some(V::String(command)) = object(v).and_then(|m| m.get("command")) else {
-        return false;
-    };
-    let command = command.trim_start_matches(space);
-    // `lu tickets` is the current spelling; the others are earlier installs it replaces.
-    for name in ["lu tickets", "luuna-missions", "lm", "sd", "seeds"] {
-        let Some(rest) = command.strip_prefix(name) else {
-            continue;
-        };
-        let after = rest.trim_start_matches(space);
-        if after.len() == rest.len() {
-            continue;
-        }
-        for verb in ["prime", "guard"] {
-            if let Some(tail) = after.strip_prefix(verb) {
-                if tail.is_empty() || tail.chars().next().is_some_and(space) {
-                    return true;
-                }
-            }
-        }
+/// A handler's command, when it has one.
+fn command(v: &V) -> Option<&str> {
+    match object(v).and_then(|m| m.get("command")) {
+        Some(V::String(command)) => Some(command),
+        _ => None,
     }
-    false
+}
+/// A Missions handler: `prime` or `guard` of `lu tickets` or a name earlier installs used.
+fn ours(v: &V) -> bool {
+    command(v).is_some_and(|c| hooks_of::tickets_prime(c) || hooks_of::tickets_guard(c))
 }
 fn hooks(v: &V) -> &[V] {
     object(v)
@@ -67,17 +52,42 @@ fn hooks(v: &V) -> &[V] {
         .unwrap_or_default()
 }
 fn group(matcher: &str, command: &str) -> V {
-    let mut m = BTreeMap::from([(
-        "hooks".into(),
-        V::Array(vec![V::Object(BTreeMap::from([
-            ("type".into(), V::String("command".into())),
-            ("command".into(), V::String(command.into())),
-        ]))]),
-    )]);
-    if !matcher.is_empty() {
-        m.insert("matcher".into(), V::String(matcher.into()));
+    V::Object(BTreeMap::from([
+        (
+            "hooks".into(),
+            V::Array(vec![V::Object(BTreeMap::from([
+                ("type".into(), V::String("command".into())),
+                ("command".into(), V::String(command.into())),
+            ]))]),
+        ),
+        ("matcher".into(), V::String(matcher.into())),
+    ]))
+}
+fn events(h: &BTreeMap<String, V>, event: &str) -> Result<Vec<V>, Failure> {
+    match h.get(event) {
+        None => Ok(vec![]),
+        Some(v) => array(v).map(<[V]>::to_vec).ok_or_else(|| {
+            Failure::message(format!(
+                "`hooks.{event}` in Claude settings is not an array"
+            ))
+        }),
     }
-    V::Object(m)
+}
+/// The groups with every handler `drop` matches removed; a group left with none goes.
+fn without(current: &[V], drop: impl Fn(&V) -> bool) -> Vec<V> {
+    let mut updated = vec![];
+    for g in current {
+        let old = hooks(g);
+        let kept: Vec<_> = old.iter().filter(|v| !drop(v)).cloned().collect();
+        if old.len() == kept.len() {
+            updated.push(g.clone());
+        } else if !kept.is_empty() {
+            let mut m = object(g).unwrap().clone();
+            m.insert("hooks".into(), V::Array(kept));
+            updated.push(V::Object(m));
+        }
+    }
+    updated
 }
 fn sync(
     settings: &BTreeMap<String, V>,
@@ -90,39 +100,48 @@ fn sync(
             Failure::message("`hooks` in Claude settings is not an object; nothing was written")
         })?,
     };
-    let mut changed = false;
-    for (event, matcher, command) in SPECS {
-        let current = match h.get(event) {
-            None => vec![],
-            Some(v) => array(v).map(<[V]>::to_vec).ok_or_else(|| {
-                Failure::message(format!(
-                    "`hooks.{event}` in Claude settings is not an array"
-                ))
-            })?,
-        };
-        let expected = group(matcher, command);
-        let installed: Vec<_> = current
+    // `lu prime` serves Atlas too: --remove keeps it while `lu memory hook` is installed.
+    let memory = h.values().filter_map(array).flatten().any(|g| {
+        hooks(g)
             .iter()
-            .filter(|v| hooks(v).iter().any(ours))
-            .collect();
-        if !remove && installed.len() == 1 && installed[0] == &expected {
-            continue;
-        }
-        let mut updated = vec![];
-        for g in &current {
-            let old = hooks(g);
-            let kept: Vec<_> = old.iter().filter(|v| !ours(v)).cloned().collect();
-            if old.len() == kept.len() {
-                updated.push(g.clone());
-            } else if !kept.is_empty() {
-                let mut m = object(g).unwrap().clone();
-                m.insert("hooks".into(), V::Array(kept));
-                updated.push(V::Object(m));
+            .any(|v| command(v).is_some_and(hooks_of::memory_hook))
+    });
+    let mut changed = false;
+    for event in [SESSION_START, GUARD.0] {
+        let current = events(&h, event)?;
+        let updated = if event == SESSION_START {
+            let prime = |v: &V| command(v).is_some_and(hooks_of::prime_hook);
+            let expected = group("", hooks_of::PRIME_COMMAND);
+            let installed: Vec<_> = current
+                .iter()
+                .filter(|g| hooks(g).iter().any(prime))
+                .collect();
+            if remove {
+                without(&current, |v| {
+                    ours(v) || (!memory && command(v).is_some_and(hooks_of::lu_prime))
+                })
+            } else if installed.len() == 1 && installed[0] == &expected {
+                continue;
+            } else {
+                let mut updated = without(&current, prime);
+                updated.push(expected);
+                updated
             }
-        }
-        if !remove {
-            updated.push(expected)
-        }
+        } else {
+            let expected = group(GUARD.1, GUARD.2);
+            let installed: Vec<_> = current
+                .iter()
+                .filter(|g| hooks(g).iter().any(ours))
+                .collect();
+            if !remove && installed.len() == 1 && installed[0] == &expected {
+                continue;
+            }
+            let mut updated = without(&current, ours);
+            if !remove {
+                updated.push(expected)
+            }
+            updated
+        };
         if updated == current {
             continue;
         }
@@ -291,6 +310,94 @@ mod tests {
             0
         );
         assert_eq!(fs::read(p).unwrap(),b"{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"echo keep\"\n          }\n        ]\n      }\n    ]\n  },\n  \"other\": {\n    \"a\": 1\n  }\n}\n");
+    }
+    fn parsed(path: &std::path::Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+    #[test]
+    fn session_start_is_lu_prime_and_replaces_both_old_prime_hooks() {
+        let t = project("project: demo\nversion: \"1\"\n");
+        let p = settings(
+            t.path(),
+            br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"lu tickets prime --compact"}]},{"matcher":"","hooks":[{"type":"command","command":"lu memory prime"}]},{"hooks":[{"command":"echo keep"},{"command":"luuna-missions prime"}]}]}}"#,
+        );
+        let out = invoke(t.path(), &["setup", "claude", "--json"]);
+        assert_eq!(out.exit_code, 0);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["changed"], true);
+        assert_eq!(
+            parsed(&p),
+            serde_json::json!({"hooks": {
+                "SessionStart": [
+                    {"hooks": [{"command": "echo keep"}]},
+                    {"matcher": "", "hooks": [{"type": "command", "command": "lu prime"}]}
+                ],
+                "PreToolUse": [{
+                    "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command": "lu tickets guard"}]
+                }]
+            }})
+        );
+        let bytes = fs::read(&p).unwrap();
+        let out = invoke(t.path(), &["setup", "claude", "--json"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["changed"], false);
+        assert_eq!(fs::read(&p).unwrap(), bytes);
+        // Two `lu prime` groups (two installs racing) become one.
+        let doubled = String::from_utf8(bytes)
+            .unwrap()
+            .replace("\"SessionStart\": [", "\"SessionStart\": [{\"hooks\":[{\"type\":\"command\",\"command\":\"lu prime\"}],\"matcher\":\"\"},");
+        fs::write(&p, doubled).unwrap();
+        assert_eq!(invoke(t.path(), &["setup", "claude"]).exit_code, 0);
+        assert_eq!(
+            parsed(&p)["hooks"]["SessionStart"],
+            serde_json::json!([
+                {"hooks": [{"command": "echo keep"}]},
+                {"matcher": "", "hooks": [{"type": "command", "command": "lu prime"}]}
+            ])
+        );
+    }
+    #[test]
+    fn remove_keeps_lu_prime_while_the_memory_hook_is_installed() {
+        let t = project("project: demo\nversion: \"1\"\n");
+        let atlas = r#"{"matcher":"Read|Edit|Write|MultiEdit|NotebookEdit|Bash","hooks":[{"type":"command","command":"lu memory hook"}]}"#;
+        let p = settings(
+            t.path(),
+            format!(r#"{{"hooks":{{"PreToolUse":[{atlas}]}}}}"#).as_bytes(),
+        );
+        assert_eq!(invoke(t.path(), &["setup", "claude"]).exit_code, 0);
+        assert_eq!(
+            invoke(t.path(), &["setup", "claude", "--remove"]).exit_code,
+            0
+        );
+        assert_eq!(
+            parsed(&p),
+            serde_json::json!({"hooks": {
+                "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "lu prime"}]}],
+                "PreToolUse": [serde_json::from_str::<serde_json::Value>(atlas).unwrap()]
+            }})
+        );
+        // Without the memory hook, --remove takes `lu prime` too.
+        settings(
+            t.path(),
+            br#"{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"lu prime"}]}]}}"#,
+        );
+        assert_eq!(
+            invoke(t.path(), &["setup", "claude", "--remove"]).exit_code,
+            0
+        );
+        assert_eq!(fs::read(&p).unwrap(), b"{}\n");
+    }
+    #[test]
+    fn a_group_written_by_memory_setup_is_accepted() {
+        let t = project("project: demo\nversion: \"1\"\n");
+        let raw = b"{\n  \"hooks\": {\n    \"SessionStart\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"lu prime\"\n          }\n        ]\n      }\n    ],\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Write|Edit|MultiEdit|NotebookEdit\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"lu tickets guard\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+        let p = settings(t.path(), raw);
+        let out = invoke(t.path(), &["setup", "claude", "--json"]);
+        assert_eq!(out.exit_code, 0);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["changed"], false);
+        assert_eq!(fs::read(&p).unwrap(), raw);
     }
     #[test]
     fn unparsable_and_non_object_settings_are_refused() {
