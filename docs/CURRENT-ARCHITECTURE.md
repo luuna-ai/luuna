@@ -145,7 +145,10 @@ exactly one runtime command or one Missions, Atlas or Beacon command on the curr
 store, the runtime taking any word both could own. The old flat names are hidden aliases; the
 old component names (`luuna-missions`, `luuna-atlas`, `luuna-beacon`, `lbc`, `lu missions|atlas|beacon`)
 were removed, and agent hooks and generated agent text call `lu` verbs
-([ADR 0078](decisions/0078-retire-old-component-names.md)). The desktop keeps
+([ADR 0078](decisions/0078-retire-old-component-names.md)). `lu prime` prints the agent context of
+every store in the current folder; both `setup claude` commands install it as the one session-start
+hook, and the three `onboard` verbs write one Luuna section into the files rule R86 picks
+([ADR 0086](decisions/0086-one-agent-context-and-section.md)). The desktop keeps
 `@luuna/api-client`; the terminal client carries a Rust port of its client, failure explanations,
 request builders and projections, so parity is held by `check-contracts`, the Rust tests that
 assert request bodies, and the differential evidence ADR 0037 records rather than by one shared

@@ -237,7 +237,7 @@ fn memory_setup_replaces_what_the_old_name_installed() {
     let toml = std::fs::read_to_string(cwd.join(".codex/config.toml")).unwrap();
     assert_eq!(toml.matches("[features]").count(), 1, "{toml}");
     assert_eq!(toml.matches("# luuna-atlas:start").count(), 1, "{toml}");
-    assert!(toml.contains("command = \"lu memory prime\"") && !toml.contains("luuna-atlas prime"));
+    assert!(toml.contains("command = \"lu prime\"") && !toml.contains("luuna-atlas prime"));
     assert!(toml.starts_with("[model]\nname = \"x\"\n"), "{toml}");
     let hook = std::fs::read_to_string(cwd.join(".git/hooks/pre-commit")).unwrap();
     assert!(hook.starts_with("#!/bin/sh\necho mine\n"), "{hook}");

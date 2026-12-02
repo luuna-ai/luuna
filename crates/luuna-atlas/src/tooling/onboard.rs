@@ -6,9 +6,16 @@ use crate::{
     Result,
 };
 use std::{fs, path::Path};
+/// The Luuna section, its markers, rule R86 and the hook recognisers, shared with Missions,
+/// Beacon and the terminal client (ADR 0086).
+#[path = "../../../luuna-missions/src/agent_onboarding.rs"]
+#[allow(
+    dead_code,
+    reason = "the file is shared with Missions, Beacon and the terminal client (ADR 0086); Atlas uses part of it"
+)]
+pub(crate) mod section;
 pub const MARKER_START: &str = "<!-- luuna-atlas:start -->";
 pub const MARKER_END: &str = "<!-- luuna-atlas:end -->";
-pub(crate) const ONBOARD_VERSION: &str = "<!-- atlas-onboard:v0.11.0-lu2 -->";
 const PAIRS: [(&str, &str); 2] = [
     (MARKER_START, MARKER_END),
     ("<!-- mulch:start -->", "<!-- mulch:end -->"),
@@ -63,12 +70,6 @@ pub(super) fn footer(key: &str, cfg: &Config) -> String {
         assets::get("close_conditional_embedded"),
         &crate::prime::format::session_end_reminder("embedded", cfg),
     )
-}
-pub(super) fn snippet(cfg: &Config) -> String {
-    wrap_in_markers(&assets::get("onboard").replace(
-        "__ATLAS_SESSION_CLOSE__",
-        &crate::prime::format::session_end_reminder("embedded", cfg),
-    ))
 }
 pub(super) fn inspect(path: &Path) -> String {
     super::text_bytes::encode(&fs::read(path).unwrap_or_default())
@@ -126,103 +127,158 @@ pub(super) fn legacy(content: &str, section: &str) -> Result<String> {
     }
     Ok(format!("{}{section}{}", &content[..start], &content[end..]))
 }
+/// A target's bytes for Apply: `read`, except that a folder is refused too, so nothing is written
+/// before a write that would fail.
+fn read_target(path: &Path) -> Result<Vec<u8>> {
+    if path.is_dir() {
+        let cause = fs::read(path)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        return Err(message(format!(
+            "Refusing to replace unreadable file {}: {cause}",
+            path.display()
+        )));
+    }
+    Ok(super::text_bytes::decode(&read(path)?))
+}
+/// Whether the unmarked section `lu memory onboard` wrote before markers sits outside every block.
+fn has_legacy(bytes: &[u8]) -> bool {
+    section::outside(bytes)
+        .iter()
+        .any(|piece| piece.windows(HEADER.len()).any(|w| w == HEADER.as_bytes()))
+}
+/// One target after onboarding, and the word for what happened to it.
+fn onboarded(bytes: &[u8]) -> Result<(Vec<u8>, &'static str)> {
+    let decode = |text: String| super::text_bytes::decode(&text);
+    let encode = super::text_bytes::encode;
+    if !has_legacy(bytes) {
+        let (next, action) = section::apply(bytes);
+        return Ok((
+            next,
+            match action {
+                section::Action::Created => "created",
+                section::Action::Appended => "appended",
+                section::Action::Updated => "updated",
+                section::Action::Unchanged => "up_to_date",
+            },
+        ));
+    }
+    let next = if section::has_block(bytes) {
+        decode(legacy(&encode(&section::apply(bytes).0), "")?)
+    } else {
+        decode(legacy(&encode(bytes), section::SECTION)?)
+    };
+    Ok((next, "migrated"))
+}
+/// A target's word for `--check`.
+fn checked(bytes: &[u8]) -> &'static str {
+    match (section::status(bytes), has_legacy(bytes)) {
+        (section::Status::Missing, true) => "legacy",
+        (section::Status::Missing, false) => "not_installed",
+        (section::Status::Current, false) => "up_to_date",
+        _ => "outdated",
+    }
+}
 pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> {
-    let cfg = a.config().unwrap_or_default();
-    let snippet = snippet(&cfg);
     if boolean(flags, "stdout") {
-        a.output.stdout += &snippet;
+        a.output.stdout += section::SECTION;
         return Ok(());
     }
-    let candidates = ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"];
-    let found: Vec<_> = candidates
-        .iter()
-        .filter(|n| {
-            fs::read(a.ctx.cwd.join(n)).ok().is_some_and(|b| {
-                let c = String::from_utf8_lossy(&b);
-                has_marker_section(&c) || c.contains(HEADER)
-            })
-        })
-        .copied()
-        .collect();
-    let name = found.first().copied().unwrap_or_else(|| {
-        if a.ctx.cwd.join("CLAUDE.md").exists() {
-            "CLAUDE.md"
-        } else if a.ctx.cwd.join("AGENTS.md").exists() {
-            "AGENTS.md"
-        } else {
-            "CLAUDE.md"
-        }
-    });
-    let path = a.ctx.cwd.join(name);
-    let exists = path.exists();
-    let content = if boolean(flags, "check") {
-        fs::read(&path)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default()
-    } else {
-        read(&path)?
-    };
-    let current = has_marker_section(&content) && content.contains(ONBOARD_VERSION);
     let check = boolean(flags, "check");
-    let mut next = content.clone();
+    let root = a.ctx.cwd.clone();
+    let targets = section::targets(&root, &|p: &Path| p.exists(), &|p: &Path| fs::read(p));
+    let name = targets.write[0];
+    let names = targets.write.join(" and ");
+    let mut changed = Vec::new();
     let action = if check {
-        if !exists {
+        let mut words = Vec::new();
+        for target in &targets.write {
+            // An unreadable target reads as empty, as before ADR 0086.
+            words.push(checked(
+                &fs::read(section::join(&root, target)).unwrap_or_default(),
+            ));
+        }
+        let clean = targets.clean.iter().any(|target| {
+            section::has_block(&fs::read(section::join(&root, target)).unwrap_or_default())
+        });
+        if clean {
+            "outdated"
+        } else if words.iter().all(|w| *w == "up_to_date") {
+            "up_to_date"
+        } else if words.iter().all(|w| *w == "not_installed") {
             "not_installed"
-        } else if has_marker_section(&content) {
-            if current {
-                "up_to_date"
-            } else {
-                "outdated"
-            }
-        } else if content.contains(HEADER) {
+        } else if words
+            .iter()
+            .all(|w| *w == "not_installed" || *w == "legacy")
+        {
             "legacy"
         } else {
-            "not_installed"
+            "outdated"
         }
-    } else if !exists {
-        next = format!("{snippet}\n");
-        "created"
-    } else if has_marker_section(&content) {
-        if current {
-            "up_to_date"
-        } else {
-            next = replace_marker_section(&content, &snippet).0;
-            "updated"
-        }
-    } else if content.contains(HEADER) {
-        next = legacy(&content, &format!("{snippet}\n"))?;
-        "migrated"
     } else {
-        next = format!(
-            "{}\n\n{snippet}\n",
-            content.trim_end_matches([' ', '\r', '\n', '\t'])
-        );
-        "appended"
+        // Every target is read and onboarded before anything is written.
+        let mut writes = Vec::new();
+        let mut first = "up_to_date";
+        for (index, target) in targets.write.iter().enumerate() {
+            let path = section::join(&root, target);
+            let (next, action) = onboarded(&read_target(&path)?)?;
+            if index == 0 {
+                first = action;
+            }
+            if action != "up_to_date" {
+                writes.push((path, next, *target, action));
+            }
+        }
+        for target in &targets.clean {
+            let path = section::join(&root, target);
+            let old = read_target(&path)?;
+            let next = section::strip(&old);
+            if next != old {
+                writes.push((path, next, *target, "cleaned"));
+            }
+        }
+        for (path, next, target, action) in writes {
+            write(&path, &super::text_bytes::encode(&next))?;
+            changed.push((target, action));
+        }
+        if first == "up_to_date" && !changed.is_empty() {
+            "updated"
+        } else {
+            first
+        }
     };
-    if !check && action != "up_to_date" {
-        write(&path, &next)?
-    }
     if a.ctx.globals.json {
         let mut o = Object::new();
         o.insert("file", name);
         o.insert("action", action);
         a.json("onboard", o)
-    } else {
-        let text=match (check,action){(true,"not_installed")=>format!("Atlas snippet is not installed in {name}."),(true,"up_to_date")=>format!("Atlas snippet in {name} is up to date."),(true,"outdated")=>format!("Atlas snippet in {name} is outdated. Run `lu memory onboard` to update."),(true,"legacy")=>format!("Atlas snippet in {name} uses legacy format (no markers). Run `lu memory onboard` to migrate."),(false,"created")=>format!("Atlas onboarding snippet written to {name}."),(false,"appended")=>format!("Atlas onboarding snippet appended to {name}."),(false,"updated")=>format!("Atlas onboarding snippet updated in {name}."),(false,"migrated")=>format!("Atlas onboarding snippet migrated to marker format in {name}."),_=>format!("Atlas snippet in {name} is already up to date. No changes made.")};
-        let color = if (check && action != "up_to_date") || (!check && action == "up_to_date") {
-            "yellow"
-        } else {
+    } else if check {
+        let text = match action {
+            "not_installed" => format!("Luuna section is not installed in {names}."),
+            "up_to_date" => format!("Luuna section in {names} is up to date."),
+            "legacy" => format!("Atlas section in {names} uses legacy format (no markers). Run `lu memory onboard` to migrate."),
+            _ => format!("Luuna section in {names} is outdated. Run `lu memory onboard` to update."),
+        };
+        let color = if action == "up_to_date" {
             "green"
+        } else {
+            "yellow"
         };
         a.human(a.styled(color, &text));
-        if found.len() > 1 {
-            a.human(a.styled(
-                "yellow",
-                &format!(
-                    "Warning: lu memory snippet also found in: {}",
-                    found[1..].join(", ")
-                ),
-            ));
+    } else if changed.is_empty() {
+        let text = format!("Luuna section in {names} is already up to date. No changes made.");
+        a.human(a.styled("yellow", &text));
+    } else {
+        for (target, action) in changed {
+            let text = match action {
+                "created" => format!("Luuna section written to {target}."),
+                "appended" => format!("Luuna section appended to {target}."),
+                "migrated" => format!("Luuna section migrated to marker format in {target}."),
+                "cleaned" => format!("Old sections removed from {target}."),
+                _ => format!("Luuna section updated in {target}."),
+            };
+            a.human(a.styled("green", &text));
         }
     }
     Ok(())
@@ -249,13 +305,15 @@ mod tests {
         out.stdout
     }
 
+    fn block() -> &'static str {
+        &section::SECTION[..section::SECTION.len() - 1]
+    }
+
     #[test]
-    fn the_asset_carries_the_current_marker_and_no_archived_link() {
-        let asset = assets::get("onboard");
-        assert!(asset.contains(ONBOARD_VERSION));
-        assert!(!asset.contains("<!-- atlas-onboard:v0.11.0-lu -->"));
-        assert!(!asset.contains("github.com/luuna-ai/luuna-"));
-        assert!(asset.contains("Atlas (`lu memory`) v0.11.0 for"));
+    fn the_section_carries_the_atlas_version_and_no_archived_link() {
+        assert!(section::SECTION.contains("Atlas (`lu memory`) v0.11.0 for"));
+        assert!(!section::SECTION.contains("github.com/luuna-ai/luuna-"));
+        assert!(!section::SECTION.contains(HEADER));
     }
 
     #[test]
@@ -321,15 +379,112 @@ Skip if nothing qualifies. Filler records are noise every future session pays to
         let first = run(dir.path(), &["onboard", "--json"]);
         assert!(first.contains("\"action\": \"updated\""), "{first}");
         let once = fs::read_to_string(&file).unwrap();
-        assert_eq!(
-            once,
-            format!("# Keep\n\n{}\n\n# After\n", snippet(&Config::default()))
-        );
-        assert_eq!(once.matches(MARKER_START).count(), 1);
+        assert_eq!(once, format!("# Keep\n\n{}\n\n# After\n", block()));
+        assert_eq!(once.matches(MARKER_START).count(), 0);
+        assert_eq!(once.matches(section::START).count(), 1);
         let second = run(dir.path(), &["onboard", "--json"]);
         assert!(second.contains("\"action\": \"up_to_date\""), "{second}");
         assert_eq!(fs::read_to_string(&file).unwrap(), once);
         let check = run(dir.path(), &["onboard", "--check", "--json"]);
         assert!(check.contains("\"action\": \"up_to_date\""), "{check}");
+    }
+
+    /// One string field of a `--json` result.
+    fn field(text: &str, key: &str) -> String {
+        match &crate::json::parse(text).unwrap() {
+            crate::json::Value::Object(o) => match o.get(key) {
+                Some(crate::json::Value::String(s)) => s.clone(),
+                other => panic!("{key}: {other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+    fn action(dir: &Path, args: &[&str]) -> String {
+        field(&run(dir, args), "action")
+    }
+
+    const LEGACY: &str = "## Project Expertise (Atlas)\nlegacy\n```bash\nlu memory validate && git add .luuna/atlas/ && git commit -m \"luuna-atlas: record learnings\"\n```\n\n";
+
+    #[test]
+    fn legacy_section_is_migrated_beside_other_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::commands::init(dir.path()).unwrap();
+        let file = dir.path().join("CLAUDE.md");
+        // Without a block, the legacy section becomes the Luuna section where it was.
+        fs::write(&file, format!("# Before\n{LEGACY}# After\n")).unwrap();
+        assert_eq!(action(dir.path(), &["onboard", "--json"]), "migrated");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("# Before\n{}# After\n", section::SECTION)
+        );
+        assert_eq!(action(dir.path(), &["onboard", "--json"]), "up_to_date");
+        // Beside an old block, the block takes the section and the legacy section goes.
+        let missions = "<!-- missions:start -->\nold\n<!-- missions:end -->";
+        fs::write(&file, format!("# Before\n{LEGACY}{missions}\n\n# After\n")).unwrap();
+        assert_eq!(action(dir.path(), &["onboard", "--json"]), "migrated");
+        let once = fs::read_to_string(&file).unwrap();
+        assert_eq!(once, format!("# Before\n{}\n\n# After\n", block()));
+        assert_eq!(action(dir.path(), &["onboard", "--json"]), "up_to_date");
+        assert_eq!(fs::read_to_string(&file).unwrap(), once);
+    }
+
+    #[test]
+    fn check_statuses() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::commands::init(dir.path()).unwrap();
+        let file = dir.path().join("CLAUDE.md");
+        let check = || action(dir.path(), &["onboard", "--check", "--json"]);
+        assert_eq!(check(), "not_installed");
+        for (content, word) in [
+            ("# Notes\n".to_string(), "not_installed"),
+            (format!("# Notes\n{LEGACY}"), "legacy"),
+            (
+                "<!-- luuna-atlas:start -->\nold\n<!-- luuna-atlas:end -->\n".to_string(),
+                "outdated",
+            ),
+            (format!("{LEGACY}{}", section::SECTION), "outdated"),
+            (format!("# Notes\n\n{}", section::SECTION), "up_to_date"),
+        ] {
+            fs::write(&file, &content).unwrap();
+            assert_eq!(check(), word, "{content}");
+        }
+        assert!(run(dir.path(), &["onboard", "--check"]).contains("is up to date"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("# Notes\n\n{}", section::SECTION)
+        );
+    }
+
+    #[test]
+    fn the_section_ignores_session_close_config() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::commands::init(dir.path()).unwrap();
+        let config = dir.path().join(".luuna/atlas/config.yaml");
+        let mut yaml = fs::read_to_string(&config).unwrap();
+        yaml.push_str("prime:\n  session_close:\n    custom: Close with the custom ritual.\n");
+        fs::write(&config, yaml).unwrap();
+        let printed = run(dir.path(), &["onboard", "--stdout"]);
+        assert_eq!(printed, section::SECTION);
+        assert!(!printed.contains("Close with the custom ritual."));
+        run(dir.path(), &["onboard"]);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
+            section::SECTION
+        );
+    }
+
+    #[test]
+    fn check_reads_an_unreadable_target_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::commands::init(dir.path()).unwrap();
+        let folder = dir.path().join("CLAUDE.md");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inner.md"), b"inner").unwrap();
+        let out = run(dir.path(), &["onboard", "--check", "--json"]);
+        assert_eq!(field(&out, "action"), "not_installed");
+        assert_eq!(field(&out, "file"), "CLAUDE.md");
+        assert!(folder.is_dir());
+        assert_eq!(fs::read(folder.join("inner.md")).unwrap(), b"inner");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 }

@@ -1,11 +1,15 @@
+//! `lu memory setup claude`: the one `lu prime` session-start hook that `lu tickets setup claude`
+//! installs too (ADR 0086), and Atlas' own PreToolUse `lu memory hook`.
+use super::onboard::section as hooks_of;
 use crate::{
     actions::record::{message, text},
     json::{Object, Value},
     records, Result,
 };
 use std::path::Path;
+const SESSION_START: &str = "SessionStart";
 const SPECS: [(&str, &str, &str); 2] = [
-    ("SessionStart", "", "lu memory prime"),
+    (SESSION_START, "", hooks_of::PRIME_COMMAND),
     (
         "PreToolUse",
         "Read|Edit|Write|MultiEdit|NotebookEdit|Bash",
@@ -23,29 +27,25 @@ fn group(matcher: &str, command: &str) -> Value {
     group.remember_order(["matcher", "hooks"]);
     Value::Object(group)
 }
-fn ascii_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+fn command(v: &Value) -> String {
+    text(records::obj(Some(v)).get("command"))
 }
+/// An Atlas handler: `prime` or `hook` of `lu memory` or a name earlier installs used.
 fn handler(v: &Value) -> bool {
-    let command = text(records::obj(Some(v)).get("command"));
-    let command = command.trim_start_matches(ascii_space);
-    // `lu memory` is the current spelling; the others are earlier installs it replaces.
-    for name in ["lu memory", "luuna-atlas", "mulch", "ml"] {
-        if let Some(rest) = command.strip_prefix(name) {
-            let trimmed = rest.trim_start_matches(ascii_space);
-            if trimmed.len() == rest.len() {
-                continue;
-            }
-            for op in ["prime", "hook"] {
-                if let Some(tail) = trimmed.strip_prefix(op) {
-                    if tail.is_empty() || tail.starts_with(ascii_space) {
-                        return true;
-                    }
-                }
-            }
-        }
+    let command = command(v);
+    hooks_of::memory_prime(&command) || hooks_of::memory_hook(&command)
+}
+/// Any session-start prime hook, either component's or the shared `lu prime`.
+fn prime(v: &Value) -> bool {
+    hooks_of::prime_hook(&command(v))
+}
+/// The handlers an event's spec replaces: every prime hook at session start, Atlas' own elsewhere.
+fn recogniser(event: &str) -> fn(&Value) -> bool {
+    if event == SESSION_START {
+        prime
+    } else {
+        handler
     }
-    false
 }
 fn groups(hooks: &Object, event: &str) -> Result<Vec<Value>> {
     match hooks.get(event) {
@@ -88,13 +88,13 @@ fn read(path: &Path) -> Result<Option<Object>> {
         ))),
     }
 }
-fn installed(groups: &[Value], matcher: &str, command: &str) -> bool {
+fn installed(groups: &[Value], event: &str, matcher: &str, command: &str) -> bool {
     let ours: Vec<_> = groups
         .iter()
         .filter(|g| {
             records::any_list(records::obj(Some(g)).get("hooks"))
                 .iter()
-                .any(handler)
+                .any(recogniser(event))
         })
         .collect();
     ours.len() == 1 && records::go_deep_equal(ours[0], &group(matcher, command))
@@ -110,7 +110,7 @@ pub(super) fn prepare(cwd: &Path, action: &str) -> Result<(bool, String, Option<
         let hooks = hooks(&settings)?;
         let mut missing = Vec::new();
         for (event, matcher, command) in SPECS {
-            if !installed(&groups(&hooks, event)?, matcher, command) {
+            if !installed(&groups(&hooks, event)?, event, matcher, command) {
                 missing.push(event)
             }
         }
@@ -139,19 +139,34 @@ pub(super) fn prepare(cwd: &Path, action: &str) -> Result<(bool, String, Option<
     } else {
         SPECS.iter().map(|s| s.0.to_owned()).collect()
     };
+    // `lu prime` serves Missions too: --remove keeps it while `lu tickets guard` is installed.
+    let guard = hooks.iter().any(|(_, groups)| {
+        records::any_list(Some(groups)).iter().any(|g| {
+            records::any_list(records::obj(Some(g)).get("hooks"))
+                .iter()
+                .any(|h| hooks_of::tickets_guard(&command(h)))
+        })
+    });
     let mut changed = false;
     for event in events {
         let old = groups(&hooks, &event)?;
         let spec = SPECS.iter().find(|s| s.0 == event);
-        if action != "remove" && spec.is_some_and(|s| installed(&old, s.1, s.2)) {
+        if action != "remove" && spec.is_some_and(|s| installed(&old, s.0, s.1, s.2)) {
             continue;
         }
+        let drop = |h: &Value| {
+            if action == "remove" {
+                handler(h) || (!guard && hooks_of::lu_prime(&command(h)))
+            } else {
+                recogniser(&event)(h)
+            }
+        };
         let mut updated = Vec::new();
         for g in &old {
             let o = records::obj(Some(g));
             let handlers = records::any_list(o.get("hooks"));
-            let kept: Vec<_> = handlers.iter().filter(|h| !handler(h)).cloned().collect();
-            for removed in handlers.iter().filter(|h| handler(h)) {
+            let kept: Vec<_> = handlers.iter().filter(|h| !drop(h)).cloned().collect();
+            for removed in handlers.iter().filter(|h| drop(h)) {
                 let removed = records::obj(Some(removed));
                 if removed.keys().any(|k| k != "type" && k != "command") {
                     return Err(message("Refusing to discard extra fields from an Atlas hook handler; nothing was written."));
@@ -214,9 +229,128 @@ pub(super) fn prepare(cwd: &Path, action: &str) -> Result<(bool, String, Option<
             "No lu memory hooks found in Claude settings."
         }
     } else if changed {
-        "Installed Claude hooks: SessionStart `lu memory prime`, PreToolUse `lu memory hook` (file-anchored records + .luuna/atlas/expertise guard)."
+        "Installed Claude hooks: SessionStart `lu prime`, PreToolUse `lu memory hook` (file-anchored records + .luuna/atlas/expertise guard)."
     } else {
         "Claude hooks already installed."
     };
     Ok((true, text.into(), next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    const ATLAS: &str = r#"{"matcher":"Read|Edit|Write|MultiEdit|NotebookEdit|Bash","hooks":[{"type":"command","command":"lu memory hook"}]}"#;
+    const GUARD: &str = r#"{"hooks":[{"command":"lu tickets guard","type":"command"}],"matcher":"Write|Edit|MultiEdit|NotebookEdit"}"#;
+    const PRIME: &str = r#"{"matcher":"","hooks":[{"type":"command","command":"lu prime"}]}"#;
+
+    fn settings(dir: &Path, raw: &str) -> std::path::PathBuf {
+        let path = dir.join(".claude/settings.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, raw).unwrap();
+        path
+    }
+    fn value(raw: &str) -> Value {
+        crate::json::parse(raw).unwrap()
+    }
+    /// The groups of one event in a settings text.
+    fn event(raw: &str, name: &str) -> Vec<Value> {
+        let settings = value(raw);
+        let hooks = records::obj(Some(&settings)).get("hooks").cloned();
+        records::any_list(records::obj(hooks.as_ref()).get(name)).to_vec()
+    }
+    fn same(a: &[Value], b: &[Value]) -> bool {
+        records::go_deep_equal(&Value::Array(a.to_vec()), &Value::Array(b.to_vec()))
+    }
+
+    #[test]
+    fn install_writes_one_lu_prime_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = settings(
+            dir.path(),
+            r#"{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"lu memory prime"}]},{"hooks":[{"type":"command","command":"lu tickets prime --compact"},{"type":"command","command":"echo keep"}]}]}}"#,
+        );
+        let (ok, text, next) = prepare(dir.path(), "install").unwrap();
+        assert!(ok);
+        assert!(text.contains("SessionStart `lu prime`"), "{text}");
+        let next = next.unwrap();
+        assert!(same(
+            &event(&next, "SessionStart"),
+            &[
+                value(r#"{"hooks":[{"type":"command","command":"echo keep"}]}"#),
+                value(PRIME)
+            ]
+        ));
+        assert!(same(&event(&next, "PreToolUse"), &[value(ATLAS)]));
+        fs::write(&path, &next).unwrap();
+        let (ok, text, next) = prepare(dir.path(), "install").unwrap();
+        assert!(ok && next.is_none(), "{text}");
+        assert_eq!(text, "Claude hooks already installed.");
+    }
+
+    #[test]
+    fn a_group_written_by_tickets_setup_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        settings(
+            dir.path(),
+            &format!(
+                r#"{{"hooks":{{"PreToolUse":[{GUARD},{ATLAS}],"SessionStart":[{{"hooks":[{{"command":"lu prime","type":"command"}}],"matcher":""}}]}}}}"#
+            ),
+        );
+        let (ok, _, next) = prepare(dir.path(), "install").unwrap();
+        assert!(ok && next.is_none());
+        let (ok, text, _) = prepare(dir.path(), "check").unwrap();
+        assert!(ok, "{text}");
+    }
+
+    #[test]
+    fn check_requires_lu_prime() {
+        let dir = tempfile::tempdir().unwrap();
+        settings(
+            dir.path(),
+            &format!(
+                r#"{{"hooks":{{"SessionStart":[{{"matcher":"","hooks":[{{"type":"command","command":"lu memory prime"}}]}}],"PreToolUse":[{ATLAS}]}}}}"#
+            ),
+        );
+        let (ok, text, _) = prepare(dir.path(), "check").unwrap();
+        assert!(!ok);
+        assert_eq!(text, "Missing hooks for: SessionStart.");
+        settings(
+            dir.path(),
+            &format!(r#"{{"hooks":{{"SessionStart":[{PRIME}],"PreToolUse":[{ATLAS}]}}}}"#),
+        );
+        let (ok, text, _) = prepare(dir.path(), "check").unwrap();
+        assert!(ok, "{text}");
+        // Two prime hooks are one too many.
+        settings(
+            dir.path(),
+            &format!(
+                r#"{{"hooks":{{"SessionStart":[{PRIME},{{"hooks":[{{"type":"command","command":"lu tickets prime --compact"}}]}}],"PreToolUse":[{ATLAS}]}}}}"#
+            ),
+        );
+        assert!(!prepare(dir.path(), "check").unwrap().0);
+    }
+
+    #[test]
+    fn remove_keeps_lu_prime_while_the_tickets_guard_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        settings(
+            dir.path(),
+            &format!(r#"{{"hooks":{{"SessionStart":[{PRIME}],"PreToolUse":[{GUARD},{ATLAS}]}}}}"#),
+        );
+        let (ok, _, next) = prepare(dir.path(), "remove").unwrap();
+        assert!(ok);
+        let next = next.unwrap();
+        assert!(same(&event(&next, "SessionStart"), &[value(PRIME)]));
+        assert!(same(&event(&next, "PreToolUse"), &[value(GUARD)]));
+        // Without the guard, `lu prime` goes with Atlas' own hooks.
+        settings(
+            dir.path(),
+            &format!(r#"{{"hooks":{{"SessionStart":[{PRIME}],"PreToolUse":[{ATLAS}]}}}}"#),
+        );
+        let next = prepare(dir.path(), "remove").unwrap().2.unwrap();
+        assert!(same(&event(&next, "SessionStart"), &[]));
+        assert!(same(&event(&next, "PreToolUse"), &[]));
+    }
 }

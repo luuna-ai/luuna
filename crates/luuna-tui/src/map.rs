@@ -371,6 +371,20 @@ pub fn component_call(
     }
 }
 
+/// Top-level local words beside the groups (ADR 0086): each runs in the client on the current
+/// folder, with no runtime and no saved credentials, like a component verb. Word, arguments as
+/// shown in help, summary.
+pub const LOCAL: &[(&str, &str, &str)] = &[(
+    "prime",
+    " [--budget <tokens>]",
+    "Print agent context: the tickets, memory and prompts of every Luuna store in the current folder",
+)];
+
+/// The local word `word` is, if any.
+pub fn local(word: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    LOCAL.iter().find(|(w, _, _)| *w == word)
+}
+
 /// The component's help text rewritten as a `lu` page: the usage line names the lu verb, and
 /// every `luuna-<component> <command>` the map knows becomes `lu <group> <verb>`.
 pub fn component_page(
@@ -658,6 +672,19 @@ mod tests {
         assert!(component_call(&argv("tickets list")).is_none());
         assert!(component_call(&argv("tickets")).is_none());
         assert!(component_call(&argv("missions ready")).is_none());
+    }
+
+    #[test]
+    fn prime_is_a_local_word_and_nothing_else() {
+        assert_eq!(local("prime").map(|l| l.1), Some(" [--budget <tokens>]"));
+        assert!(local("tickets").is_none() && local("primes").is_none());
+        for (word, _, summary) in LOCAL {
+            assert!(group(word).is_none(), "{word} is also a group");
+            assert!(!summary.is_empty());
+        }
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert!(component_call(&argv("prime")).is_none());
+        assert!(component_call(&argv("prime --budget 5")).is_none());
     }
 
     #[test]

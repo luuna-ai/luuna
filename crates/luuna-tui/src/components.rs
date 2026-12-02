@@ -178,21 +178,24 @@ impl Runner for ComponentRunner {
     }
 }
 
-/// The agent instructions file each `onboard` writes, chosen as the components choose it.
+/// The agent instructions files each `onboard` writes, chosen as the components choose them
+/// (rule R86, ADR 0086): their names joined with " and ", and whether the first one is created.
 pub fn instructions_file(repository: &Path, exists: &dyn Fn(&Path) -> bool) -> (String, bool) {
-    for name in ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"] {
-        if exists(&repository.join(name)) {
-            return (
-                if cfg!(windows) {
-                    name.replace('/', "\\")
-                } else {
-                    name.to_string()
-                },
-                false,
-            );
-        }
-    }
-    ("CLAUDE.md".into(), true)
+    let targets =
+        crate::agent_onboarding::targets(repository, exists, &|p: &Path| std::fs::read(p));
+    let created = !exists(&crate::agent_onboarding::join(repository, targets.write[0]));
+    let names: Vec<String> = targets
+        .write
+        .iter()
+        .map(|name| {
+            if cfg!(windows) {
+                name.replace('/', "\\")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect();
+    (names.join(" and "), created)
 }
 
 #[cfg(test)]
@@ -202,6 +205,36 @@ mod tests {
     #[test]
     fn ansi_colour_codes_are_stripped() {
         assert_eq!(strip_ansi("\u{1b}[32mok\u{1b}[0m"), "ok");
+    }
+
+    #[test]
+    fn instructions_file_follows_rule_r86() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exists = |p: &Path| p.exists();
+        let missing = root.join("absent");
+        assert_eq!(
+            instructions_file(&missing, &exists),
+            ("CLAUDE.md".into(), true)
+        );
+        assert_eq!(instructions_file(root, &exists), ("CLAUDE.md".into(), true));
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("AGENTS.md".into(), false)
+        );
+        std::fs::write(root.join("CLAUDE.md"), "# Claude\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("CLAUDE.md and AGENTS.md".into(), false)
+        );
+        std::fs::write(root.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("AGENTS.md".into(), false)
+        );
+        std::fs::remove_file(root.join("AGENTS.md")).unwrap();
+        assert_eq!(instructions_file(root, &exists), ("AGENTS.md".into(), true));
     }
 
     #[test]
