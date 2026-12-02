@@ -10,7 +10,7 @@ Missions (tickets and plans), Atlas (expert memory) and Beacon (prompts) are nat
 
 ## The old names
 
-`lu missions|atlas|beacon`, the short aliases and the program names `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` were removed in [ADR 0078](decisions/0078-retire-old-component-names.md); each prints the group that replaced it. Every component job has a verb, including the agent hooks (`lu tickets guard`, `lu tickets prime --compact`, `lu memory hook`, `lu memory prime`). Hooks and CLAUDE.md or AGENTS.md sections written before that change are replaced by running `lu tickets setup claude`, `lu memory setup claude` and `lu tickets|memory|prompts onboard` again.
+`lu missions|atlas|beacon`, the short aliases and the program names `luuna-missions`, `luuna-atlas`, `luuna-beacon` and `lbc` were removed in [ADR 0078](decisions/0078-retire-old-component-names.md); each prints the group that replaced it. Every component job has a verb, including the agent hooks (`lu tickets guard`, `lu tickets prime --compact`, `lu memory hook`, `lu memory prime`). Hooks and CLAUDE.md or AGENTS.md sections written before that change are replaced by running `lu tickets setup claude`, `lu memory setup claude` and `lu tickets|memory|prompts onboard` again. Since [ADR 0086](decisions/0086-one-agent-context-and-section.md) both setups install the one `lu prime` session-start hook beside `lu tickets guard` and `lu memory hook`, replacing `lu tickets prime --compact` and `lu memory prime`, and the three `onboard` verbs write one Luuna section.
 
 ## Parity references
 

@@ -3,8 +3,11 @@ tickets (also ticket)
   tickets create           -> runtime create-ticket
   tickets show             -> runtime show-ticket
   tickets edit             -> runtime edit-ticket
+  tickets close-ticket     -> runtime close-ticket
+  tickets reopen-ticket    -> runtime reopen-ticket
   tickets source           -> runtime ticket-source
   tickets reconcile        -> runtime reconcile-ticket
+  tickets reconcile-all    -> runtime reconcile-tickets
   tickets query            -> missions list
   tickets new-issue        -> missions create
   tickets show-issue       -> missions show

@@ -107,14 +107,19 @@ pub const GROUPS: &[Group] = &[
         blurb: "Work items in the project's ticket source (Missions), with their dependencies and breakdowns.",
         aliases: &["ticket"],
         note: "<ticket> is a Luuna ticket id (lu tickets list). <issue> is the Missions id of its \
-               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>).",
+               record in .luuna/missions/ (lu tickets ready, lu tickets show-issue, or lu tickets source <ticket>). \
+               close-ticket and reopen-ticket change a <ticket> through the runtime from any folder, while close \
+               closes an <issue> in the current folder's store; reconcile-all then brings a project's tickets up to date.",
         verbs: &[
             rt("list", "tickets"),
             rt("create", "create-ticket"),
             rt("show", "show-ticket"),
             rt("edit", "edit-ticket"),
+            rt("close-ticket", "close-ticket"),
+            rt("reopen-ticket", "reopen-ticket"),
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
+            rt("reconcile-all", "reconcile-tickets"),
             missions("query", &["list"], "", "List issues with filters: status, type, label, priority, assignee"),
             missions("new-issue", &["create"], "", "Create an issue directly in the store (agents; lu tickets create goes through the runtime)"),
             missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),
@@ -399,6 +404,20 @@ pub fn component_call(
     }
 }
 
+/// Top-level local words beside the groups (ADR 0086): each runs in the client on the current
+/// folder, with no runtime and no saved credentials, like a component verb. Word, arguments as
+/// shown in help, summary.
+pub const LOCAL: &[(&str, &str, &str)] = &[(
+    "prime",
+    " [--budget <tokens>]",
+    "Print agent context: the tickets, memory and prompts of every Luuna store in the current folder",
+)];
+
+/// The local word `word` is, if any.
+pub fn local(word: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    LOCAL.iter().find(|(w, _, _)| *w == word)
+}
+
 /// The component's help text rewritten as a `lu` page: the usage line names the lu verb, and
 /// every `luuna-<component> <command>` the map knows becomes `lu <group> <verb>`.
 pub fn component_page(
@@ -670,6 +689,45 @@ mod tests {
         }
     }
 
+    /// ADR 0082: the runtime's close takes a Luuna ticket id and works from any folder; Missions
+    /// `close` keeps its word and takes an issue id in the current folder's store (ADR 0078 put
+    /// `lu tickets close <id>` into every Missions prime and onboarding text).
+    #[test]
+    fn closing_a_ticket_and_closing_an_issue_are_different_verbs() {
+        let tickets = super::group("tickets").unwrap();
+        for (word, flat) in [
+            ("close-ticket", "close-ticket"),
+            ("reopen-ticket", "reopen-ticket"),
+            ("reconcile-all", "reconcile-tickets"),
+        ] {
+            assert_eq!(
+                tickets.verb(word).unwrap().target,
+                Target::Runtime(flat),
+                "{word}"
+            );
+            let command = crate::commands::by_name(flat).unwrap();
+            assert_eq!(
+                command.args.first().map(|arg| arg.name.as_str()),
+                Some(if word == "reconcile-all" {
+                    "project"
+                } else {
+                    "ticket"
+                })
+            );
+        }
+        assert!(matches!(
+            tickets.verb("close").unwrap().target,
+            Target::Component { component: "missions", head, tail: &[] } if head == ["close"]
+        ));
+        assert!(tickets.verb("reopen").is_none());
+        for name in ["close-ticket", "<ticket>", "<issue>", "reconcile-all"] {
+            assert!(tickets.note.contains(name), "{name}");
+        }
+        assert!(crate::commands::by_name("close-ticket")
+            .and_then(|command| command.detail.as_deref())
+            .is_some_and(|detail| detail.contains("lu tickets close closes an <issue>")));
+    }
+
     #[test]
     fn a_default_verb_is_one_of_its_groups_runtime_verbs() {
         for g in GROUPS {
@@ -697,6 +755,19 @@ mod tests {
         assert!(component_call(&argv("tickets list")).is_none());
         assert!(component_call(&argv("tickets")).is_none());
         assert!(component_call(&argv("missions ready")).is_none());
+    }
+
+    #[test]
+    fn prime_is_a_local_word_and_nothing_else() {
+        assert_eq!(local("prime").map(|l| l.1), Some(" [--budget <tokens>]"));
+        assert!(local("tickets").is_none() && local("primes").is_none());
+        for (word, _, summary) in LOCAL {
+            assert!(group(word).is_none(), "{word} is also a group");
+            assert!(!summary.is_empty());
+        }
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert!(component_call(&argv("prime")).is_none());
+        assert!(component_call(&argv("prime --budget 5")).is_none());
     }
 
     #[test]

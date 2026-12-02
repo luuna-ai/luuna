@@ -2200,8 +2200,8 @@ async fn run(
         for registration in &targets {
             let root = registration.get("local_path").js();
             let root_path = PathBuf::from(&root);
-            // `--agents codex` alone: the components write their sections to an existing
-            // instructions file, else CLAUDE.md, and Codex reads AGENTS.md (ADR 0085).
+            // `--agents codex` alone: the components write the Luuna section to the files
+            // rule R86 picks, else CLAUDE.md, and Codex reads AGENTS.md (ADR 0085, 0086).
             if agents == Some((false, true))
                 && !["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"]
                     .iter()

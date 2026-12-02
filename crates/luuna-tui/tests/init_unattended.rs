@@ -575,16 +575,23 @@ async fn codex_alone_writes_agents_md_and_the_codex_hook() {
     assert_eq!(outcome.code, 0, "{}", ui.lines());
     assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
     let root = PathBuf::from(&root);
+    // Missions, Atlas, Beacon and the Codex setup all write the one Luuna section (ADR 0086).
     let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
-    for section in [
+    assert_eq!(
+        agents.matches("<!-- luuna:start -->").count(),
+        1,
+        "{agents}"
+    );
+    assert_eq!(agents.matches("<!-- luuna:end -->").count(), 1, "{agents}");
+    for old in [
         "<!-- missions:start -->",
         "<!-- luuna-atlas:start -->",
         "<!-- luuna-beacon:start -->",
     ] {
-        assert!(agents.contains(section), "{section} in\n{agents}");
+        assert!(!agents.contains(old), "{old} in\n{agents}");
     }
     let codex = std::fs::read_to_string(root.join(".codex/config.toml")).unwrap();
-    assert!(codex.contains("command = \"lu memory prime\""), "{codex}");
+    assert!(codex.contains("command = \"lu prime\""), "{codex}");
     assert!(!root.join("CLAUDE.md").exists());
     assert!(!root.join(".claude").exists());
     for store in ["missions", "atlas", "beacon"] {

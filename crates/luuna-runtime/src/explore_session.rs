@@ -512,13 +512,17 @@ fn record_tool(
 }
 
 /// Keep an explorer output the runtime rejected as a private run artifact
-/// (`explorer-<repository>-<area>.stdout`, served by the artifact route).
+/// (`explorer-<repository>-<area>.stdout`, 0600 in a 0700 folder, served by
+/// the authenticated artifact route): bounded, with every line a credential
+/// rule recognises redacted, and the digest of exactly what is kept.
 fn keep_rejected(
     state: &AppState,
     exploration_id: &str,
     explorer_id: &str,
     output: &str,
+    secrets: &[String],
 ) -> Option<RejectedOutput> {
+    let output = schema::redact_rejected(output, secrets);
     let directory = crate::baselines::artifact_dir(state, exploration_id);
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -888,7 +892,7 @@ async fn explore(
     // The final message is untrusted data: validated in full or dropped.
     let rejected = |record: ExplorerRecord, reason: String, output: &str| {
         let mut record = record;
-        let kept = keep_rejected(state, id, &record.id, output);
+        let kept = keep_rejected(state, id, &record.id, output, secrets);
         let _ = state.event(
             id,
             "explorer.output_rejected",

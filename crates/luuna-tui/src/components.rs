@@ -178,21 +178,24 @@ impl Runner for ComponentRunner {
     }
 }
 
-/// The agent instructions file each `onboard` writes, chosen as the components choose it.
+/// The agent instructions files each `onboard` writes, chosen as the components choose them
+/// (rule R86, ADR 0086): their names joined with " and ", and whether the first one is created.
 pub fn instructions_file(repository: &Path, exists: &dyn Fn(&Path) -> bool) -> (String, bool) {
-    for name in ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"] {
-        if exists(&repository.join(name)) {
-            return (
-                if cfg!(windows) {
-                    name.replace('/', "\\")
-                } else {
-                    name.to_string()
-                },
-                false,
-            );
-        }
-    }
-    ("CLAUDE.md".into(), true)
+    let targets =
+        crate::agent_onboarding::targets(repository, exists, &|p: &Path| std::fs::read(p));
+    let created = !exists(&crate::agent_onboarding::join(repository, targets.write[0]));
+    let names: Vec<String> = targets
+        .write
+        .iter()
+        .map(|name| {
+            if cfg!(windows) {
+                name.replace('/', "\\")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect();
+    (names.join(" and "), created)
 }
 
 #[cfg(test)]
@@ -202,6 +205,110 @@ mod tests {
     #[test]
     fn ansi_colour_codes_are_stripped() {
         assert_eq!(strip_ansi("\u{1b}[32mok\u{1b}[0m"), "ok");
+    }
+
+    #[test]
+    fn instructions_file_follows_rule_r86() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let exists = |p: &Path| p.exists();
+        let missing = root.join("absent");
+        assert_eq!(
+            instructions_file(&missing, &exists),
+            ("CLAUDE.md".into(), true)
+        );
+        assert_eq!(instructions_file(root, &exists), ("CLAUDE.md".into(), true));
+        std::fs::write(root.join("AGENTS.md"), "# Agents\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("AGENTS.md".into(), false)
+        );
+        std::fs::write(root.join("CLAUDE.md"), "# Claude\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("CLAUDE.md and AGENTS.md".into(), false)
+        );
+        std::fs::write(root.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+        assert_eq!(
+            instructions_file(root, &exists),
+            ("AGENTS.md".into(), false)
+        );
+        std::fs::remove_file(root.join("AGENTS.md")).unwrap();
+        assert_eq!(instructions_file(root, &exists), ("AGENTS.md".into(), true));
+    }
+
+    #[test]
+    fn only_the_verbs_that_read_stdin_wait_for_it() {
+        let yes: &[(&str, &[&str])] = &[
+            ("missions", &["guard"]),
+            ("atlas", &["hook"]),
+            (
+                "atlas",
+                &["record", "d", "--type", "convention", "--stdin", "--json"],
+            ),
+            ("missions", &["plan", "submit", "x", "--plan", "-"]),
+            ("missions", &["plan", "submit", "x", "--plan=-", "--json"]),
+            ("atlas", &["delete-domain", "d"]),
+            ("atlas", &["compact", "--auto"]),
+        ];
+        let no: &[(&str, &[&str])] = &[
+            ("atlas", &["setup", "codex", "--check"]),
+            ("atlas", &["status"]),
+            ("atlas", &["prime"]),
+            ("atlas", &["record", "d", "--type", "convention", "content"]),
+            ("atlas", &["record", "d", "--", "--stdin"]),
+            ("missions", &["plan", "submit", "x", "--plan", "plan.json"]),
+            ("missions", &["plan", "show", "x"]),
+            ("missions", &["ready"]),
+            ("missions", &["prime", "--compact"]),
+            ("atlas", &["guard"]),
+            ("missions", &["hook"]),
+            ("beacon", &["list"]),
+            ("beacon", &["import", "-"]),
+            ("atlas", &["delete-domain", "d", "--yes"]),
+            ("atlas", &["delete-domain", "d", "--dry-run"]),
+            ("atlas", &["delete-domain", "d", "--json"]),
+            ("atlas", &["compact", "--analyze"]),
+            ("atlas", &["compact", "--auto", "--analyze"]),
+            ("atlas", &["compact", "--auto", "--yes"]),
+            ("atlas", &["compact", "--auto", "--dry-run"]),
+            ("atlas", &["compact", "--apply", "--records", "a,b"]),
+            ("atlas", &["--help"]),
+            ("missions", &[]),
+        ];
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (c, a) in yes {
+            assert!(reads_stdin(c, &argv(a)), "{c} {a:?} should read stdin");
+        }
+        for (c, a) in no {
+            assert!(!reads_stdin(c, &argv(a)), "{c} {a:?} must not read stdin");
+        }
+    }
+
+    #[test]
+    fn every_verb_documented_as_reading_stdin_reads_it() {
+        use crate::map::{component_argv, Target, GROUPS};
+        let mut found = 0;
+        for group in GROUPS {
+            for verb in group.verbs {
+                if let Target::Component {
+                    component,
+                    head,
+                    tail,
+                } = &verb.target
+                {
+                    if verb.summary.contains("stdin") {
+                        found += 1;
+                        assert!(
+                            reads_stdin(component, &component_argv(head, tail, &[])),
+                            "{} documents stdin but reads none",
+                            verb.word
+                        );
+                    }
+                }
+            }
+        }
+        assert!(found >= 2, "found {found}");
     }
 }
 
@@ -269,15 +376,43 @@ pub fn hook_program(name: &str) -> bool {
     )
 }
 
-/// Native CLI streams preserve bytes, stderr and exit status, including piped stdin.
+/// One byte past the components' 4 MiB input limit, so oversized input is refused, never cut.
+const STDIN_LIMIT: u64 = 4 * 1024 * 1024 + 1;
+
+/// Whether a component command reads its standard input. Only these wait for piped input; every
+/// other command runs with empty input, so a caller whose stdin is an open pipe that never closes
+/// (an agent tool, a task runner, an editor task) cannot hang it.
+pub fn reads_stdin(component: &str, args: &[String]) -> bool {
+    let options = &args[..args.iter().position(|a| a == "--").unwrap_or(args.len())];
+    let has = |flag: &str| options.iter().any(|a| a == flag);
+    // delete-domain and compact --auto ask "(y/N)" and read the answer unless one of these skips it.
+    let asks = !has("--yes") && !has("--dry-run") && !has("--json");
+    match (component, options.first().map(String::as_str)) {
+        ("missions", Some("guard")) | ("atlas", Some("hook")) => true,
+        ("missions", Some("plan")) => {
+            options.get(1).is_some_and(|s| s == "submit")
+                && (has("--plan=-") || options.windows(2).any(|w| w[0] == "--plan" && w[1] == "-"))
+        }
+        ("atlas", Some("record")) => has("--stdin"),
+        ("atlas", Some("delete-domain")) => asks,
+        ("atlas", Some("compact")) => asks && has("--auto") && !has("--analyze"),
+        _ => false,
+    }
+}
+
+/// Native CLI streams preserve bytes, stderr and exit status; piped stdin reaches only the
+/// commands that read it (`reads_stdin`).
 pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     use std::io::{IsTerminal, Read, Write};
     let result = async {
+        let args = if args.is_empty() {
+            vec!["--help".into()]
+        } else {
+            args.to_vec()
+        };
         let mut input = Vec::new();
-        if !std::io::stdin().is_terminal() {
-            std::io::stdin()
-                .take(4 * 1024 * 1024 + 1)
-                .read_to_end(&mut input)?;
+        if reads_stdin(name, &args) && !std::io::stdin().is_terminal() {
+            std::io::stdin().take(STDIN_LIMIT).read_to_end(&mut input)?;
         }
         let cwd = std::env::current_dir()?;
         let env = std::env::vars()
@@ -285,11 +420,6 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
                 !k.eq_ignore_ascii_case("LUUNA_API_TOKEN") && !k.eq_ignore_ascii_case("LUUNA_URL")
             })
             .collect();
-        let args = if args.is_empty() {
-            vec!["--help".into()]
-        } else {
-            args.to_vec()
-        };
         let out = match name {
             "atlas" => luuna_components::run_atlas_native(&cwd, &args, env, input)
                 .await

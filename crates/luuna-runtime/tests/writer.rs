@@ -439,10 +439,15 @@ async fn an_approved_writer_changes_only_its_worktree_and_records_a_candidate() 
         .ends_with("luuna-scope-guard.js"));
     let worktree = PathBuf::from(spawned["payload"]["scope"]["root"].as_str().unwrap());
     assert_eq!(fixture["payload"]["scope"]["paths"], json!(["src"]));
+    // Agents are given the real path of their worktree (agent_sandbox::real_path)
+    // and the temporary folder can be a link (/var -> /private/var on macOS):
+    // compare where both actually are.
+    let real_root = harness.root.canonicalize().unwrap();
     assert!(
-        worktree.starts_with(&harness.root),
-        "{}",
-        worktree.display()
+        worktree.canonicalize().unwrap().starts_with(&real_root),
+        "{} is not inside {}",
+        worktree.display(),
+        real_root.display()
     );
     // The synthetic writer writes through Python text mode, which emits CRLF on Windows.
     assert_eq!(

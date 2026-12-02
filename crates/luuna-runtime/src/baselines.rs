@@ -1,7 +1,10 @@
 //! M2b: run a repository's confirmed check recipes as a supervised baseline and
 //! persist deterministic evidence bound to the manifest, commit, tree and host.
 //! A baseline is a run: it shares creation, events, replay, SSE, cancellation
-//! and restart interruption with every other run the runtime owns.
+//! and restart interruption with every other run the runtime owns. A checkout
+//! with changes outside `.luuna/` is not its commit, so its checks run in a
+//! temporary Luuna-owned worktree at HEAD and the checkout is never touched
+//! (ADR 0084).
 use crate::{internal, not_found, ApiError, AppState};
 use axum::{
     extract::{Path, State},
@@ -29,6 +32,12 @@ const MAX_OUTPUT_EVENTS: usize = 200;
 const MAX_ARTIFACT_RESPONSE: usize = 16 * 1024 * 1024;
 /// Dirty paths named in a blocked baseline's reason; the event keeps the full recorded list.
 const NAMED_DIRTY_PATHS: usize = 5;
+/// The private folder that holds baselines' temporary worktrees, apart from
+/// writer worktrees: nothing in it outlives its run (ADR 0084).
+const BASELINE_WORKTREES: &str = "baseline-worktrees";
+/// Appended to a worktree baseline that failed or was blocked for a reason
+/// other than drift, since the checkout's own files may be what it lacked.
+const WORKTREE_NOTE: &str = "the checks ran in a temporary Luuna-owned worktree at the recorded commit because the checkout has changes outside .luuna/, so files Git does not track (installed dependencies, .env files, build caches) and submodule contents were not there; if the checks need them, run lu repos tidy --stash and start the baseline again to run it in the checkout (lu repos tidy --restore brings the changes back)";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,7 +63,8 @@ fn project_not_found() -> ApiError {
 }
 
 /// Every baseline of the project, newest first. A blocked baseline that shows
-/// no usable testing setup carries the `prerequisite` offer (ADR 0022).
+/// no usable testing setup carries the `prerequisite` offer (ADR 0022), and
+/// each baseline says where its checks ran as `checkout` (ADR 0084).
 pub async fn list_baselines(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -73,14 +83,31 @@ pub async fn list_baselines(
         .into_iter()
         .map(|evidence| {
             let prerequisite = evidence.testing_prerequisite();
+            let checkout = recorded_checkout(&store, &evidence.run_id);
             let mut view = serde_json::to_value(evidence).map_err(internal)?;
             if let Some(prerequisite) = prerequisite {
                 view["prerequisite"] = serde_json::to_value(prerequisite).map_err(internal)?;
+            }
+            if let Some(checkout) = checkout {
+                view["checkout"] = checkout;
             }
             Ok(view)
         })
         .collect::<Result<Vec<_>, ApiError>>()
         .map(Json)
+}
+
+/// Where a baseline's checks ran, as its `baseline.started` event recorded
+/// it; `None` for a baseline recorded before ADR 0084 or an unreadable stream.
+fn recorded_checkout(store: &Store, run_id: &str) -> Option<serde_json::Value> {
+    store
+        .events_page(run_id, 0, None, 20)
+        .ok()?
+        .into_iter()
+        .find(|event| event.event_type == "baseline.started")?
+        .payload
+        .get("checkout")
+        .cloned()
 }
 
 /// The settled baseline's prerequisite offer, recorded durably on the run as
@@ -234,12 +261,16 @@ struct BaselineJob {
     required: Vec<String>,
 }
 
+/// A recipe's command in `root`: the registered checkout, or the baseline's
+/// temporary worktree when the checkout has changes (ADR 0084).
 fn spec_for(
-    job: &BaselineJob,
+    root: &std::path::Path,
     recipe: &ManifestCheck,
     artifact_dir: &std::path::Path,
 ) -> CommandSpec {
-    recipe_spec(&job.registration.local_path, recipe, artifact_dir)
+    let mut spec = recipe_spec(&root.to_string_lossy(), recipe, artifact_dir);
+    spec.repository_root = root.to_path_buf();
+    spec
 }
 
 pub(crate) fn recipe_spec(
@@ -359,6 +390,21 @@ pub(crate) fn reap_orphaned_checks(store: &mut Store) -> luuna_storage::Result<(
 /// files alone are often output an earlier check wrote; Git-ignored files
 /// never count, so ignoring them resolves the block. `.luuna/` never counts.
 fn dirty_checkout_reason(dirty: &DirtyState) -> String {
+    let named = named_paths(dirty);
+    if dirty.staged + dirty.unstaged + dirty.conflicted == 0 {
+        return format!(
+            "checkout is not at an exact commit: {} untracked path(s) ({named}); untracked files block a baseline even when an earlier check wrote them (build output, caches, reports): add them to .gitignore, since Git-ignored files never block a baseline, or run lu repos tidy --ignore-untracked to ignore them in this checkout only",
+            dirty.untracked
+        );
+    }
+    format!(
+        "checkout is not at an exact commit: {} staged, {} unstaged, {} untracked and {} conflicted paths ({named}); commit your changes, or run lu repos tidy --stash to set them aside in a named stash (lu repos tidy --restore brings them back)",
+        dirty.staged, dirty.unstaged, dirty.untracked, dirty.conflicted
+    )
+}
+
+/// The first recorded dirty paths, for a reason; the event keeps them all.
+fn named_paths(dirty: &DirtyState) -> String {
     let mut named = dirty
         .paths
         .iter()
@@ -370,16 +416,289 @@ fn dirty_checkout_reason(dirty: &DirtyState) -> String {
     if more > 0 || dirty.truncated {
         named.push_str(", and more");
     }
-    if dirty.staged + dirty.unstaged + dirty.conflicted == 0 {
-        return format!(
-            "checkout is not at an exact commit: {} untracked path(s) ({named}); untracked files block a baseline even when an earlier check wrote them (build output, caches, reports): add them to .gitignore, since Git-ignored files never block a baseline, or run lu repos tidy --ignore-untracked to ignore them in this checkout only",
-            dirty.untracked
-        );
+    named
+}
+
+/// Where a baseline's temporary worktree lives: a private folder per run,
+/// apart from writer worktrees, which restart recovery empties (ADR 0084).
+fn baseline_worktree_path(state: &AppState, run_id: &str, repository_id: &str) -> PathBuf {
+    state
+        .config
+        .data_dir
+        .join(BASELINE_WORKTREES)
+        .join(run_id)
+        .join(repository_id)
+}
+
+/// Create a baseline's detached worktree at `commit` with the writer's own
+/// creation (filters disabled, absolute gitfile, no submodules, binding and
+/// HEAD verified). On failure whatever was created is removed as far as it
+/// can be, and the error is returned for the blocked reason.
+async fn create_baseline_worktree(
+    state: &AppState,
+    root: &std::path::Path,
+    worktree: &std::path::Path,
+    commit: &str,
+) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    format!(
-        "checkout is not at an exact commit: {} staged, {} unstaged, {} untracked and {} conflicted paths ({named}); commit your changes, or run lu repos tidy --stash to set them aside in a named stash (lu repos tidy --restore brings them back)",
-        dirty.staged, dirty.unstaged, dirty.untracked, dirty.conflicted
-    )
+    let created = match worktree.parent().map(|run_dir| builder.create(run_dir)) {
+        Some(Ok(())) => state
+            .git
+            .add_detached_worktree(root, worktree, commit)
+            .await
+            .map_err(|error| error.to_string()),
+        Some(Err(error)) => Err(format!("cannot create its private folder: {error}")),
+        None => Err("the worktree path has no parent folder".to_owned()),
+    };
+    if created.is_err() {
+        let _ = remove_baseline_worktree(state, root, worktree).await;
+    }
+    created
+}
+
+/// Remove a baseline's temporary worktree: through Git first, then, when Git
+/// cannot, by removing the files and Git's record of them directly. The
+/// run's folder goes too once it is empty.
+async fn remove_baseline_worktree(
+    state: &AppState,
+    root: &std::path::Path,
+    worktree: &std::path::Path,
+) -> Result<(), String> {
+    let removed = match state.git.remove_worktree(root, worktree).await {
+        // Anything Git left behind goes too; nothing left is nothing to do.
+        Ok(()) => remove_owned_worktree(worktree),
+        Err(git) => remove_owned_worktree(worktree).map_err(|error| format!("{git}; {error}")),
+    };
+    if let Some(run_dir) = worktree.parent() {
+        let _ = std::fs::remove_dir(run_dir);
+    }
+    removed
+}
+
+/// Remove one entry of the baseline worktree folder without Git. A file or a
+/// symbolic link is removed itself and never followed. A real directory is
+/// removed with, when its gitfile and Git's administrative entry name each
+/// other (`luuna_git::worktree_binding`), that entry, so Git no longer lists
+/// the worktree; an entry that cannot be verified is left for `git worktree
+/// prune`.
+fn remove_owned_worktree(worktree: &std::path::Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let gone = |error: &std::io::Error| {
+        matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    };
+    let metadata = match std::fs::symlink_metadata(worktree) {
+        Ok(metadata) => metadata,
+        Err(error) if gone(&error) => return Ok(()),
+        Err(error) => return Err(format!("cannot read the worktree folder: {error}")),
+    };
+    if !metadata.is_dir() {
+        return std::fs::remove_file(worktree)
+            .or_else(|_| std::fs::remove_dir(worktree))
+            .map_err(|error| format!("cannot remove the worktree entry: {error}"));
+    }
+    let binding = luuna_git::worktree_binding(worktree).ok();
+    match std::fs::remove_dir_all(worktree) {
+        Err(error) if !gone(&error) => {
+            return Err(format!("cannot remove the worktree's files: {error}"));
+        }
+        _ => {}
+    }
+    if let Some(binding) = binding {
+        match std::fs::remove_dir_all(&binding.git_dir) {
+            Err(error) if !gone(&error) => {
+                return Err(format!(
+                    "cannot remove Git's record of the worktree: {error}"
+                ));
+            }
+            _ => {}
+        }
+        // Git removes its `worktrees` folder once the last entry is gone.
+        let _ = std::fs::remove_dir(binding.common_dir.join("worktrees"));
+    }
+    Ok(())
+}
+
+/// Startup recovery (ADR 0084), after the owner lock, the orphan reaping and
+/// the interruption of active runs, before any work is admitted. A runtime
+/// that stopped before a baseline settled can leave its temporary worktree,
+/// and nothing in the baseline worktree folder outlives its run, so all of it
+/// is removed; the run, when it exists, records `baseline.worktree.removed`
+/// or `baseline.worktree.cleanup_failed`. Writer worktrees are never touched,
+/// and nothing here fails startup.
+pub(crate) fn remove_stale_baseline_worktrees(data_dir: &std::path::Path, store: &mut Store) {
+    let folder = data_dir.join(BASELINE_WORKTREES);
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|metadata| metadata.is_dir()) {
+        return;
+    }
+    let runs = match std::fs::read_dir(&folder) {
+        Ok(runs) => runs,
+        Err(error) => {
+            eprintln!("luuna-runtime: cannot read the baseline worktree folder: {error}");
+            return;
+        }
+    };
+    for run in runs.flatten() {
+        let run_dir = run.path();
+        let run_id = run.file_name().to_string_lossy().into_owned();
+        if !run.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if let Err(error) = remove_owned_worktree(&run_dir) {
+                eprintln!("luuna-runtime: cannot remove a stray baseline worktree entry: {error}");
+            }
+            continue;
+        }
+        let worktrees = match std::fs::read_dir(&run_dir) {
+            Ok(worktrees) => worktrees.flatten().collect::<Vec<_>>(),
+            Err(error) => {
+                eprintln!(
+                    "luuna-runtime: cannot read the baseline worktrees of run {run_id}: {error}"
+                );
+                continue;
+            }
+        };
+        let recorded = store.get_run(&run_id).ok().flatten().is_some();
+        for worktree in worktrees {
+            let path = worktree.path();
+            let repository_id = worktree.file_name().to_string_lossy().into_owned();
+            let path_text = path.to_string_lossy().into_owned();
+            let (kind, payload) = match remove_owned_worktree(&path) {
+                Ok(()) => (
+                    "baseline.worktree.removed",
+                    json!({"repository_id": repository_id, "path": path_text, "by": "restart"}),
+                ),
+                Err(reason) => {
+                    eprintln!(
+                        "luuna-runtime: cannot remove the baseline worktree of run {run_id}: {reason}"
+                    );
+                    (
+                        "baseline.worktree.cleanup_failed",
+                        json!({"repository_id": repository_id, "path": path_text, "by": "restart", "reason": reason}),
+                    )
+                }
+            };
+            if recorded {
+                if let Err(error) = store.append_event(&run_id, kind, payload) {
+                    eprintln!("luuna-runtime: cannot record {kind} on run {run_id}: {error}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&run_dir);
+    }
+}
+
+/// Remove a baseline's temporary worktree before its run settles, and record
+/// the outcome on the run. A worktree that cannot be removed is left for
+/// restart recovery.
+async fn release_baseline_worktree(
+    state: &AppState,
+    job: &BaselineJob,
+    root: &std::path::Path,
+    worktree: Option<&std::path::Path>,
+) {
+    let Some(worktree) = worktree else {
+        return;
+    };
+    let path = worktree.to_string_lossy();
+    let repository_id = &job.registration.repository_id;
+    let _ = match remove_baseline_worktree(state, root, worktree).await {
+        Ok(()) => state.event(
+            &job.run_id,
+            "baseline.worktree.removed",
+            json!({"repository_id": repository_id, "path": path, "by": "baseline"}),
+        ),
+        Err(error) => state.event(
+            &job.run_id,
+            "baseline.worktree.cleanup_failed",
+            json!({"repository_id": repository_id, "path": path, "by": "baseline", "reason": format!("{error}; restart recovery removes it")}),
+        ),
+    };
+}
+
+/// Whether a worktree baseline's pass is still evidence for the recorded
+/// commit once its checks finished: the worktree is still bound to the
+/// registered repository, at that commit, with that tree and no tracked
+/// change, and the registered repository keeps its identity. The developer's
+/// own HEAD and files are theirs to change meanwhile, and untracked output
+/// in the worktree is discarded with it.
+async fn worktree_drift(
+    state: &AppState,
+    job: &BaselineJob,
+    root: &std::path::Path,
+    worktree: &std::path::Path,
+    identity: &BaselineIdentity,
+) -> Option<String> {
+    if let Err(error) = state.git.verify_worktree_binding(root, worktree).await {
+        return Some(format!(
+            "the worktree's repository metadata changed while checks ran: {error}"
+        ));
+    }
+    match state.git.head_commit(worktree).await {
+        Err(error) => {
+            return Some(format!(
+                "the worktree could not be re-inspected after the checks: {error}"
+            ))
+        }
+        Ok(after) if after != identity.commit => {
+            return Some(format!(
+                "HEAD moved from {} to {after} while checks ran",
+                identity.commit
+            ))
+        }
+        Ok(_) => {}
+    }
+    if let Err(error) = state
+        .git
+        .verify_candidate(worktree, &identity.commit, &identity.tree)
+        .await
+    {
+        let paths = state
+            .git
+            .tracked_changes(worktree)
+            .await
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return Some(format!(
+                "tracked files were modified while checks ran: {error}"
+            ));
+        }
+        let mut named = paths
+            .iter()
+            .take(NAMED_DIRTY_PATHS)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if paths.len() > NAMED_DIRTY_PATHS {
+            named.push_str(", and more");
+        }
+        return Some(format!(
+            "tracked files were modified while checks ran: {} path(s) ({named})",
+            paths.len()
+        ));
+    }
+    match state.git.inspect(root).await {
+        Ok(after) => job
+            .registration
+            .observation
+            .identity
+            .matches(&after.identity)
+            .err()
+            .map(|error| {
+                crate::projects::identity_changed(
+                    &job.manifest.manifest.id,
+                    &job.registration.repository_id,
+                    error,
+                )
+                .1
+            }),
+        Err(error) => Some(format!(
+            "repository could not be re-inspected after the checks: {error}"
+        )),
+    }
 }
 
 /// Settle a baseline the worker is finishing or can no longer complete. A
@@ -548,9 +867,11 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
 
     // A baseline binds to an exact commit; a dirty checkout is not that commit.
     // Luuna's own `.luuna/` store is not code a check reads, so its changes
-    // never count (ADR 0079). Decided before any probe so nothing
-    // repository-controlled runs for a checkout or profile the baseline would
-    // refuse anyway.
+    // never count (ADR 0079). The checks of a checkout with other changes run
+    // in a temporary Luuna-owned worktree at HEAD instead, and the checkout
+    // is never touched (ADR 0084). Refusals are decided before any probe or
+    // worktree so nothing repository-controlled runs for a baseline that is
+    // refused anyway.
     let code_dirty = if observation.dirty.is_clean() {
         observation.dirty.clone()
     } else {
@@ -566,21 +887,65 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             }
         }
     };
-    let blocked_reason = if job.execution == ExecutionProfile::Container {
+    let mut blocked_reason = if job.execution == ExecutionProfile::Container {
         Some(
             "container execution profile is not implemented; only native execution runs".to_owned(),
         )
-    } else if !code_dirty.is_clean() {
-        Some(dirty_checkout_reason(&code_dirty))
     } else if job.required.is_empty() {
         Some("manifest declares no required check for this repository".to_owned())
     } else {
         None
     };
+    let mut worktree = None;
+    if blocked_reason.is_none() && !code_dirty.is_clean() {
+        let path = baseline_worktree_path(&state, &job.run_id, &job.registration.repository_id);
+        match create_baseline_worktree(&state, &root, &path, &identity.commit).await {
+            Ok(()) => {
+                let _ = state.event(
+                    &job.run_id,
+                    "baseline.worktree.created",
+                    json!({"repository_id": identity.repository_id, "path": path.to_string_lossy(), "commit": identity.commit}),
+                );
+                worktree = Some(path);
+            }
+            // What genuinely needs the checkout keeps the ADR 0079 refusal.
+            Err(error) => {
+                blocked_reason = Some(format!(
+                    "{}; a temporary Luuna-owned worktree at {} could not be created for the baseline: {error}",
+                    dirty_checkout_reason(&code_dirty),
+                    identity.commit
+                ));
+            }
+        }
+    }
+    let checks_root = worktree.clone().unwrap_or_else(|| root.clone());
+    let checkout = match (&worktree, &blocked_reason) {
+        (Some(_), _) => json!({
+            "kind": "luuna_worktree",
+            "reason": format!(
+                "the checkout has {} staged, {} unstaged, {} untracked and {} conflicted paths outside .luuna/ ({}), so the checks ran in a temporary Luuna-owned worktree at {}; the checkout was not touched",
+                code_dirty.staged, code_dirty.unstaged, code_dirty.untracked, code_dirty.conflicted, named_paths(&code_dirty), identity.commit
+            ),
+            "developer_changes": code_dirty,
+        }),
+        (None, Some(reason)) => {
+            let mut checkout = json!({"kind": "none", "reason": reason});
+            if !code_dirty.is_clean() {
+                checkout["developer_changes"] = json!(code_dirty);
+            }
+            checkout
+        }
+        (None, None) => json!({
+            "kind": "developer_checkout",
+            "reason": "the checkout had no changes outside .luuna/, so the checks ran in it",
+        }),
+    };
 
     // Probe every recipe, but bind the aggregate to required checks only so
     // optional checks do not change scheduling's environment identity. It is fixed
-    // before any command runs.
+    // before any command runs. The probes read the registered checkout even
+    // when the checks run in a worktree: scheduling recomputes the fingerprint
+    // there and requires it to be equal.
     let artifacts = artifact_dir(&state, &job.run_id);
     let mut parts = Vec::new();
     let probed: &[ManifestCheck] = if blocked_reason.is_none() {
@@ -591,7 +956,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     for recipe in probed {
         let part = match state
             .executor
-            .probe(&spec_for(&job, recipe, &artifacts))
+            .probe(&spec_for(&root, recipe, &artifacts))
             .await
         {
             Probe::Resolved { fingerprint, .. } => fingerprint,
@@ -623,6 +988,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
         .map_err(|_| "store poisoned".to_owned())
         .and_then(|mut store| store.start_baseline(&evidence).map_err(|e| e.to_string()))
     {
+        release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
         fail(&state, format!("cannot persist baseline: {error}"), None);
         return;
     }
@@ -639,9 +1005,12 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             "environment_fingerprint": environment_fingerprint,
             "required_checks": job.required,
             "recipes": job.recipes.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            "checkout": checkout,
         }),
     );
 
+    // A blocked baseline never has a worktree: every refusal is decided
+    // before one is created, and a failed creation is itself the refusal.
     if let Some(reason) = blocked_reason {
         let _ = settle_baseline(&state, &baseline_id, BaselineStatus::Blocked, Some(&reason)).await;
         let _ = state.event(
@@ -660,7 +1029,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             cancelled = true;
             break;
         }
-        let spec = spec_for(&job, recipe, &artifacts);
+        let spec = spec_for(&checks_root, recipe, &artifacts);
         let mut command = vec![spec.executable.clone()];
         command.extend(spec.args.iter().cloned());
         let _ = state.event(
@@ -681,6 +1050,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
                 let _ =
                     settle_baseline(&state, &baseline_id, BaselineStatus::Failed, Some(&reason))
                         .await;
+                release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
                 fail(&state, reason, Some(BaselineStatus::Failed));
                 return;
             }
@@ -729,6 +1099,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             let reason = format!("cannot persist check result: {error}");
             let _ =
                 settle_baseline(&state, &baseline_id, BaselineStatus::Failed, Some(&reason)).await;
+            release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
             fail(&state, reason, Some(BaselineStatus::Failed));
             return;
         }
@@ -766,9 +1137,15 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     };
     // Checks ran against the working tree. A pass is evidence for the recorded
     // commit only if the checkout is still that commit, clean, with the same
-    // identity, once every check has finished.
+    // identity, once every check has finished. In a worktree baseline the
+    // worktree is what must still be that commit (ADR 0084).
     let mut drift = None;
-    if status == BaselineStatus::Passed {
+    if let (BaselineStatus::Passed, Some(worktree)) = (status, &worktree) {
+        drift = worktree_drift(&state, &job, &root, worktree, &identity).await;
+        if drift.is_some() {
+            status = BaselineStatus::Failed;
+        }
+    } else if status == BaselineStatus::Passed {
         match state.git.inspect(&root).await {
             Ok(after) => {
                 // `.luuna/` changes made while checks ran leave the code as
@@ -830,8 +1207,16 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             status = BaselineStatus::Failed;
         }
     }
+    let drifted = drift.is_some();
+    let changed = if worktree.is_some() {
+        "Luuna-owned worktree"
+    } else {
+        "checkout"
+    };
     let reason = match status {
-        _ if drift.is_some() => drift.map(|d| format!("checkout changed during the baseline: {d}")),
+        _ if drift.is_some() => {
+            drift.map(|d| format!("{changed} changed during the baseline: {d}"))
+        }
         BaselineStatus::Passed => None,
         BaselineStatus::Cancelled => {
             Some("cancelled before every required check finished".to_owned())
@@ -858,12 +1243,21 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
                 .join("; "),
         ),
     };
+    // The checkout's own untracked files may be what a worktree baseline
+    // lacked; tidy runs the next one in the checkout itself (ADR 0079).
+    let reason = match status {
+        BaselineStatus::Failed | BaselineStatus::Blocked if worktree.is_some() && !drifted => {
+            reason.map(|reason| format!("{reason}; {WORKTREE_NOTE}"))
+        }
+        _ => reason,
+    };
     let finished = settle_baseline(&state, &baseline_id, status, reason.as_deref()).await;
     let _ = state.event(
         &job.run_id,
         "baseline.finished",
         json!({"baseline_id": baseline_id, "status": status, "reason": reason, "results": results.len()}),
     );
+    release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
     match (finished, status) {
         (Err(error), _) => fail(
             &state,
@@ -871,10 +1265,15 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             Some(status),
         ),
         (Ok(_), BaselineStatus::Passed) => {
+            let completed = if worktree.is_some() {
+                "every required check passed at the recorded commit in a temporary Luuna-owned worktree; the developer's checkout was not touched"
+            } else {
+                "every required check passed at the recorded commit"
+            };
             let _ = state.finish(
                 &job.run_id,
                 RunState::Completed,
-                json!({"reason":"every required check passed at the recorded commit","baseline_id":baseline_id,"baseline_status":status}),
+                json!({"reason":completed,"baseline_id":baseline_id,"baseline_status":status}),
             );
         }
         (Ok(_), BaselineStatus::Cancelled) => {

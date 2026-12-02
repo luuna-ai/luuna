@@ -612,10 +612,13 @@ async fn a_compatible_change_produces_three_exact_commits_and_a_reviewed_candida
             .as_str()
             .unwrap(),
     );
+    // Compare real locations: the temporary folder can be a link (/var -> /private/var on macOS).
+    let real_root = harness.root.canonicalize().unwrap();
     assert!(
-        shared_path.starts_with(&harness.root),
-        "{}",
-        shared_path.display()
+        shared_path.canonicalize().unwrap().starts_with(&real_root),
+        "{} is not inside {}",
+        shared_path.display(),
+        real_root.display()
     );
     assert_eq!(git(&shared_path, &["rev-parse", "HEAD"]), shared_commit);
 

@@ -86,6 +86,60 @@ impl TicketType {
     }
 }
 
+/// Where a ticket's work stands, as its Missions record says (ADR 0082).
+/// Missions stores `open`, `in_progress` and `closed`; `Blocked` is derived
+/// by Luuna for an open or in-progress record with a blocker that is not
+/// closed. `Open` is the default and is omitted from serialization, so every
+/// record written before the status existed, and every open ticket, keeps its
+/// bytes (the ADR 0058 pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketStatus {
+    #[default]
+    Open,
+    InProgress,
+    Blocked,
+    Closed,
+}
+
+impl TicketStatus {
+    pub const ALL: [TicketStatus; 4] = [Self::Open, Self::InProgress, Self::Blocked, Self::Closed];
+    pub fn is_open(&self) -> bool {
+        *self == Self::Open
+    }
+    pub fn is_closed(&self) -> bool {
+        *self == Self::Closed
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// The longest reason a close or a reopen may record (ADR 0082).
+pub const MAX_TICKET_STATUS_REASON_BYTES: usize = 1000;
+
+/// The reason given for closing or reopening a ticket, trimmed. Absent or
+/// empty means none. More than 1000 bytes, or any control character (a line
+/// break included), is refused: the reason is stored in Missions and in the
+/// project's event log, and shown on one line.
+pub fn ticket_status_reason(reason: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
+        return Ok(None);
+    };
+    if reason.len() > MAX_TICKET_STATUS_REASON_BYTES {
+        return invalid("a ticket status reason must be at most 1000 bytes");
+    }
+    if reason.chars().any(char::is_control) {
+        return invalid("a ticket status reason must be one line without control characters");
+    }
+    Ok(Some(reason.to_owned()))
+}
+
 /// Missions priorities run from 0 (critical) to 4 (backlog); 2 is the default.
 pub const DEFAULT_TICKET_PRIORITY: u8 = 2;
 pub const MAX_TICKET_PRIORITY: u8 = 4;
@@ -160,6 +214,11 @@ pub struct Ticket {
     /// Free labels for sorting and filtering; never Luuna's delivery marker.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// The Missions status, projected when the ticket is reconciled (ADR 0082);
+    /// absent (open) preserves the bytes of earlier records. Not developer
+    /// content: `same_content` leaves it out.
+    #[serde(default, skip_serializing_if = "TicketStatus::is_open")]
+    pub status: TicketStatus,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -472,6 +531,7 @@ mod tests {
             ticket_type: Default::default(),
             priority: DEFAULT_TICKET_PRIORITY,
             labels: vec![],
+            status: Default::default(),
             created_at: "2026-10-17T00:00:00.000Z".into(),
             updated_at: "2026-10-17T00:00:00.000Z".into(),
         }
@@ -562,6 +622,62 @@ mod tests {
             "created_at": "x", "updated_at": "x"
         }))
         .is_err());
+    }
+
+    #[test]
+    fn status_defaults_to_absent_and_round_trips() {
+        // Open is omitted, so records written before ADR 0082 keep their bytes.
+        let plain = serde_json::to_value(ticket()).unwrap();
+        assert!(plain.get("status").is_none());
+        let old: Ticket = serde_json::from_value(plain).unwrap();
+        assert_eq!(old.status, TicketStatus::Open);
+        for status in TicketStatus::ALL {
+            let mut projected = ticket();
+            projected.status = status;
+            projected.validate().unwrap();
+            let value = serde_json::to_value(&projected).unwrap();
+            if status.is_open() {
+                assert!(value.get("status").is_none());
+            } else {
+                assert_eq!(value["status"], status.as_str());
+            }
+            assert_eq!(serde_json::from_value::<Ticket>(value).unwrap(), projected);
+            // The status is the source's, never developer-written content.
+            assert!(projected.same_content(&ticket()));
+        }
+        assert!(TicketStatus::Closed.is_closed() && !TicketStatus::Blocked.is_closed());
+        let mut unknown = serde_json::to_value(ticket()).unwrap();
+        unknown["status"] = "done".into();
+        assert!(serde_json::from_value::<Ticket>(unknown).is_err());
+    }
+
+    #[test]
+    fn ticket_status_reasons_are_trimmed_bounded_and_printable() {
+        for none in [None, Some(""), Some("  ")] {
+            assert_eq!(ticket_status_reason(none).unwrap(), None, "{none:?}");
+        }
+        assert_eq!(
+            ticket_status_reason(Some(" Shipped ")).unwrap().as_deref(),
+            Some("Shipped")
+        );
+        let longest = "é".repeat(MAX_TICKET_STATUS_REASON_BYTES / 2);
+        assert_eq!(
+            ticket_status_reason(Some(&longest)).unwrap(),
+            Some(longest.clone())
+        );
+        for refused in [
+            "x".repeat(MAX_TICKET_STATUS_REASON_BYTES + 1),
+            "a\nb".into(),
+            "a\u{7}".into(),
+        ] {
+            assert!(
+                matches!(
+                    ticket_status_reason(Some(&refused)),
+                    Err(DomainError::Invalid(_))
+                ),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]

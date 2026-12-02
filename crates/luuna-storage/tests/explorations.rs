@@ -1,9 +1,14 @@
 //! Exploration record files (ADR 0088): one private, human-readable file per
 //! exploration under `project-records/<project>/explorations/`, written
 //! atomically, read without following a link and listed newest first.
+use luuna_domain::{
+    DirtyState, Discovery, ExecutionProfile, ProjectManifest, ProjectPolicy, RepositoryIdentity,
+    RepositoryManifest, RepositoryObservation,
+};
 use luuna_storage::{
-    exploration_file_path, list_exploration_files, read_exploration_file, valid_exploration_id,
-    write_exploration_file, StorageError, EXPLORATION_SCHEMA_VERSION,
+    all_exploration_files, exploration_file_path, list_exploration_files, read_exploration_file,
+    valid_exploration_id, write_exploration_file, StorageError, Store, EXPLORATION_SCHEMA_VERSION,
+    MAX_LISTED_EXPLORATIONS,
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -182,4 +187,104 @@ fn files_are_private_and_links_are_never_followed() {
         Err(StorageError::ProjectFile { .. })
     ));
     assert!(!outside.path().join(format!("{A}.json")).exists());
+}
+
+#[test]
+fn the_listing_is_bounded_but_every_file_stays_reachable() {
+    let data = tempfile::tempdir().unwrap();
+    let total = MAX_LISTED_EXPLORATIONS + 1;
+    for index in 0..total {
+        let id = format!("exploration-00000000-0000-4000-8000-{index:012x}");
+        let created = format!("2026-12-01T10:00:00.{index:03}Z");
+        write_exploration_file(data.path(), "app", &document(&id, &created)).unwrap();
+    }
+    let oldest = "exploration-00000000-0000-4000-8000-000000000000";
+    let listed = list_exploration_files(data.path(), "app").unwrap();
+    assert_eq!(listed.len(), MAX_LISTED_EXPLORATIONS);
+    assert!(listed.iter().all(|document| document["id"] != oldest));
+    // What the runtime decides on (a replayed idempotency key) sees every file.
+    let all = all_exploration_files(data.path(), "app").unwrap();
+    assert_eq!(all.len(), total);
+    assert_eq!(all[..MAX_LISTED_EXPLORATIONS], listed[..]);
+    assert_eq!(all[total - 1]["id"], oldest);
+}
+
+fn discovery(id: &str) -> Discovery {
+    Discovery {
+        schema_version: "0.1".into(),
+        id: id.into(),
+        project_id: "app".into(),
+        created_at: "2026-12-01T00:00:00.000Z".into(),
+        repositories: vec![],
+        proposed_manifest: ProjectManifest {
+            schema_version: "0.1".into(),
+            id: "app".into(),
+            name: "App".into(),
+            revision: 1,
+            repositories: vec![RepositoryManifest {
+                id: "api".into(),
+                remote: "https://example.invalid/app.git".into(),
+                default_branch: "main".into(),
+                profiles: vec![],
+                execution: ExecutionProfile::Native,
+                checks: vec![],
+            }],
+            relationships: vec![],
+            policy: ProjectPolicy::v1(1, 1, 2),
+        },
+        manifest_problems: vec![],
+        questions: vec![],
+        host_capabilities: None,
+    }
+}
+
+#[test]
+fn a_discovery_is_found_by_its_id_after_later_ones() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut store = Store::open(":memory:").unwrap();
+    let observation = RepositoryObservation {
+        local_path: checkout.path().to_string_lossy().into_owned(),
+        identity: RepositoryIdentity {
+            remote: Some("https://example.invalid/app.git".into()),
+            push_remote: None,
+            root_commits: vec!["1".repeat(40)],
+            shallow: false,
+        },
+        head_commit: "2".repeat(40),
+        branch: Some("main".into()),
+        remote_default_branch: None,
+        local_branches: vec!["main".into()],
+        dirty: DirtyState::default(),
+        git_version: "git version 2.43.0".into(),
+        observed_at: "2026-12-01T00:00:00.000Z".into(),
+    };
+    store
+        .register_project("app", "App", &[("api".into(), observation)])
+        .unwrap();
+    assert!(store
+        .discovery("app", "explore-1-check-1")
+        .unwrap()
+        .is_none());
+    store
+        .record_discovery(&discovery("explore-1-check-1"))
+        .unwrap();
+    store
+        .record_discovery(&discovery("explore-1-check-2"))
+        .unwrap();
+    assert_eq!(
+        store.latest_discovery("app").unwrap().unwrap().id,
+        "explore-1-check-2"
+    );
+    assert_eq!(
+        store.discovery("app", "explore-1-check-1").unwrap(),
+        Some(discovery("explore-1-check-1"))
+    );
+    assert!(store
+        .discovery("web", "explore-1-check-1")
+        .unwrap()
+        .is_none());
+    assert!(store
+        .discovery("app", "explore-1-check-9")
+        .unwrap()
+        .is_none());
 }

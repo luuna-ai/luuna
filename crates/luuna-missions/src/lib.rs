@@ -16,6 +16,11 @@
 //! directory) and returns an [`command::Outcome`] (stdout, stderr and exit
 //! code). See `README.md` and `UPSTREAM.md` in the crate.
 
+#[allow(
+    dead_code,
+    reason = "the file is shared with Atlas, Beacon and the terminal client (ADR 0086); Missions uses part of it"
+)]
+mod agent_onboarding;
 pub mod command;
 mod config;
 mod config_tree;

@@ -125,6 +125,7 @@ fn ticket(id: &str) -> Ticket {
         ticket_type: Default::default(),
         priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
         labels: vec![],
+        status: Default::default(),
         created_at: "2026-10-17T00:00:00.000Z".into(),
         updated_at: "2026-10-17T00:00:00.000Z".into(),
     }

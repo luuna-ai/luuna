@@ -653,8 +653,9 @@ impl GitInspector {
         Ok(after)
     }
 
-    /// Remove a Luuna-owned worktree and its bookkeeping. Only tests and explicit
-    /// operator cleanup call this; attempts preserve their worktrees.
+    /// Remove a Luuna-owned worktree and its bookkeeping. Tests, explicit
+    /// operator cleanup and a baseline's temporary worktree (ADR 0084) call
+    /// this; writer attempts preserve their worktrees.
     pub async fn remove_worktree(&self, root: &Path, path: &Path) -> Result<(), GitError> {
         let target = path.to_string_lossy().into_owned();
         self.expect(root, &["worktree", "remove", "--force", &target], &[])

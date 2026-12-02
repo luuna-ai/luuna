@@ -1,6 +1,7 @@
 //! Read-only projections of authoritative state for Home and the Kanban board (formerly
 //! packages/api-client/src/projections.ts, which the desktop still renders): nothing here decides
-//! anything, and the runtime's run state is the only source of a column.
+//! anything, and the runtime's run state is the only source of a column (for a waiting plan,
+//! together with the ticket revision it was made for: ADR 0083).
 use crate::failures::Failure;
 use crate::js::J;
 
@@ -24,7 +25,7 @@ fn items(value: &J) -> Result<&[J], Failure> {
 pub const BOARD_COLUMNS: [(&str, &str, &str); 8] = [
     ("backlog", "Backlog", "Tickets without a plan revision."),
     ("testing_prerequisite", "Testing prerequisite", "Repositories whose latest baseline shows no usable testing setup (the runtime offers a testing-setup ticket), and workflows blocked by a check that could not run (testing_blocked)."),
-    ("plan", "Discovery / plan", "Workflows in discovery or exploration (discovered, exploring, queued, running), and settled workflows whose next step is the next plan revision (completed, failed, cancelled, interrupted)."),
+    ("plan", "Discovery / plan", "Workflows in discovery or exploration (discovered, exploring, queued, running), and settled workflows whose next step is the next plan revision (completed, failed, cancelled, interrupted), and stale plans made for an earlier ticket revision (plan_ready, approved)."),
     ("approval", "Approval", "Plan revisions waiting for the developer's exact-hash approval (plan_ready)."),
     ("implementation", "Implementation", "Approved plans and running writers (approved, implementing)."),
     ("checks", "Checks", "Candidates whose required checks run or wait to run (validating)."),
@@ -54,6 +55,13 @@ fn run_column(state: &J) -> Option<&'static str> {
 pub fn next_step(card: &serde_json::Value) -> &'static str {
     if card["kind"].as_str() == Some("prerequisite") {
         return "Next: set up tests";
+    }
+    // A closed ticket is planned again only after it is reopened (ADR 0082).
+    if card["status"].as_str() == Some("closed") {
+        return "Closed: reopen first";
+    }
+    if card["stale"].as_bool() == Some(true) {
+        return "Stale: plan again (p)";
     }
     match card["state"].as_str() {
         None => "Next: plan it (p)",
@@ -124,8 +132,37 @@ pub fn latest_workflow<'a>(ticket: &J, runs: &'a [J]) -> Result<Option<&'a J>, F
     Ok(latest)
 }
 
-/// Every ticket as a card in the column of its latest workflow's state, plus one card per offer.
+/// Whether a ticket's Missions record is closed (ADR 0082). Home and the board leave these out
+/// unless asked.
+pub fn is_closed_ticket(ticket: &J) -> bool {
+    ticket.get("status").as_str() == Some("closed")
+}
+
+/// A waiting plan (plan_ready, approved) made for an earlier revision of its ticket than the
+/// current one (ADR 0083); an exact port of `isStalePlan` in packages/api-client.
+fn stale_plan(run: &J, ticket: &J) -> Result<bool, Failure> {
+    let waiting = matches!(
+        field(run, "state")?.as_str(),
+        Some("plan_ready" | "approved")
+    );
+    let planned = field(run, "metadata")?.get("ticket_revision");
+    let current = field(ticket, "revision")?;
+    Ok(waiting && matches!((planned, current), (J::Num(a), J::Num(b)) if a != b))
+}
+
+/// Every ticket that is not closed as a card in the column of its latest workflow's state, plus
+/// one card per offer.
 pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, Failure> {
+    board_projection_with(projects, tickets, runs, false)
+}
+
+/// The board, with closed tickets too when `include_closed` (`board --closed`, ADR 0082).
+pub fn board_projection_with(
+    projects: &[J],
+    tickets: &[J],
+    runs: &[J],
+    include_closed: bool,
+) -> Result<J, Failure> {
     let mut cards: Vec<J> = Vec::new();
     for view in projects {
         let prerequisites = field(view, "prerequisites")?;
@@ -150,8 +187,16 @@ pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, 
         }
     }
     for ticket in tickets {
+        if !include_closed && is_closed_ticket(ticket) {
+            continue;
+        }
         let run = latest_workflow(ticket, runs)?;
+        let stale = match run {
+            Some(run) => stale_plan(run, ticket)?,
+            None => false,
+        };
         let column = match run {
+            Some(_) if stale => J::str("plan"),
             Some(run) => run_column(field(run, "state")?)
                 .map(J::from)
                 .unwrap_or(J::Undefined),
@@ -169,11 +214,13 @@ pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, 
         if purpose.truthy() && purpose.as_str() != Some("feature") {
             card.set("purpose", purpose.clone());
         }
-        // Type, priority and labels appear only when they differ from the
-        // defaults (task, P2, none), as the ticket record itself omits them.
-        for key in ["type", "priority", "labels"] {
+        // Type, priority, labels and status appear only when they differ
+        // from the defaults (task, P2, none, open), as the ticket record
+        // itself omits them.
+        for key in ["type", "priority", "labels", "status"] {
             let value = ticket.get(key);
-            if !value.nullish() {
+            let open = key == "status" && value.as_str() == Some("open");
+            if !value.nullish() && !open {
                 card.set(key, value.clone());
             }
         }
@@ -181,6 +228,9 @@ pub fn board_projection(projects: &[J], tickets: &[J], runs: &[J]) -> Result<J, 
             card.set("run_id", field(run, "id")?.clone())
                 .set("state", field(run, "state")?.clone())
                 .set("plan_revision", J::Num(plan_revision(run)?));
+        }
+        if stale {
+            card.set("stale", J::Bool(true));
         }
         cards.push(card);
     }
@@ -225,12 +275,25 @@ const SETTLED: [&str; 5] = [
 ];
 
 /// Projects with their validation health and the blockers waiting on the developer.
-/// `baselines` and `tickets` are per project, in the order of `projects`.
+/// `baselines` and `tickets` are per project, in the order of `projects`. Closed tickets are
+/// neither counted nor shown as blockers.
 pub fn home_summary(
     projects: &[J],
     baselines: &[(String, J)],
     tickets: &[(String, J)],
     runs: &[J],
+) -> Result<J, Failure> {
+    home_summary_with(projects, baselines, tickets, runs, false)
+}
+
+/// Home, counting closed tickets and their blockers too when `include_closed` (`home --closed`,
+/// ADR 0082).
+pub fn home_summary_with(
+    projects: &[J],
+    baselines: &[(String, J)],
+    tickets: &[(String, J)],
+    runs: &[J],
+    include_closed: bool,
 ) -> Result<J, Failure> {
     let lookup =
         |list: &[(String, J)], id: &str| list.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone());
@@ -267,7 +330,11 @@ pub fn home_summary(
             items(prerequisites_value)?.to_vec()
         };
         let project_tickets = lookup(tickets, &id_text).unwrap_or(J::Arr(Vec::new()));
-        let project_tickets = items(&project_tickets)?.to_vec();
+        let project_tickets: Vec<J> = items(&project_tickets)?
+            .iter()
+            .filter(|ticket| include_closed || !is_closed_ticket(ticket))
+            .cloned()
+            .collect();
         let mut workflows = Vec::new();
         for run in runs {
             if field(run, "project_id")? == &id
@@ -590,5 +657,69 @@ mod next_step_tests {
             next_step(&serde_json::json!({"kind": "prerequisite"})),
             "Next: set up tests"
         );
+    }
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::*;
+
+    fn ticket(revision: u64) -> J {
+        crate::js::parse(&format!(
+            r#"{{"id":"t1","project_id":"p","title":"Greeting","revision":{revision}}}"#
+        ))
+        .unwrap()
+    }
+    fn run(state: &str, planned: Option<u64>) -> J {
+        let planned = planned
+            .map(|r| format!(r#","ticket_revision":{r}"#))
+            .unwrap_or_default();
+        crate::js::parse(&format!(
+            r#"{{"id":"run-1","project_id":"p","state":"{state}","revision":2,"updated_at":"1","metadata":{{"kind":"workflow","ticket_id":"t1","plan_revision":1{planned}}}}}"#
+        ))
+        .unwrap()
+    }
+    fn card(board: &J, column: &str) -> Option<J> {
+        board
+            .get("columns")
+            .as_arr()
+            .unwrap()
+            .iter()
+            .find(|entry| entry.get("column").get("id").as_str() == Some(column))
+            .and_then(|entry| entry.get("cards").as_arr().unwrap().first().cloned())
+    }
+    fn board(state: &str, planned: Option<u64>, current: u64) -> J {
+        board_projection(&[], &[ticket(current)], &[run(state, planned)]).unwrap()
+    }
+
+    #[test]
+    fn a_plan_for_an_earlier_ticket_revision_is_stale_and_waits_for_a_new_plan() {
+        for state in ["approved", "plan_ready"] {
+            let stale = board(state, Some(1), 2);
+            let card = card(&stale, "plan").unwrap_or_else(|| panic!("{state} not in plan"));
+            assert_eq!(card.get("stale").to_serde(), serde_json::json!(true));
+            assert_eq!(card.get("state").as_str(), Some(state));
+            assert_eq!(next_step(&card.to_serde()), "Stale: plan again (p)");
+            let text = crate::format::format_board(&stale, false).unwrap();
+            assert!(
+                text.contains("stale: the ticket changed after this plan"),
+                "{text}"
+            );
+        }
+        for (state, planned, column) in [
+            ("approved", Some(2), "implementation"),
+            ("approved", None, "implementation"),
+            ("implementing", Some(1), "implementation"),
+        ] {
+            let current = board(state, planned, 2);
+            let card = card(&current, column).unwrap_or_else(|| panic!("{state} not in {column}"));
+            assert!(card.get("stale").nullish(), "{state} {planned:?}");
+            assert!(!crate::format::format_board(&current, false)
+                .unwrap()
+                .contains("stale: the ticket changed"));
+        }
+        let cancelled = board("cancelled", Some(1), 2);
+        let card = card(&cancelled, "plan").unwrap();
+        assert!(card.get("stale").nullish());
     }
 }

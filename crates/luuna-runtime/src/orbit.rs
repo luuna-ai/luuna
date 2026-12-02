@@ -523,6 +523,36 @@ fn record(
     Ok(())
 }
 
+/// Record `orbit.started` for an exec or recipe run before any command runs
+/// or creates its artifacts under `orbit/<execution>/`. The closing event is
+/// recorded only once every command has ended, so after a crash this is the
+/// only record tying the execution's folder to its project, and a purge
+/// (ADR 0087) finds and moves the folder through it.
+fn record_start(
+    state: &AppState,
+    project_id: &str,
+    execution_id: &str,
+    kind: &str,
+    command: &[String],
+    jobs: &[Result<(String, CommandSpec), OrbitResult>],
+) -> Result<(), ApiError> {
+    let repositories: Vec<&str> = jobs
+        .iter()
+        .filter_map(|job| job.as_ref().ok().map(|(id, _)| id.as_str()))
+        .collect();
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .record_project_event(
+            project_id,
+            "orbit.started",
+            json!({"id": execution_id, "kind": kind, "command": command, "repositories": repositories}),
+        )
+        .map_err(internal)?;
+    Ok(())
+}
+
 fn artifacts(state: &AppState, execution: &str, repository_id: &str) -> PathBuf {
     state
         .config
@@ -578,7 +608,8 @@ pub async fn exec(
                 },
             ))
         })
-        .collect();
+        .collect::<Vec<_>>();
+    record_start(&state, &id, &execution_id, "exec", &command, &jobs)?;
     let results = run_all(&state, jobs, request.parallel).await?;
     let execution = OrbitExecution {
         id: execution_id,
@@ -655,7 +686,15 @@ pub async fn run(
                 ),
             ))
         })
-        .collect();
+        .collect::<Vec<_>>();
+    record_start(
+        &state,
+        &id,
+        &execution_id,
+        "recipe",
+        std::slice::from_ref(&recipe),
+        &jobs,
+    )?;
     let results = run_all(&state, jobs, request.parallel).await?;
     let execution = OrbitExecution {
         id: execution_id,

@@ -9,12 +9,17 @@ import type { CheckRow } from "./model";
 import type { RunSnapshot } from "./read";
 import { PlanReview } from "./PlanReview";
 import { TicketEditor } from "./TicketEditor";
+import { TicketStatusControl } from "./TicketStatus";
 import { SetupChecksEditor } from "./SetupChecksEditor";
 import { PlanMeta, RunEvidence, TicketUsage } from "./TicketEvidence";
 
 export interface TicketActions {
   reconcile: (ticket: Ticket) => void;
   update: (ticket: Ticket, request: UpdateTicketRequest) => void;
+  /** Closes a Missions ticket through the runtime at the revision shown; an empty reason is not sent (ADR 0082). */
+  close: (ticket: Ticket, reason: string) => void;
+  /** Reopens a closed Missions ticket through the runtime at the revision shown (ADR 0082). */
+  reopen: (ticket: Ticket, reason: string) => void;
   /** With `checks`, a testing-setup plan proposing those recipes as the repository's baseline (ADR 0022). */
   plan: (ticket: Ticket, latestRevision: number, checks?: SetupCheckRequest[]) => void;
   /** Pre-fills the next plan's tasks from an advisory task's proposal, each deriving from it (ADR 0023). */
@@ -82,7 +87,8 @@ export function TicketCard({ ticket, source, revisions, snapshots, diffs, attemp
   const step = run && reason ? nextStep(reason, allowedActions(run, candidate)) : "";
   const offline = busy || !connected;
   const reconcile = source?.reconciliation_required === true;
-  const badge = `ticket r${ticket.revision} · ${stateText(ticket.source)}${setup ? " · testing setup" : ""}`;
+  const status = ticket.status && ticket.status !== "open" ? ` · ${stateText(ticket.status)}` : "";
+  const badge = `ticket r${ticket.revision} · ${stateText(ticket.source)}${status}${setup ? " · testing setup" : ""}`;
   return <ListRow className="ticket-card" id={`ticket-${ticket.id}`} tabIndex={-1} title={<Inline as="span" className="ticket-head"><strong>{ticket.title}</strong></Inline>} trailing={<StatusBadge>{badge}</StatusBadge>} detail={<Stack gap={3}>
     <Hint className="ticket-intent">{ticket.intent}</Hint>
     {reconcile && <Alert tone="attention" announce="status" className="reconcile-note">This ticket changed outside Luuna. Reconcile its current source before creating another plan or starting work.</Alert>}
@@ -100,6 +106,7 @@ export function TicketCard({ ticket, source, revisions, snapshots, diffs, attemp
     </Inline>
     {blocker && <Hint className="plan-blocker">{blocker}</Hint>}
     <TicketEditor ticket={ticket} repositoryIds={repositoryIds} busy={offline} latestRevision={latest?.revision} onSave={(request) => actions.update(ticket, request)} />
+    <TicketStatusControl ticket={ticket} busy={offline} onClose={(reason) => actions.close(ticket, reason)} onReopen={(reason) => actions.reopen(ticket, reason)} />
     {supersedes && latest && <Checkbox className="plan-supersede" label={`Plan r${latest.revision + 1} anyway: ${supersedes}`} checked={acknowledged === supersedes} disabled={offline} onChange={(event) => setAcknowledged(event.target.checked ? supersedes : "")} />}
     {writerActive && latest && <Alert tone="active" announce="status" className="writer-status">The runtime is running the scoped writer for plan r{latest.revision}. Closing this view does not cancel the workflow.</Alert>}
     <TicketUsage ticket={ticket} />
