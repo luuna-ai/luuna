@@ -1,4 +1,4 @@
-// ADR 0080: Luuna's own Pi runs through the OAuth launcher when an OpenAI
+// ADR 0089: Luuna's own Pi runs through the OAuth launcher when an OpenAI
 // OAuth login file is configured. Luuna writes this launcher, byte for byte,
 // to <private>/tools/pi-oauth/ and points --luuna-pi-root at the package it
 // installed in <private>/tools/pi/node_modules. Synthetic packages only: no

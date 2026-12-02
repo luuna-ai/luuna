@@ -28,7 +28,7 @@ repository. Opening the workbench or running a command then starts the saved
 runtime when it is not running. A runtime someone started by hand keeps its
 own token, and the hidden prompt stays for that case.
 
-`lu init` keeps one identity ([ADR 0080](decisions/0080-own-pi-oauth-and-one-local-identity.md)):
+`lu init` keeps one identity ([ADR 0089](decisions/0089-own-pi-oauth-and-one-local-identity.md)):
 it saves an exported `LUUNA_API_TOKEN` and `LUUNA_DATA_DIR` once the runtime on
 the default port accepts the token, and never mints one beside a runtime started
 elsewhere. `lu doctor` names a split identity and which Pi runs in which mode.

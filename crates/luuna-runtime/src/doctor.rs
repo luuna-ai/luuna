@@ -5,7 +5,7 @@
 //! native component backend and optional JavaScript recipe runtime. The report is the same
 //! JSON in both places; the route builds it from the running runtime's own
 //! configuration, the command from the environment it was started in. The
-//! route also names its data folder (ADR 0080).
+//! route also names its data folder (ADR 0089).
 //!
 //! Every probe that runs a program is bounded: a program that does not answer
 //! within [`PROBE_DEADLINE`] is killed and reported as a failure, so a hung
@@ -40,7 +40,7 @@ pub struct DoctorReport {
     pub items: Vec<DoctorItem>,
     /// The running runtime's data folder. Only the route sets it, so a client
     /// can tell whether the runtime that answers uses the folder its saved
-    /// settings name (ADR 0080); the command's report leaves it out.
+    /// settings name (ADR 0089); the command's report leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
 }
@@ -344,7 +344,7 @@ fn version_of_within(program: &str, argument: &str, deadline: Duration) -> Resul
     Ok(line)
 }
 
-/// How the Pi launcher reaches a model provider (ADR 0080): through the OpenAI
+/// How the Pi launcher reaches a model provider (ADR 0089): through the OpenAI
 /// OAuth launcher when its arguments name an auth file (ADR 0049), otherwise
 /// with provider API keys. `auth_file_set` says whether `LUUNA_PI_AUTH_FILE`
 /// is set, which only the OAuth launcher uses.

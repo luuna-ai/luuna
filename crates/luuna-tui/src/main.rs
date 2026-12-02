@@ -155,7 +155,7 @@ async fn main() -> std::process::ExitCode {
                 Err(_) => std::collections::BTreeMap::new(),
             };
             if init {
-                // One identity (ADR 0080): what this shell supplies is saved
+                // One identity (ADR 0089): what this shell supplies is saved
                 // first, so adopting the running runtime's never restarts it.
                 for note in luuna_tui::setup::adopt_identity(&mut vars).await? {
                     eprintln!("{note}");
@@ -190,7 +190,7 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
                 // Which Pi, and whether the runtime that answers is the one the
-                // saved settings name (ADR 0080): only this block has them.
+                // saved settings name (ADR 0089): only this block has them.
                 if argv.first().map(String::as_str) == Some("doctor") {
                     for note in luuna_tui::setup::doctor_notes(&vars).await {
                         eprintln!("{note}");

@@ -707,7 +707,7 @@ async fn minting_the_first_token_keeps_credentials_saved_meanwhile() {
     assert_eq!(saved["LUUNA_API_TOKEN"].len(), 64);
 }
 
-// ADR 0080: one local identity, and OpenAI OAuth as a mode of Luuna's own Pi.
+// ADR 0089: one local identity, and OpenAI OAuth as a mode of Luuna's own Pi.
 // Every value is synthetic; no note or error may contain a token.
 const SHELL_TOKEN: &str = "shell-service-token-0123456789abcdef0123456789abcdef";
 const SAVED_TOKEN: &str = "saved-service-token-0123456789abcdef0123456789abcdef";

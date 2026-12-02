@@ -1,4 +1,4 @@
-# ADR 0080: OpenAI OAuth is a mode of Luuna's own Pi, and `lu init` keeps one local identity
+# ADR 0089: OpenAI OAuth is a mode of Luuna's own Pi, and `lu init` keeps one local identity
 
 Date: 2026-12-01. Status: accepted. The owner hit two setup problems on a Mac and asked for them to be fixed. This record amends [ADR 0049](0049-opt-in-openai-oauth.md) (OAuth becomes a mode of Luuna's own Pi), [ADR 0069](0069-minted-service-token.md) (init adopts an identity and never mints one beside a runtime started elsewhere), [ADR 0070](0070-credential-chain.md) (`LUUNA_PI_AUTH_FILE` may be saved in the private settings file and has `lu auth set` and `remove`) and [ADR 0074](0074-always-the-latest-pi.md) (Luuna's own Pi includes its OAuth mode, so it keeps being updated).
 

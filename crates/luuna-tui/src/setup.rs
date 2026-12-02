@@ -13,7 +13,7 @@ use tokio::process::Command;
 const PI_PACKAGE: &[u8] = include_bytes!("../../../tools/pi/package.json");
 /// The OpenAI OAuth launcher (ADR 0049). It is embedded, as the Pi manifest
 /// is, so a release without a source tree can run Luuna's own Pi through it
-/// (ADR 0080).
+/// (ADR 0089).
 const OAUTH_LAUNCHER: &[u8] = include_bytes!("../../../tools/pi/oauth-launch.mjs");
 /// The folder in Luuna's private tools folder the OAuth launcher is written
 /// to. It is separate from `pi`, so it survives a Pi update.
@@ -442,7 +442,7 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
 }
 
 /// The fix for a split identity: one local runtime, two service tokens and
-/// usually two data folders (ADR 0080).
+/// usually two data folders (ADR 0089).
 const SPLIT_IDENTITY_FIX: &str = "Fix: run lu init in a shell that exports the LUUNA_API_TOKEN and LUUNA_DATA_DIR that runtime was started with, so Luuna saves them; or stop that runtime and open Luuna again, so it starts with the saved settings";
 
 /// What the runtime answering at a URL says about a service token.
@@ -478,7 +478,7 @@ async fn check_token(url: &str, token: &str) -> TokenCheck {
 
 /// Before `lu init` prepares anything, saves the identity this shell supplies
 /// in the private settings, so init never mints a second one beside a runtime
-/// started elsewhere (ADR 0080). Returns notes for stderr, never a token.
+/// started elsewhere (ADR 0089). Returns notes for stderr, never a token.
 pub async fn adopt_identity(vars: &mut BTreeMap<String, String>) -> io::Result<Vec<String>> {
     adopt_environment_identity(
         vars,
@@ -625,7 +625,7 @@ fn pi_note(
     "Pi: not set up. Run lu init to install Luuna's own Pi.".into()
 }
 
-/// Notes `lu doctor` prints before the runtime's report (ADR 0080): which Pi
+/// Notes `lu doctor` prints before the runtime's report (ADR 0089): which Pi
 /// Luuna launches and in which mode and, when a runtime answers on the
 /// default URL, whether it is the one the saved settings name. Token values
 /// are never printed.
@@ -762,7 +762,7 @@ pub fn auth(args: &[String]) -> io::Result<String> {
             Ok(out)
         }
         // The OAuth login file is a path, not a secret: it is kept in the
-        // settings file, never the keychain (ADR 0080).
+        // settings file, never the keychain (ADR 0089).
         ["set", "LUUNA_PI_AUTH_FILE"] => {
             let mut process = crate::cli::Process::real();
             let value = crate::cli::read_secret(
@@ -999,7 +999,7 @@ fn owns_pi_with(
         })
 }
 
-/// The OpenAI OAuth login file Luuna's own Pi uses (ADR 0080), and where it
+/// The OpenAI OAuth login file Luuna's own Pi uses (ADR 0089), and where it
 /// is configured: a non-empty environment value first, then the private
 /// settings file. `None` means Luuna's own Pi uses provider API keys.
 fn auth_file(
@@ -1016,7 +1016,7 @@ fn auth_file(
 }
 
 /// The launcher arguments that run Luuna's own Pi with OpenAI OAuth (ADR
-/// 0049, 0080): `None` unless the settings run Luuna's own Pi and an auth
+/// 0049, 0089): `None` unless the settings run Luuna's own Pi and an auth
 /// file is configured. Writes the embedded OAuth launcher to its own private
 /// tools folder, only when its bytes differ, and returns the OAuth form with
 /// absolute paths. The saved settings keep the plain form, so `lu init` and
@@ -1379,7 +1379,7 @@ async fn start_runtime_with_path(
             command.env(name, value);
         }
         // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
-        // launcher (ADR 0080); the saved settings keep the plain form.
+        // launcher (ADR 0089); the saved settings keep the plain form.
         if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
             command.env(
                 "LUUNA_PI_ARGS_JSON",
@@ -1470,7 +1470,7 @@ pub async fn desktop_connection() -> io::Result<String> {
     }
     start_runtime_with_path(&vars, Some(desktop_search_path())).await?;
     // A token the running runtime rejects is never handed to the desktop
-    // (ADR 0080); an unconfirmed check keeps the connection as before.
+    // (ADR 0089); an unconfirmed check keeps the connection as before.
     if matches!(check_token(&url, &token).await, TokenCheck::Rejected) {
         return Err(io::Error::other(
             "the runtime on the default port rejects the service token Luuna saved (a split identity), so the desktop cannot use it; run lu doctor in a terminal for the fix",
