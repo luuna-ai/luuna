@@ -512,7 +512,17 @@ pub fn auth(args: &[String]) -> io::Result<String> {
 
 /// Prepares interactive init; callers relaunch with the returned environment rather
 /// than mutating process environment after Tokio has started worker threads.
-pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
+pub async fn prepare(root: &Path, vars: &mut BTreeMap<String, String>) -> io::Result<()> {
+    prepare_with(root, vars, true).await
+}
+
+/// [`prepare`], asking for a missing provider key only when `ask_key`: `lu init --yes`
+/// asks nothing and says how to set one (ADR 0085).
+pub async fn prepare_with(
+    _root: &Path,
+    vars: &mut BTreeMap<String, String>,
+    ask_key: bool,
+) -> io::Result<()> {
     let private = directory()?;
     secure_dir(&private)?;
     let mut before = vars.clone();
@@ -609,6 +619,10 @@ pub async fn prepare(_root: &Path, vars: &mut BTreeMap<String, String>) -> io::R
             || std::env::var(format!("LUUNA_PI_{k}")).is_ok_and(|v| !v.is_empty())
     }) && std::env::var_os("LUUNA_PI_AUTH_FILE").is_none()
     {
+        if !ask_key {
+            eprintln!("No provider key is set in the environment, the keychain or Luuna's settings, and lu init --yes asks nothing, so none was requested. Model runs fail until one is set: lu auth set OPENROUTER_API_KEY (or another provider's key name).");
+            return save_changes(&private, &before, vars).await;
+        }
         let place = keychain
             .as_ref()
             .map(|k| k.name())

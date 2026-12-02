@@ -145,9 +145,26 @@ async fn main() -> std::process::ExitCode {
     // Load saved private settings by relaunching, without changing environment
     // variables from a multi-threaded async process. Explicit overrides win.
     if std::env::var_os("LUUNA_PRIVATE_SETTINGS_LOADED").is_none() {
-        let init = argv.first().map(String::as_str) == Some("init")
-            && io::stdin().is_terminal()
-            && io::stdout().is_terminal();
+        let init = argv.first().map(String::as_str) == Some("init") && !offline(&argv);
+        // `init --yes` (ADR 0085) runs the private setup without a terminal; its answers are
+        // checked first, so a usage error installs and saves nothing.
+        let unattended = if init {
+            luuna_tui::prime::unattended_answers(&argv[1..])
+        } else {
+            None
+        };
+        if let Some(Err(message)) = &unattended {
+            let program = std::env::var("LUUNA_CLI_NAME")
+                .ok()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+            eprintln!("{program} init: {message}");
+            return std::process::ExitCode::from(2);
+        }
+        let unattended = unattended.is_some();
+        let init =
+            init && (unattended || (io::stdin().is_terminal() && io::stdout().is_terminal()));
         let prepared = async {
             let mut vars = match luuna_tui::setup::directory() {
                 Ok(directory) => luuna_tui::setup::load(&directory.join("environment.json"))?,
@@ -156,8 +173,12 @@ async fn main() -> std::process::ExitCode {
             };
             if init {
                 let before = vars.clone();
-                luuna_tui::setup::prepare(&luuna_tui::components::install_root(), &mut vars)
-                    .await?;
+                luuna_tui::setup::prepare_with(
+                    &luuna_tui::components::install_root(),
+                    &mut vars,
+                    !unattended,
+                )
+                .await?;
                 // A runtime started on an earlier launch keeps the settings
                 // it started with; restart it when init changed them.
                 if vars != before {
