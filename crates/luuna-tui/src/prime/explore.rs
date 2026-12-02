@@ -190,8 +190,12 @@ impl Exploration {
     }
 }
 
+/// Whether an exploration is still running: queued or running, or owned by the runtime and not
+/// yet settled.
 fn running(view: &J) -> bool {
-    view.get("active").truthy() || matches!(view.get("state").as_str(), Some("queued" | "running"))
+    let state = view.get("state").js_or_empty();
+    matches!(state.as_str(), "queued" | "running")
+        || (view.get("active").truthy() && !is_terminal(&state))
 }
 
 /// The Explore step. Ok(None) when it reached no exploration (declined, or the list or start
