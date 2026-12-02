@@ -1281,6 +1281,40 @@ pub fn format_doctor(report: &J) -> R<String> {
     Ok(lines.join("\n"))
 }
 
+/// A purge's answer (ADR 0087): what was deleted, where the backup is, and
+/// the checkouts and `.luuna` stores it left alone.
+fn format_purge(v: &J) -> R<String> {
+    let deleted = f(v, "deleted")?;
+    let rows: f64 = entries(deleted)?.iter().map(|(_, n)| n.to_number()).sum();
+    let mut lines = vec![
+        format!(
+            "Purged project {}; its records are deleted for good.",
+            s(f(v, "purged")?)
+        ),
+        format!(
+            "Deleted {rows} rows ({} runs) and moved {} folders into the backup.",
+            or(o(deleted, "runs"), "0"),
+            count(f(v, "moved")?)
+        ),
+        format!("Backup of everything deleted: {}", s(f(v, "backup")?)),
+    ];
+    for checkout in iterate(f(v, "kept_checkouts")?)? {
+        lines.push(format!(
+            "Not touched: {} at {}",
+            s(f(&checkout, "repository_id")?),
+            s(f(&checkout, "local_path")?)
+        ));
+    }
+    let store = o(v, "repository_store");
+    if !store.nullish() {
+        lines.push(format!(
+            "Tickets, memory and prompts in {}/.luuna stay there.",
+            s(f(store, "local_path")?)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn format_ticket(ticket: &J) -> R<String> {
     let usage = f(ticket, "usage")?;
     let usage_text = if usage.truthy() {
@@ -1513,6 +1547,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
             Ok(format!("{}  {}  {}\n  {}\n  provenance: {}", sid(f(r, "id")?), s(f(r, "scope")?), shash(f(r, "hash")?), s(f(r, "content")?), s(f(r, "provenance")?)))
         })?,
         "memory.create" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?)),
+        "projects.remove" if !o(v, "purged").nullish() => format_purge(v)?,
         "projects.remove" => format!("Removed project {}. Its records stay on disk; register the same folders again to bring it back.", s(f(v, "removed")?)),
         "memory.delete" => if f(v, "deleted")?.truthy() { "Memory deleted." } else { "Memory not deleted." }.into(),
         "prompts.list" => listed(v, "No prompts.", |prompt| {

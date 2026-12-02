@@ -468,7 +468,7 @@ fn vacuum_into(connection: &Connection, target: &Path) -> Result<()> {
     Ok(())
 }
 
-fn backups_directory(database: &Path) -> Result<PathBuf> {
+pub(crate) fn backups_directory(database: &Path) -> Result<PathBuf> {
     let directory = database
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -478,7 +478,7 @@ fn backups_directory(database: &Path) -> Result<PathBuf> {
     Ok(directory)
 }
 
-fn private_directory(directory: &Path, recursive: bool) -> std::io::Result<()> {
+pub(crate) fn private_directory(directory: &Path, recursive: bool) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(recursive);
     #[cfg(unix)]
@@ -489,7 +489,7 @@ fn private_directory(directory: &Path, recursive: bool) -> std::io::Result<()> {
     builder.create(directory)
 }
 
-fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -519,7 +519,7 @@ fn unique_file(directory: &Path, stem: &str) -> Result<PathBuf> {
     ))
 }
 
-fn unique_directory(parent: &Path, kind: &str) -> Result<PathBuf> {
+pub(crate) fn unique_directory(parent: &Path, kind: &str) -> Result<PathBuf> {
     let stem = format!("{kind}-{}", timestamp());
     for attempt in 0..100 {
         let path = if attempt == 0 {
@@ -539,7 +539,7 @@ fn unique_directory(parent: &Path, kind: &str) -> Result<PathBuf> {
 }
 
 /// A sortable UTC timestamp that is also a valid file name on every platform.
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string()
 }
 
@@ -560,7 +560,7 @@ fn sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
 }
 
 /// Persist a rename or a new file name; best effort where unsupported.
-fn sync_directory(path: &Path) {
+pub(crate) fn sync_directory(path: &Path) {
     #[cfg(unix)]
     if let Some(directory) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         if let Ok(handle) = fs::File::open(directory) {

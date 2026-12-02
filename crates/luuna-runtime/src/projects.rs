@@ -15,17 +15,20 @@ use chrono::{SecondsFormat, Utc};
 use luuna_discovery::{DiscoveryRequest, RepositoryInput};
 use luuna_domain::{
     remotes_equivalent, valid_project_id, Discovery, DomainError, EventEnvelope, ProjectManifest,
-    RepositoryIdentity, RepositoryObservation, TestingPrerequisite, Ticket, TicketSource,
-    SCHEMA_VERSION,
+    RepositoryIdentity, RepositoryObservation, StoreMode, TestingPrerequisite, Ticket,
+    TicketSource, SCHEMA_VERSION,
 };
 use luuna_git::{strip_verbatim_prefix, GitError};
-use luuna_storage::{ManifestRecord, ProjectRecord, RepositoryRegistration, StorageError};
+use luuna_storage::{
+    ManifestRecord, ProjectRecord, PurgeInventory, RepositoryRegistration, StorageError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
 };
+use tokio::sync::watch;
 
 const MAX_REPOSITORIES: usize = 32;
 const MAX_PATH_BYTES: usize = 4096;
@@ -445,17 +448,42 @@ pub async fn register_project(
     Ok((StatusCode::CREATED, Json(view(&state, &id)?)))
 }
 
+/// The query of `DELETE /api/v1/projects/{id}`: none for removal, or
+/// `purge=true&confirm=<id>` to delete the project's records for good.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProjectQuery {
+    pub purge: Option<bool>,
+    pub confirm: Option<String>,
+}
+
 /// `DELETE /api/v1/projects/{id}` (ADR 0063): take the project off every list
 /// and free its checkouts. Its tickets, runs, evidence, events and project file
 /// stay on disk, and registering the same repositories at the same folders
 /// brings it back. Refused while a run or an Orbit command may be working in
 /// one of its checkouts.
+///
+/// With `?purge=true&confirm=<id>` (ADR 0087) the project, listed or removed,
+/// is purged instead: every record of it is deleted for good after a backup
+/// of everything deleted is written to the data folder's `backups/`, and its
+/// ID and folders are free. Registered checkouts and repository-mode `.luuna`
+/// stores are never touched. Refused while a run of the project may be
+/// working or settling, or an Orbit command of it is in flight.
 pub async fn remove_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<RemoveProjectQuery>,
 ) -> Result<Json<Value>, ApiError> {
     if !valid_project_id(&id) {
         return Err(ApiError(StatusCode::NOT_FOUND, "project not found".into()));
+    }
+    if query.purge == Some(true) {
+        return purge_project(state, id, query.confirm).await;
+    }
+    if query.confirm.is_some() {
+        return Err(bad_request(
+            "confirm only confirms a purge; send purge=true with it, or neither to remove the project",
+        ));
     }
     let mut store = state.store.lock().map_err(internal)?;
     if store.get_project(&id).map_err(internal)?.is_none() {
@@ -480,6 +508,126 @@ pub async fn remove_project(
     }
     store.remove_project(&id).map_err(storage_error)?;
     Ok(Json(json!({"removed": id})))
+}
+
+/// The purge mode of `DELETE /api/v1/projects/{id}` (ADR 0087). The component
+/// lock is held throughout, so no component operation runs against the
+/// project's stores while they move. The blocking worker takes the runtime's
+/// active runs before the store, in admission's order, and holds both until
+/// the purge has committed or failed, so no run is admitted between its
+/// checks and the deletion. A publication, for one, leaves its run
+/// `reviewed`, so only `active` shows it.
+async fn purge_project(
+    state: AppState,
+    id: String,
+    confirm: Option<String>,
+) -> Result<Json<Value>, ApiError> {
+    if confirm.as_deref() != Some(id.as_str()) {
+        return Err(bad_request(format!(
+            "purging deletes project {id}'s records for good; confirm it by sending confirm={id} with purge=true"
+        )));
+    }
+    let _components = state.component_locks.lock().await;
+    let worker = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let active = worker.active.lock().map_err(internal)?;
+        purge_locked(&worker, &id, &active)
+    })
+    .await
+    .map_err(internal)?
+}
+
+/// Called with `active` locked, which keeps run admission closed.
+fn purge_locked(
+    state: &AppState,
+    id: &str,
+    active: &HashMap<String, watch::Sender<bool>>,
+) -> Result<Json<Value>, ApiError> {
+    let mut store = state.store.lock().map_err(internal)?;
+    let inventory = store
+        .purge_inventory(id)
+        .map_err(internal)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "project not found".into()))?;
+    if let Some(run) = inventory.busy_runs.first() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("run {run} of project {id} may still be working; wait for it to finish or cancel it before purging the project"),
+        ));
+    }
+    if let Some(run) = inventory.runs.iter().find(|run| active.contains_key(*run)) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("run {run} of project {id} is still settling; wait for it to finish before purging the project"),
+        ));
+    }
+    if crate::orbit::in_flight(state, id) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("an Orbit command of project {id} is running in its checkouts; wait for it to finish before purging the project"),
+        ));
+    }
+    // Tickets, memory and prompts kept in a checkout's `.luuna/` stay there.
+    let repository_store = match luuna_storage::read_project_store_mode(&state.config.data_dir, id)
+    {
+        Ok(StoreMode::Repository { repository } | StoreMode::Both { repository, .. }) => inventory
+            .repositories
+            .iter()
+            .find(|r| r.repository_id == repository)
+            .map(|r| json!({"repository_id": r.repository_id, "local_path": r.local_path})),
+        _ => None,
+    };
+    let report =
+        store
+            .purge_project(id, &purge_paths(&inventory))
+            .map_err(|error| match error {
+                StorageError::NotFound(_) => {
+                    ApiError(StatusCode::NOT_FOUND, "project not found".into())
+                }
+                other => storage_error(other),
+            })?;
+    Ok(Json(json!({
+        "purged": report.project_id,
+        "was_removed": report.was_removed,
+        "backup": report.backup.to_string_lossy(),
+        "deleted": report.deleted,
+        "moved": report.moved,
+        "kept_checkouts": report.kept_checkouts,
+        "repository_store": repository_store,
+    })))
+}
+
+/// The project's Luuna-owned folders under the data folder, beyond the
+/// `project-records/<id>` and `projects/<id>` the store always includes: its
+/// runtime-mode component stores and sandbox, and per run its worktrees,
+/// artifacts and Pi files, per attempt, reviewer session and Orbit execution
+/// their folders. An ID that is not one plain path name is skipped; the store
+/// validates every path again.
+fn purge_paths(inventory: &PurgeInventory) -> Vec<String> {
+    let plain = |name: &str| {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0', ':'])
+    };
+    let id = inventory.project_id.as_str();
+    let mut paths = Vec::new();
+    if plain(id) {
+        paths.push(format!("components/projects/{id}"));
+        paths.push(format!("sandboxes/{id}"));
+    }
+    for run in inventory.runs.iter().filter(|run| plain(run)) {
+        paths.push(format!("worktrees/{run}"));
+        paths.push(format!("artifacts/{run}"));
+        paths.push(format!("attempts/{run}"));
+    }
+    let named = [
+        ("attempts", &inventory.attempts),
+        ("reviews", &inventory.review_sessions),
+        ("orbit", &inventory.orbit_executions),
+    ];
+    for (root, ids) in named {
+        for name in ids.iter().filter(|name| plain(name)) {
+            paths.push(format!("{root}/{name}"));
+        }
+    }
+    paths
 }
 
 /// `POST /api/v1/projects/{id}/repositories/{repository_id}/rebind`: re-observe
@@ -1232,8 +1380,180 @@ pub async fn project_events(
 
 #[cfg(test)]
 mod tests {
-    use super::{checkout_mismatch, derive_project_id, prompt_guidance};
+    use super::{checkout_mismatch, derive_project_id, prompt_guidance, purge_paths};
     use luuna_domain::RepositoryIdentity;
+    use luuna_storage::PurgeInventory;
+
+    #[test]
+    fn purge_paths_name_the_projects_folders_and_skip_unsafe_ids() {
+        let inventory = |runs: &[&str], attempts: &[&str], reviews: &[&str], orbit: &[&str]| {
+            let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+            PurgeInventory {
+                project_id: "alpha".into(),
+                was_removed: false,
+                repositories: vec![],
+                runs: owned(runs),
+                attempts: owned(attempts),
+                review_sessions: owned(reviews),
+                orbit_executions: owned(orbit),
+                busy_runs: vec![],
+            }
+        };
+        assert_eq!(
+            purge_paths(&inventory(
+                &["run-1"],
+                &["attempt-1"],
+                &["review-1"],
+                &["0f3c"]
+            )),
+            [
+                "components/projects/alpha",
+                "sandboxes/alpha",
+                "worktrees/run-1",
+                "artifacts/run-1",
+                "attempts/run-1",
+                "attempts/attempt-1",
+                "reviews/review-1",
+                "orbit/0f3c",
+            ]
+        );
+        let unsafe_ids = ["", ".", "..", "a/b", "a\\b", "c:", "x\0y", "../alpha"];
+        assert_eq!(
+            purge_paths(&inventory(
+                &unsafe_ids,
+                &unsafe_ids,
+                &unsafe_ids,
+                &unsafe_ids
+            )),
+            ["components/projects/alpha", "sandboxes/alpha"]
+        );
+    }
+
+    /// A publication verifies its sources before it takes `active`, and its
+    /// run stays `reviewed`, so neither the busy states nor a snapshot of
+    /// `active` taken before the store would show it. The purge holds `active`
+    /// from before it takes the store until it has finished: an admission
+    /// that arrives meanwhile waits, and then finds the run gone.
+    #[tokio::test]
+    async fn no_run_is_admitted_until_a_pending_purge_has_finished() {
+        use crate::{AppState, RuntimeConfig};
+        use axum::Json;
+        use luuna_domain::{DirtyState, RepositoryObservation, RunState};
+        use serde_json::json;
+        use std::{sync::mpsc, sync::TryLockError, time::Duration};
+        use tokio::sync::watch;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::open(RuntimeConfig {
+            data_dir: root.path().join("data"),
+            pi_program: "python3".into(),
+            pi_launcher_args: vec![],
+            git_program: "git".into(),
+            provider: None,
+            model: None,
+            token: "synthetic-purge-admission-token-of-32-bytes".into(),
+            max_run_seconds: 10,
+        })
+        .unwrap()
+        .without_components();
+        {
+            let mut store = state.store.lock().unwrap();
+            let observation = RepositoryObservation {
+                local_path: root.path().join("app").to_string_lossy().into_owned(),
+                identity: RepositoryIdentity {
+                    remote: Some("https://example.invalid/app.git".into()),
+                    push_remote: None,
+                    root_commits: vec!["1".repeat(40)],
+                    shallow: false,
+                },
+                head_commit: "2".repeat(40),
+                branch: Some("main".into()),
+                remote_default_branch: None,
+                local_branches: vec!["main".into()],
+                dirty: DirtyState::default(),
+                git_version: "git version 2.43.0".into(),
+                observed_at: "2026-12-01T00:00:00.000Z".into(),
+            };
+            store
+                .register_project("alpha", "Alpha", &[("app".into(), observation)])
+                .unwrap();
+            let run = store.create_run("alpha-run", "alpha", json!({})).unwrap();
+            let run = store
+                .transition_run(
+                    &run.id,
+                    run.revision,
+                    RunState::Running,
+                    "run.running",
+                    json!({}),
+                )
+                .unwrap();
+            store
+                .transition_run(
+                    &run.id,
+                    run.revision,
+                    RunState::Completed,
+                    "run.completed",
+                    json!({}),
+                )
+                .unwrap();
+        }
+        // A long request holds the store, so the purge waits for it.
+        let (locked, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holder = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let _store = state.store.lock().unwrap();
+                locked.send(()).unwrap();
+                let _ = released.recv();
+            })
+        };
+        held.recv().unwrap();
+        let purge = tokio::spawn(super::purge_project(
+            state.clone(),
+            "alpha".into(),
+            Some("alpha".into()),
+        ));
+        let mut closed = false;
+        for _ in 0..400 {
+            if matches!(state.active.try_lock(), Err(TryLockError::WouldBlock)) {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            closed,
+            "admission stayed open while the purge waited for the store"
+        );
+        // A publication's admission: `active`, then the store, then the run.
+        let admission = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let mut active = state.active.lock().unwrap();
+                let store = state.store.lock().unwrap();
+                let admitted = store.get_run("alpha-run").unwrap().is_some();
+                if admitted {
+                    active.insert("alpha-run".into(), watch::channel(false).0);
+                }
+                admitted
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !admission.is_finished(),
+            "a run was admitted while the purge was pending"
+        );
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let Json(body) = purge.await.unwrap().unwrap();
+        assert_eq!(body["purged"], "alpha");
+        assert!(
+            !admission.join().unwrap(),
+            "a run was admitted after its records were purged"
+        );
+        assert!(state.active.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn prompt_guidance_extracts_one_section_and_flattens_several() {

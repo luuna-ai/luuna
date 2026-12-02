@@ -211,6 +211,27 @@ export interface ProjectView {
   prerequisites?: TestingPrerequisite[];
 }
 
+/** A registered checkout a purge left exactly where and as it was (ADR 0087). */
+export interface KeptCheckout {
+  repository_id: string;
+  local_path: string;
+}
+
+/** What a purge deleted for good, and where the backup of all of it is (ADR 0087). */
+export interface ProjectPurgeResult {
+  purged: string;
+  was_removed: boolean;
+  /** The backup folder under the data folder's backups: a database snapshot, the moved folders and purge.json. */
+  backup: string;
+  /** Rows deleted per table; tables without a deleted row are left out. */
+  deleted: Record<string, number>;
+  /** Data-folder-relative folders moved into the backup. */
+  moved: string[];
+  kept_checkouts: KeptCheckout[];
+  /** The checkout whose .luuna stores (tickets, memory, prompts) stay where they are, in repository store mode. */
+  repository_store: KeptCheckout | null;
+}
+
 export type CheckStatus = "passed" | "failed" | "blocked" | "cancelled" | "interrupted";
 export type BaselineStatus = "running" | CheckStatus;
 
@@ -1719,9 +1740,19 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repositoryId)}/rebind`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
-  /** Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk; registering the same repositories at the same folders brings it back. */
-  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }> {
-    return this.request(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE", signal });
+  /**
+   * Removes a project from every list and frees its folders (ADR 0063). Its records stay on disk;
+   * registering the same repositories at the same folders brings it back. With `{ purge: true }`
+   * (ADR 0087) the project, listed or removed, is purged instead: its records are deleted for good
+   * after a backup, the request restating the project ID as its confirmation, and its registered
+   * checkouts and their .luuna stores are not touched.
+   */
+  removeProject(projectId: string, signal?: AbortSignal): Promise<{ removed: string }>;
+  removeProject(projectId: string, signal: AbortSignal | undefined, options: { purge: true }): Promise<ProjectPurgeResult>;
+  removeProject(projectId: string, signal?: AbortSignal, options?: { purge: true }): Promise<{ removed: string } | ProjectPurgeResult> {
+    const id = encodeURIComponent(projectId);
+    const query = options?.purge ? `?purge=true&confirm=${id}` : "";
+    return this.request(`/projects/${id}${query}`, { method: "DELETE", signal });
   }
 
   listBaselines(id: string, signal?: AbortSignal): Promise<BaselineEvidence[]> {

@@ -253,7 +253,7 @@ export function useProjects(client: LuunaClient | null, connectionEpoch: number,
     client, projects, selected, setSelected, view, events, draft, setDraft, discovery, setDiscovery, baselines,
     pendingBaselineRuns, setPendingBaselineRuns, error, setError, busy, componentContext, setComponentContext,
     componentStatus, setComponentStatus, componentEpoch, setComponentEpoch, baselineLog, setBaselineLog,
-    exported, setExported, guarded, refresh, afterRemoval, requested,
+    exported, setExported, guarded, refresh, afterRemoval, notify, requested,
   };
 }
 

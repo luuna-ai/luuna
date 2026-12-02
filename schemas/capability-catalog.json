@@ -241,8 +241,10 @@
         "internal"
       ],
       "required_by": [
-        "docs/decisions/0063-removing-a-project.md"
-      ]
+        "docs/decisions/0063-removing-a-project.md",
+        "docs/decisions/0087-purging-a-project.md"
+      ],
+      "acknowledgment": "A purge (?purge=true) restates the project ID as confirm: the desktop sends it once the ID is typed, the TUI with --purge --confirm (ADR 0087)."
     },
     {
       "id": "projects.events",
