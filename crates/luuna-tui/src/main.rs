@@ -248,7 +248,16 @@ async fn main() -> std::process::ExitCode {
                 let mut command = tokio::process::Command::new(std::env::current_exe()?);
                 command
                     .args(&argv)
-                    .env("LUUNA_PRIVATE_SETTINGS_LOADED", "1");
+                    .env("LUUNA_PRIVATE_SETTINGS_LOADED", "1")
+                    .env_remove(luuna_tui::components::PRIVATE_SETTINGS_NAMES);
+                // Names only, never values: the provider keys set below from the
+                // settings, so the processes Intent starts keep the keys the user's
+                // own shell exported (components::intent_environment).
+                if let Some(names) =
+                    luuna_tui::components::injected_key_names(&vars, luuna_tui::setup::unset)
+                {
+                    command.env(luuna_tui::components::PRIVATE_SETTINGS_NAMES, names);
+                }
                 for (name, value) in vars {
                     if luuna_tui::setup::unset(&name) {
                         command.env(name, value);

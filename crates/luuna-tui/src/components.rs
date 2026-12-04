@@ -300,6 +300,120 @@ mod tests {
     }
 
     #[test]
+    fn intent_environment_drops_only_the_provider_keys_lu_injected() {
+        let secret = "test-secret-intent-env-scrub";
+        let vars = |marker: bool, list: &str| {
+            let mut vars = vec![
+                ("ANTHROPIC_API_KEY".to_owned(), "shell-anthropic".to_owned()),
+                ("OPENROUTER_API_KEY".to_owned(), secret.to_owned()),
+                ("OPENAI_API_KEY".to_owned(), secret.to_owned()),
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                (PRIVATE_SETTINGS_NAMES.to_owned(), list.to_owned()),
+            ];
+            if marker {
+                vars.push(("LUUNA_PRIVATE_SETTINGS_LOADED".to_owned(), "1".to_owned()));
+            }
+            vars
+        };
+        let list = " OPENROUTER_API_KEY,openai_api_key,PATH,,";
+        for marker in [true, false] {
+            let env = intent_environment(vars(marker, list));
+            let names: Vec<&str> = env.keys().map(String::as_str).collect();
+            assert_eq!(names, ["ANTHROPIC_API_KEY", "PATH"], "marker {marker}");
+            assert_eq!(env["ANTHROPIC_API_KEY"], "shell-anthropic");
+            assert_eq!(env["PATH"], "/usr/bin:/bin");
+        }
+
+        let env = intent_environment(vars(true, "PATH"));
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "PATH"
+            ]
+        );
+    }
+
+    #[test]
+    fn injected_key_names_lists_only_saved_keys_the_shell_left_unset() {
+        let saved: BTreeMap<String, String> = [
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "LUUNA_GITHUB_TOKEN",
+            "LUUNA_API_TOKEN",
+            "LUUNA_DATA_DIR",
+        ]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                format!("test-secret-intent-env-scrub-{name}"),
+            )
+        })
+        .collect();
+        assert_eq!(
+            injected_key_names(&saved, |name| name != "ANTHROPIC_API_KEY").as_deref(),
+            Some("OPENROUTER_API_KEY,LUUNA_GITHUB_TOKEN")
+        );
+        assert_eq!(injected_key_names(&saved, |_| false), None);
+        let token = BTreeMap::from([(
+            "LUUNA_API_TOKEN".to_owned(),
+            "test-secret-intent-env-scrub-token".to_owned(),
+        )]);
+        assert_eq!(injected_key_names(&token, |_| true), None);
+    }
+
+    #[test]
+    fn intent_environment_drops_every_secret_the_private_settings_can_hold() {
+        let not_secret = [
+            "LUUNA_DATA_DIR",
+            "LUUNA_COMPONENTS_ROOT",
+            "LUUNA_BUN",
+            crate::credentials::KEYCHAIN_NAMES,
+        ];
+        let settings: Vec<&str> = crate::setup::settings_names().collect();
+        for name in not_secret {
+            assert!(settings.contains(&name), "{name} is no longer a setting");
+        }
+        let saved: BTreeMap<String, String> = settings
+            .iter()
+            .map(|name| {
+                let value = if not_secret.contains(name) {
+                    "not-secret".to_owned()
+                } else {
+                    format!("test-secret-intent-env-scrub-{name}")
+                };
+                (name.to_string(), value)
+            })
+            .collect();
+        let list = injected_key_names(&saved, |_| true).expect("saved provider keys");
+        let vars = saved.into_iter().chain([
+            ("LUUNA_PRIVATE_SETTINGS_LOADED".to_owned(), "1".to_owned()),
+            (PRIVATE_SETTINGS_NAMES.to_owned(), list),
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+        ]);
+
+        let env = intent_environment(vars);
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "LUUNA_BUN",
+                "LUUNA_COMPONENTS_ROOT",
+                "LUUNA_DATA_DIR",
+                "LUUNA_KEYCHAIN_NAMES",
+                "PATH"
+            ]
+        );
+        for (name, value) in &env {
+            assert!(!value.contains("test-secret"), "{name} carries a secret");
+        }
+    }
+
+    #[test]
     fn instructions_file_follows_rule_r86() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -548,44 +662,77 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     }
 }
 
+/// Set by a `lu` that relaunches with its private settings: the names, never the values, of the
+/// provider keys that relaunch set from the settings, comma-separated. [`intent_environment`]
+/// drops exactly those keys, so the processes Intent starts keep the keys the user's own shell
+/// exported.
+pub const PRIVATE_SETTINGS_NAMES: &str = "LUUNA_PRIVATE_SETTINGS_NAMES";
+
 /// Luuna's own credentials and connection, which no process Intent starts needs. The settings
-/// marker goes with them, so a `lu` that an agent command starts loads its own settings instead
-/// of trusting a marker for credentials that were removed.
-const LUUNA_CREDENTIALS: [&str; 5] = [
+/// marker and the names list go with them, so a `lu` that an agent command starts loads its own
+/// settings instead of trusting a marker for credentials that were removed.
+const LUUNA_CREDENTIALS: [&str; 6] = [
     "LUUNA_API_TOKEN",
     "LUUNA_URL",
     "LUUNA_GITHUB_TOKEN",
     "LUUNA_PI_AUTH_FILE",
     "LUUNA_PRIVATE_SETTINGS_LOADED",
+    PRIVATE_SETTINGS_NAMES,
 ];
 
-/// The prefix of the `LUUNA_PI_<provider key>` aliases Pi accepts for a provider key.
-const PI_ALIAS: &str = "LUUNA_PI_";
+/// Every `LUUNA_PI_*` variable configures Luuna's Pi (its command, its arguments, its auth file,
+/// the provider-key aliases Pi accepts), and no process Intent starts needs one.
+const PI_PREFIX: &str = "LUUNA_PI_";
+
+/// The names, never the values, of the provider keys a relaunch sets from the saved settings
+/// `saved`: the [`crate::credentials::NAMES`] entries, in that order, that `saved` holds and the
+/// shell leaves unset (`unset`; `main` passes [`crate::setup::unset`], as its relaunch loop
+/// does), joined by commas. `None` when there are none, so no empty list is ever set.
+pub fn injected_key_names(
+    saved: &BTreeMap<String, String>,
+    unset: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let names: Vec<&str> = crate::credentials::NAMES
+        .iter()
+        .copied()
+        .filter(|name| saved.contains_key(*name) && unset(name))
+        .collect();
+    (!names.is_empty()).then(|| names.join(","))
+}
 
 /// The environment Intent sees and hands to every process it starts (git, the editor, a split
 /// pane, an agent command): `vars` without Luuna's credentials. Intent reads only
 /// `LUUNA_ROOTS_USER` and `LUUNA_ROOTS_AGENT`, and none of its children needs a Luuna
-/// credential. Always dropped: [`LUUNA_CREDENTIALS`] and the `LUUNA_PI_` alias of every
-/// [`crate::credentials::NAMES`] entry. Provider keys from the user's own shell stay, because an
-/// agent command may need them; once `lu` has relaunched with its private settings
-/// (`LUUNA_PRIVATE_SETTINGS_LOADED`), they may be keys it loaded from them, so they go too. Names
-/// compare without regard to case, as the other component filters do.
+/// credential or Pi setting.
+///
+/// Always dropped: [`LUUNA_CREDENTIALS`] and every name that starts with [`PI_PREFIX`]. A
+/// provider key ([`crate::credentials::NAMES`]) is dropped only when [`PRIVATE_SETTINGS_NAMES`]
+/// names it, because `lu` set it from its private settings when it relaunched. A key the user's
+/// own shell exported stays, because an agent command (`claude -p`, `codex exec`) may need it.
+/// The settings marker alone cannot tell the two apart: a relaunched `lu` hands the marker to
+/// every process it starts, and the shell's keys travel with it, while on macOS saved keys
+/// usually live in the keychain, whose values reach only the runtime. A stale list only drops
+/// more. Names compare without regard to case, as the other component filters do.
 fn intent_environment(
     vars: impl IntoIterator<Item = (String, String)>,
 ) -> BTreeMap<String, String> {
     let vars: Vec<(String, String)> = vars.into_iter().collect();
-    let names = crate::credentials::NAMES;
-    let settings_loaded = vars
+    let injected: Vec<String> = vars
         .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("LUUNA_PRIVATE_SETTINGS_LOADED"));
+        .filter(|(name, _)| name.eq_ignore_ascii_case(PRIVATE_SETTINGS_NAMES))
+        .flat_map(|(_, list)| list.split(','))
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
     let is = |name: &str, list: &[&str]| list.iter().any(|item| name.eq_ignore_ascii_case(item));
     vars.into_iter()
         .filter(|(name, _)| {
-            let alias = name
-                .get(..PI_ALIAS.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PI_ALIAS))
-                && name.get(PI_ALIAS.len()..).is_some_and(|key| is(key, names));
-            !(is(name, &LUUNA_CREDENTIALS) || alias || (settings_loaded && is(name, names)))
+            let pi = name
+                .get(..PI_PREFIX.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PI_PREFIX));
+            let loaded = is(name, crate::credentials::NAMES)
+                && injected.iter().any(|item| name.eq_ignore_ascii_case(item));
+            !(is(name, &LUUNA_CREDENTIALS) || pi || loaded)
         })
         .collect()
 }

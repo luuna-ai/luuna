@@ -42,6 +42,19 @@ const PROVIDER_KEYS: &[&str] = &[
     "OPENROUTER_API_KEY",
 ];
 
+/// The names the private settings may hold besides [`PROVIDER_KEYS`].
+const SETTINGS: [&str; 9] = [
+    "LUUNA_API_TOKEN",
+    "LUUNA_DATA_DIR",
+    "LUUNA_PI_COMMAND",
+    "LUUNA_PI_ARGS_JSON",
+    "LUUNA_PI_AUTH_FILE",
+    "LUUNA_COMPONENTS_ROOT",
+    "LUUNA_BUN",
+    "LUUNA_GITHUB_TOKEN",
+    crate::credentials::KEYCHAIN_NAMES,
+];
+
 pub fn directory() -> io::Result<PathBuf> {
     let config = crate::config::path().ok_or_else(|| {
         io::Error::other("Set HOME or XDG_CONFIG_HOME to a private user directory")
@@ -79,19 +92,15 @@ fn secure_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Every name the private settings may hold: [`SETTINGS`], then [`PROVIDER_KEYS`].
+/// `components::tests::intent_environment_drops_every_secret_the_private_settings_can_hold`
+/// walks them, so no secret setting reaches a process Intent starts.
+pub(crate) fn settings_names() -> impl Iterator<Item = &'static str> {
+    SETTINGS.into_iter().chain(PROVIDER_KEYS.iter().copied())
+}
+
 fn allowed(name: &str) -> bool {
-    matches!(
-        name,
-        "LUUNA_API_TOKEN"
-            | "LUUNA_DATA_DIR"
-            | "LUUNA_PI_COMMAND"
-            | "LUUNA_PI_ARGS_JSON"
-            | "LUUNA_PI_AUTH_FILE"
-            | "LUUNA_COMPONENTS_ROOT"
-            | "LUUNA_BUN"
-            | "LUUNA_GITHUB_TOKEN"
-            | crate::credentials::KEYCHAIN_NAMES
-    ) || PROVIDER_KEYS.contains(&name)
+    settings_names().any(|allowed| allowed == name)
 }
 
 pub fn load(path: &Path) -> io::Result<BTreeMap<String, String>> {
