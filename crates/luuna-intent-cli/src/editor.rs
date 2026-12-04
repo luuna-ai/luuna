@@ -734,7 +734,6 @@ mod tests {
                         "tmux {arguments} lacks PATH"
                     );
                 }
-                let _ = fs::remove_dir_all(dir);
             }
         }
     }

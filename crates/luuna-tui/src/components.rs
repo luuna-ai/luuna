@@ -244,6 +244,9 @@ mod tests {
             "LUUNA_GITHUB_TOKEN",
             "LUUNA_PI_AUTH_FILE",
             "LUUNA_PI_ANTHROPIC_API_KEY",
+            "LUUNA_PI_COMMAND",
+            "LUUNA_PI_ARGS_JSON",
+            "Luuna_Pi_Future_Setting",
         ];
         let providers = ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"];
         let rest = [
@@ -284,17 +287,16 @@ mod tests {
         let mut loaded = vars();
         loaded.push(("LUUNA_PRIVATE_SETTINGS_LOADED".into(), "1".into()));
         let env = intent_environment(loaded);
-        for name in luuna
-            .iter()
-            .chain(&providers)
-            .chain(&["LUUNA_PRIVATE_SETTINGS_LOADED"])
-        {
+        for name in luuna.iter().chain(&["LUUNA_PRIVATE_SETTINGS_LOADED"]) {
             assert!(!env.contains_key(*name), "{name} reached Intent");
+        }
+        for name in providers {
+            assert_eq!(env.get(name).map(String::as_str), Some(secret), "{name}");
         }
         for (name, value) in rest {
             assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
         }
-        assert_eq!(env.len(), rest.len());
+        assert_eq!(env.len(), providers.len() + rest.len());
     }
 
     #[test]

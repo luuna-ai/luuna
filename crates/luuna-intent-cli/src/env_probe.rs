@@ -10,6 +10,7 @@
 
 use luuna_intent::ids::random_hex;
 use std::fs;
+use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,7 +28,25 @@ pub(crate) enum Probe {
     /// The re-run, holding the credential: exercise the code under test.
     Inner(PathBuf),
     /// The re-run passed: inspect what the fake programs recorded.
-    Outer(PathBuf),
+    Outer(ProbeDir),
+}
+
+/// The probe folder of the first run, removed when it is dropped: at the end
+/// of the test, or while a failing test unwinds. The re-run never owns it.
+pub(crate) struct ProbeDir(PathBuf);
+
+impl Drop for ProbeDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Deref for ProbeDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
 }
 
 /// Re-run `test` (its full path, for `--exact`) with fake programs on `PATH`,
@@ -36,11 +55,15 @@ pub(crate) enum Probe {
 ///
 /// The re-run gets only the variables listed here, so it holds no credential
 /// or setting of the shell that runs the tests.
+///
+/// The probe folder is always removed, whether the test passes or fails; when
+/// the re-run fails, the failure message carries its stdout and stderr.
 pub(crate) fn probe(test: &str, fakes: &[(&str, &str)]) -> Probe {
     if let Some(dir) = std::env::var_os(INNER) {
         return Probe::Inner(PathBuf::from(dir));
     }
-    let dir = std::env::temp_dir().join(format!("luuna-intent-env-probe-{}", random_hex(12)));
+    let dir =
+        ProbeDir(std::env::temp_dir().join(format!("luuna-intent-env-probe-{}", random_hex(12))));
     fs::create_dir_all(dir.join("home")).expect("create the probe directory");
     for (name, body) in fakes {
         let program = dir.join(name);
@@ -51,7 +74,7 @@ pub(crate) fn probe(test: &str, fakes: &[(&str, &str)]) -> Probe {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
             .expect("make a fake program executable");
     }
-    let mut search = vec![dir.clone()];
+    let mut search = vec![dir.to_path_buf()];
     if let Some(path) = std::env::var_os("PATH") {
         search.extend(std::env::split_paths(&path));
     }
@@ -61,7 +84,7 @@ pub(crate) fn probe(test: &str, fakes: &[(&str, &str)]) -> Probe {
     let mut child = Command::new(std::env::current_exe().expect("the test binary"))
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()
-        .env(INNER, &dir)
+        .env(INNER, &*dir)
         .env("PATH", path)
         .env("HOME", dir.join("home"))
         .env("LUUNA_API_TOKEN", SECRET)
