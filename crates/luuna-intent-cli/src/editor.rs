@@ -277,8 +277,12 @@ pub struct SpawnResult {
 pub type Spawner = dyn Fn(&[String], &Path) -> SpawnResult;
 
 /// Real non-interactive process spawn used for best-effort split panes.
+///
+/// Like the editor, the multiplexer gets exactly the caller's environment
+/// (TMUX, TMUX_PANE, the zellij session, TERM, PATH, HOME, DISPLAY) and
+/// nothing only this process holds, such as an exported Luuna credential.
 #[must_use]
-pub fn real_spawner(argv: &[String], cwd: &Path) -> SpawnResult {
+pub fn real_spawner(argv: &[String], cwd: &Path, env: &Environment) -> SpawnResult {
     let Some((program, args)) = argv.split_first() else {
         return SpawnResult {
             status: None,
@@ -288,6 +292,8 @@ pub fn real_spawner(argv: &[String], cwd: &Path) -> SpawnResult {
     match Command::new(program)
         .args(args)
         .current_dir(cwd)
+        .env_clear()
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -351,7 +357,11 @@ pub fn show_in_editor_pane(
     let Some(Multiplexer::Tmux) = detect_multiplexer(env) else {
         return launch_editor_split(env, file, cwd, spawner);
     };
-    let spawn = spawner.unwrap_or(&real_spawner);
+    let real = |argv: &[String], cwd: &Path| real_spawner(argv, cwd, env);
+    let spawn: &dyn Fn(&[String], &Path) -> SpawnResult = match spawner {
+        Some(spawn) => spawn,
+        None => &real,
+    };
     let editor = resolve_editor(env);
     if let Some(id) = pane.id.as_deref().filter(|_| vim_family(&editor)) {
         let checked = spawn(
@@ -448,7 +458,7 @@ pub fn launch_in_split(
     );
     let result = match spawner {
         Some(spawn) => spawn(&argv, command.cwd),
-        None => real_spawner(&argv, command.cwd),
+        None => real_spawner(&argv, command.cwd, env),
     };
     SplitLaunch {
         mux,

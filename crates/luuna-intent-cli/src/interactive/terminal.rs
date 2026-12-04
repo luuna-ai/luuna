@@ -249,31 +249,22 @@ impl ProcessTerminal {
 
     #[cfg(unix)]
     fn enable_raw(&mut self) {
-        use std::process::Command;
-        let saved = Command::new("stty")
+        let saved = stty()
             .arg("-g")
-            .stdin(std::process::Stdio::inherit())
             .output()
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
         if let Some(state) = &saved {
-            let _ = Command::new("stty")
-                .args(["raw", "-echo"])
-                .stdin(std::process::Stdio::inherit())
-                .status();
+            let _ = stty().args(["raw", "-echo"]).status();
             self.saved_stty = Some(state.clone());
         }
     }
 
     #[cfg(unix)]
     fn disable_raw(&mut self) {
-        use std::process::Command;
         if let Some(state) = self.saved_stty.take() {
-            let _ = Command::new("stty")
-                .arg(state)
-                .stdin(std::process::Stdio::inherit())
-                .status();
+            let _ = stty().arg(state).status();
         }
     }
 
@@ -556,12 +547,24 @@ fn env_dimensions() -> (usize, usize) {
     (columns, rows)
 }
 
+/// `stty` acts on the terminal it inherits as standard input, not on the
+/// environment, so it starts from an empty environment with only `PATH` to
+/// find it: a credential this process holds never reaches it.
+#[cfg(unix)]
+fn stty() -> std::process::Command {
+    let mut command = std::process::Command::new("stty");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command.stdin(std::process::Stdio::inherit());
+    command
+}
+
 #[cfg(unix)]
 fn process_dimensions(_output: OutputTarget) -> (usize, usize) {
-    use std::process::{Command, Stdio};
-    let parsed = Command::new("stty")
+    let parsed = stty()
         .arg("size")
-        .stdin(Stdio::inherit())
         .output()
         .ok()
         .filter(|result| result.status.success())

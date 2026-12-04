@@ -82,6 +82,10 @@ fn proposal_kind_name(kind: ProposalKind) -> &'static str {
     }
 }
 
+/// Run Git with the caller's exact environment and a hard timeout, as
+/// `drift::git` does: `env_clear` keeps out anything only this process holds,
+/// such as an exported Luuna credential, while PATH, HOME and `GIT_*` arrive
+/// through the given environment.
 fn git(
     root: &Path,
     args: &[&str],
@@ -90,6 +94,7 @@ fn git(
     let mut child = Command::new("git")
         .args(args)
         .current_dir(root)
+        .env_clear()
         .envs(environment)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
