@@ -650,6 +650,85 @@ mod tests {
         assert_eq!(calls[3][1], "select-pane");
     }
 
+    /// The split-pane commands that tmux runs see the environment the caller
+    /// injects (the multiplexer, terminal and display it needs), never a
+    /// credential this process holds.
+    #[cfg(unix)]
+    #[test]
+    fn multiplexer_commands_get_only_the_environment_they_are_given() {
+        use crate::env_probe::{Probe, SECRET, probe, records, variable};
+
+        let test = "editor::tests::multiplexer_commands_get_only_the_environment_they_are_given";
+        let tmux = "case \"$1\" in split-window) echo '%7' ;; esac";
+        match probe(test, &[("tmux", tmux)]) {
+            Probe::Inner(dir) => {
+                let env = BTreeMap::from([
+                    ("PATH".to_owned(), std::env::var("PATH").expect("PATH")),
+                    ("HOME".to_owned(), dir.join("home").display().to_string()),
+                    ("TERM".to_owned(), "xterm-256color".to_owned()),
+                    ("TMUX".to_owned(), "probe-socket,1,0".to_owned()),
+                    ("TMUX_PANE".to_owned(), "%3".to_owned()),
+                    ("DISPLAY".to_owned(), ":0".to_owned()),
+                    ("EDITOR".to_owned(), "vi".to_owned()),
+                ]);
+                assert_eq!(
+                    launch_in_split(
+                        &env,
+                        SplitCommand {
+                            command: "less",
+                            file: "f.md",
+                            cwd: &dir,
+                            focus: false,
+                        },
+                        None,
+                    ),
+                    SplitLaunch {
+                        mux: Some(Multiplexer::Tmux),
+                        ok: true
+                    }
+                );
+                let mut pane = EditorPane::default();
+                assert!(show_in_editor_pane(&env, &mut pane, "f.md", &dir, None).ok);
+                assert_eq!(pane.id.as_deref(), Some("%7"));
+            }
+            Probe::Outer(dir) => {
+                let records = records(&dir, "tmux");
+                for (arguments, lines) in &records {
+                    for line in lines {
+                        assert!(
+                            !line.contains(SECRET) && !line.starts_with("LUUNA_"),
+                            "tmux {arguments} saw {}",
+                            variable(line)
+                        );
+                    }
+                }
+                let splits: Vec<_> = records
+                    .iter()
+                    .filter(|(arguments, _)| arguments.starts_with("split-window"))
+                    .collect();
+                assert_eq!(splits.len(), 2, "split-window records: {splits:?}");
+                for (arguments, lines) in &splits {
+                    for expected in [
+                        "TMUX=probe-socket,1,0",
+                        "TMUX_PANE=%3",
+                        "TERM=xterm-256color",
+                        "DISPLAY=:0",
+                    ] {
+                        assert!(
+                            lines.iter().any(|line| line == expected),
+                            "tmux {arguments} lacks {expected}"
+                        );
+                    }
+                    assert!(
+                        lines.iter().any(|line| line.starts_with("PATH=")),
+                        "tmux {arguments} lacks PATH"
+                    );
+                }
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn native_windows_editor_receives_the_file_argument() {

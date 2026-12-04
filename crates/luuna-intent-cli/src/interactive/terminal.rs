@@ -987,4 +987,58 @@ mod tests {
         assert!(QUIT_SIGNAL.swap(false, Ordering::SeqCst));
         assert!(RESIZE_SIGNAL.swap(false, Ordering::SeqCst));
     }
+
+    /// The terminal size query and raw mode act on the inherited terminal, so
+    /// those helper processes get only `PATH`: no home folder and never a
+    /// credential this process holds.
+    #[cfg(unix)]
+    #[test]
+    fn stty_gets_only_path_never_a_held_credential() {
+        use crate::env_probe::{Probe, SECRET, probe, records, variable};
+
+        let test = "interactive::terminal::tests::stty_gets_only_path_never_a_held_credential";
+        let stty = "case \"$1\" in size) echo '24 80' ;; -g) echo fake-saved ;; esac";
+        match probe(test, &[("stty", stty)]) {
+            Probe::Inner(_) => {
+                let mut terminal = ProcessTerminal::new();
+                assert_eq!(terminal.columns(), 80);
+                assert_eq!(terminal.rows(), 24);
+                terminal.enable_raw();
+                assert_eq!(terminal.saved_stty.as_deref(), Some("fake-saved"));
+                terminal.disable_raw();
+                assert_eq!(terminal.saved_stty, None);
+            }
+            Probe::Outer(dir) => {
+                let records = records(&dir, "stty");
+                let arguments: Vec<&str> = records
+                    .iter()
+                    .map(|(arguments, _)| arguments.as_str())
+                    .collect();
+                assert_eq!(arguments, ["size", "-g", "raw -echo", "fake-saved"]);
+                for (arguments, lines) in &records {
+                    for line in lines {
+                        assert!(
+                            !line.contains(SECRET) && !line.starts_with("LUUNA_"),
+                            "stty {arguments} saw {}",
+                            variable(line)
+                        );
+                    }
+                }
+                for (arguments, lines) in &records {
+                    assert!(
+                        lines.iter().any(|line| line.starts_with("PATH=")),
+                        "stty {arguments} lacks PATH"
+                    );
+                    for line in lines {
+                        assert!(
+                            !line.starts_with("HOME="),
+                            "stty {arguments} saw {}",
+                            variable(line)
+                        );
+                    }
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
 }

@@ -10,6 +10,8 @@ pub mod commands_review;
 pub mod commands_tend;
 pub mod commands_think;
 pub mod editor;
+#[cfg(all(test, unix))]
+mod env_probe;
 pub mod interactive;
 pub mod io;
 pub mod output;
