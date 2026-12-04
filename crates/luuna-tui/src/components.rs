@@ -1,6 +1,8 @@
 //! Native component commands for the terminal guide.
 //! Atlas, Beacon, Missions and Intent use compiled Rust libraries.
-//! All command environments exclude the runtime connection URL and token.
+//! All command environments exclude the runtime connection URL and token. Intent's, which every
+//! process Intent starts receives, also excludes Luuna's other credentials (`intent_environment`).
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,6 +232,69 @@ mod tests {
     #[test]
     fn ansi_colour_codes_are_stripped() {
         assert_eq!(strip_ansi("\u{1b}[32mok\u{1b}[0m"), "ok");
+    }
+
+    #[test]
+    fn intent_environment_leaves_luuna_credentials_out() {
+        let secret = "test-secret-intent-env-scrub";
+        let luuna = [
+            "LUUNA_API_TOKEN",
+            "luuna_api_token",
+            "LUUNA_URL",
+            "LUUNA_GITHUB_TOKEN",
+            "LUUNA_PI_AUTH_FILE",
+            "LUUNA_PI_ANTHROPIC_API_KEY",
+        ];
+        let providers = ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"];
+        let rest = [
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/home/someone"),
+            ("TERM", "xterm-256color"),
+            ("TMUX", "/tmp/tmux-1/default,1,0"),
+            ("TMUX_PANE", "%3"),
+            ("ZELLIJ_SESSION_NAME", "work"),
+            ("DISPLAY", ":0"),
+            ("GIT_CONFIG_GLOBAL", "/home/someone/.gitconfig"),
+            ("LUUNA_ROOTS_USER", "human:someone"),
+            ("ROOTS_SESSION", "session"),
+            ("VISUAL", "vi"),
+            ("LUUNA_DATA_DIR", "/home/someone/.luuna"),
+        ];
+        let vars = || {
+            luuna
+                .iter()
+                .chain(&providers)
+                .map(|name| (name.to_string(), secret.to_string()))
+                .chain(rest.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+                .collect::<Vec<_>>()
+        };
+
+        let env = intent_environment(vars());
+        for name in luuna {
+            assert!(!env.contains_key(name), "{name} reached Intent");
+        }
+        for name in providers {
+            assert_eq!(env.get(name).map(String::as_str), Some(secret), "{name}");
+        }
+        for (name, value) in rest {
+            assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
+        }
+        assert_eq!(env.len(), providers.len() + rest.len());
+
+        let mut loaded = vars();
+        loaded.push(("LUUNA_PRIVATE_SETTINGS_LOADED".into(), "1".into()));
+        let env = intent_environment(loaded);
+        for name in luuna
+            .iter()
+            .chain(&providers)
+            .chain(&["LUUNA_PRIVATE_SETTINGS_LOADED"])
+        {
+            assert!(!env.contains_key(*name), "{name} reached Intent");
+        }
+        for (name, value) in rest {
+            assert_eq!(env.get(name).map(String::as_str), Some(value), "{name}");
+        }
+        assert_eq!(env.len(), rest.len());
     }
 
     #[test]
@@ -481,13 +546,51 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     }
 }
 
-/// The environment a component command sees: this process's, without the runtime connection.
-fn component_environment() -> std::collections::BTreeMap<String, String> {
-    std::env::vars()
-        .filter(|(k, _)| {
-            !k.eq_ignore_ascii_case("LUUNA_API_TOKEN") && !k.eq_ignore_ascii_case("LUUNA_URL")
+/// Luuna's own credentials and connection, which no process Intent starts needs. The settings
+/// marker goes with them, so a `lu` that an agent command starts loads its own settings instead
+/// of trusting a marker for credentials that were removed.
+const LUUNA_CREDENTIALS: [&str; 5] = [
+    "LUUNA_API_TOKEN",
+    "LUUNA_URL",
+    "LUUNA_GITHUB_TOKEN",
+    "LUUNA_PI_AUTH_FILE",
+    "LUUNA_PRIVATE_SETTINGS_LOADED",
+];
+
+/// The prefix of the `LUUNA_PI_<provider key>` aliases Pi accepts for a provider key.
+const PI_ALIAS: &str = "LUUNA_PI_";
+
+/// The environment Intent sees and hands to every process it starts (git, the editor, a split
+/// pane, an agent command): `vars` without Luuna's credentials. Intent reads only
+/// `LUUNA_ROOTS_USER` and `LUUNA_ROOTS_AGENT`, and none of its children needs a Luuna
+/// credential. Always dropped: [`LUUNA_CREDENTIALS`] and the `LUUNA_PI_` alias of every
+/// [`crate::credentials::NAMES`] entry. Provider keys from the user's own shell stay, because an
+/// agent command may need them; once `lu` has relaunched with its private settings
+/// (`LUUNA_PRIVATE_SETTINGS_LOADED`), they may be keys it loaded from them, so they go too. Names
+/// compare without regard to case, as the other component filters do.
+fn intent_environment(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> BTreeMap<String, String> {
+    let vars: Vec<(String, String)> = vars.into_iter().collect();
+    let names = crate::credentials::NAMES;
+    let settings_loaded = vars
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("LUUNA_PRIVATE_SETTINGS_LOADED"));
+    let is = |name: &str, list: &[&str]| list.iter().any(|item| name.eq_ignore_ascii_case(item));
+    vars.into_iter()
+        .filter(|(name, _)| {
+            let alias = name
+                .get(..PI_ALIAS.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PI_ALIAS))
+                && name.get(PI_ALIAS.len()..).is_some_and(|key| is(key, names));
+            !(is(name, &LUUNA_CREDENTIALS) || alias || (settings_loaded && is(name, names)))
         })
         .collect()
+}
+
+/// The environment an Intent command sees: this process's, without Luuna's credentials.
+fn component_environment() -> BTreeMap<String, String> {
+    intent_environment(std::env::vars())
 }
 
 /// `lu intent <verb>` (ADR 0080): the Intent commands run in this process on the real terminal,
