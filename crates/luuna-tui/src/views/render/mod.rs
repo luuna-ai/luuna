@@ -3,6 +3,7 @@
 mod board;
 mod collection;
 mod detail;
+mod git;
 mod help;
 mod home;
 mod orbit;
@@ -15,6 +16,7 @@ use crate::{
 use board::*;
 use collection::*;
 use detail::*;
+use git::*;
 use help::*;
 use home::*;
 use orbit::*;
@@ -70,6 +72,8 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::Commands => "Commands",
         Screen::Help => "Help",
         Screen::Setup => "Setup",
+        Screen::Git => "Git",
+        Screen::Switch => "Switch project",
     };
     let block = panel(title, !app.workbench.nav, theme);
     let inside = block.inner(content);
@@ -86,6 +90,8 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         }
         Screen::RunDetail => render_run(frame, app, body, theme),
         Screen::Orbit => render_orbit(frame, app, body, theme),
+        Screen::Git => render_git(frame, app, body, theme),
+        Screen::Switch => render_switch(frame, app, body, theme),
         Screen::Help => render_help(frame, app, body, theme),
         Screen::Commands => {
             paragraph(

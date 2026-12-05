@@ -151,6 +151,8 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
             (["f6", "5"], Screen::Memory),
             (["f7", "6"], Screen::Prompts),
             (["f8", "7"], Screen::Runs),
+            (["f12", "8"], Screen::Git),
+            (["9", "9"], Screen::Switch),
         ] {
             for spec in keys {
                 let mut a = app(from);
@@ -589,6 +591,8 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "follow",
         "user-scope",
         "clear-context",
+        "git",
+        "switch-project",
     ];
     for (name, ..) in ACTIONS {
         assert!(covered.contains(name), "{name} has no shortcut test");

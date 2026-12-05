@@ -79,6 +79,8 @@ pub struct AppState {
     pub guide: Option<crate::guide::GuideState>,
     /// The one project the workbench works on (ADR 0074); `None` only in tests of the unscoped views.
     pub scope: Option<crate::scope::LaunchScope>,
+    /// A confirmed switch (ADR 0096): the checkout the main loop reopens the workbench in.
+    pub switch_to: Option<std::path::PathBuf>,
     next_id: u64,
 }
 
@@ -110,6 +112,7 @@ impl Default for AppState {
             approval_visible: false,
             guide: None,
             scope: None,
+            switch_to: None,
             next_id: 0,
         }
     }
@@ -143,6 +146,40 @@ impl AppState {
     pub fn id(&mut self) -> String {
         self.next_id += 1;
         format!("ui-{}", self.next_id)
+    }
+    /// Why switching projects must wait, or None when nothing in this window is unfinished:
+    /// no request in flight or queued, no form, prompt or guide open (ADR 0096).
+    pub fn switch_blocker(&self) -> Option<&'static str> {
+        if self.active_request.is_some() || !self.queue.is_empty() {
+            Some("A request is still running. Wait for it (or Esc to stop waiting), then switch.")
+        } else if self.form.is_some() {
+            Some("A form is open. Submit or close it (Esc), then switch.")
+        } else if self.prompt.is_some() {
+            Some("A question is waiting for your answer. Answer it, then switch.")
+        } else if self.guide.is_some() {
+            Some("The setup guide is running. Finish or leave it, then switch.")
+        } else {
+            None
+        }
+    }
+    /// Reopens the workbench in another folder, as `lu` started there would open (ADR 0096):
+    /// the runtime connection, command list and key settings stay; every record, context and
+    /// snapshot of the old project is dropped, and the new folder's project is resolved afresh.
+    pub fn reopen(&mut self, dir: std::path::PathBuf, status: String) {
+        let commands = std::mem::take(&mut self.commands);
+        let connection = std::mem::take(&mut self.connection);
+        let mut scroll = std::mem::take(&mut self.scroll);
+        scroll.reset();
+        let next_id = self.next_id;
+        *self = Self::default();
+        self.commands = commands;
+        self.connection = connection;
+        self.scroll = scroll;
+        self.next_id = next_id;
+        self.scope = Some(crate::scope::LaunchScope::new(dir));
+        self.workbench.initialized = true;
+        crate::views::open(self, crate::views::Screen::Home);
+        self.status = status;
     }
     pub fn start(&mut self) {
         let id = self.id();

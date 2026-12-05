@@ -87,6 +87,7 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         "approve" => open(app, Screen::Plan),
         "implement" | "cancel" | "validate" | "repair" => open(app, Screen::RunDetail),
         // Show the per-repository outcome in the Orbit view and re-read the status.
+        "git-do" => git::git_done(app, &v),
         "orbit-exec" | "orbit-run" | "orbit-sync" | "orbit-tidy" => {
             app.workbench.orbit_detail = Some(command.to_owned());
             open(app, Screen::Orbit);

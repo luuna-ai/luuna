@@ -318,13 +318,18 @@ pub const GROUPS: &[Group] = &[
         note: "repos sandbox takes the project from the current folder only when nothing follows \
                it; with a command after it, name the project first: repos sandbox <project> <command…>. \
                repos tidy shows what blocks a run; --stash, --ignore-untracked and --restore clear it \
-               without discarding anything (ADR 0079).",
+               without discarding anything (ADR 0079). repos git shows a checkout's changes, branches, \
+               log and stashes; repos git-do stages, commits, switches or creates branches, fetches, \
+               pulls (fast-forward only), pushes (never forced) and stashes, for you or an agent (ADR 0096).",
         verbs: &[
             rt("list", "orbit"),
             rt("exec", "orbit-exec"),
             rt("run", "orbit-run"),
             rt("sync", "orbit-sync"),
             rt("tidy", "orbit-tidy"),
+            rt("git", "git"),
+            rt("git-diff", "git-diff"),
+            rt("git-do", "git-do"),
             rt("sandbox", "sbx"),
         ],
     },

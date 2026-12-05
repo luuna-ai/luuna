@@ -1,18 +1,18 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  8 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
 ║   3 Repositories            ║║> [project] Use structured errors  ║mem-1                                              ║
-║   4 Tickets                 ║║  id: mem-1                        ║Full id: mem-1                                     ║
-║   5 Expert memory *         ║║                                   ║Scope: project                                     ║
-║   6 Prompts                 ║║                                   ║Provenance: Maintainer notes                       ║
-║   7 Runs                    ║║                                   ║Hash:                                              ║
-║     Set up a project        ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║   : Commands                ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║   ? Help                    ║║                                   ║                                                   ║
-║                             ║║                                   ║CONTENT                                            ║
-║                             ║║                                   ║Use structured errors                              ║
+║   8 Git                     ║║  id: mem-1                        ║Full id: mem-1                                     ║
+║   4 Tickets                 ║║                                   ║Scope: project                                     ║
+║   5 Expert memory *         ║║                                   ║Provenance: Maintainer notes                       ║
+║   6 Prompts                 ║║                                   ║Hash:                                              ║
+║   7 Runs                    ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
+║     Set up a project        ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
+║   : Commands                ║║                                   ║                                                   ║
+║   ? Help                    ║║                                   ║CONTENT                                            ║
+║   9 Switch project          ║║                                   ║Use structured errors                              ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

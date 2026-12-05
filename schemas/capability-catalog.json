@@ -2021,6 +2021,73 @@
       "required_by": [
         "docs/decisions/0036-orbit-and-project-sandbox.md#2-the-project-sandbox-lu-sbx"
       ]
+    },
+    {
+      "id": "orbit.git",
+      "title": "Show the Git tab of one checkout: branch, changes, branches, recent commits and stashes",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/orbit/git",
+      "client_method": "orbitGit",
+      "desktop": "orbit.git",
+      "tui": "git",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R05",
+        "docs/decisions/0096-git-tab-and-project-switching.md"
+      ]
+    },
+    {
+      "id": "orbit.git.diff",
+      "title": "Show one changed path's diff in the Git tab, staged or unstaged",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/orbit/git/diff",
+      "client_method": "orbitGitDiff",
+      "desktop": "orbit.git.diff",
+      "tui": "git-diff",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R05",
+        "docs/decisions/0096-git-tab-and-project-switching.md"
+      ]
+    },
+    {
+      "id": "orbit.git.act",
+      "title": "Stage, unstage, commit, switch or create a branch, fetch, pull, push or stash in one checkout",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/orbit/git",
+      "client_method": "orbitGitAct",
+      "desktop": "orbit.git.act",
+      "tui": "git-do",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R05",
+        "docs/decisions/0096-git-tab-and-project-switching.md"
+      ]
     }
   ]
 }

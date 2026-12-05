@@ -666,6 +666,39 @@ export interface OrbitSyncRequest {
 /** What tidy does in each repository (ADR 0079): preview changes nothing. */
 export type OrbitTidyAction = "preview" | "stash" | "ignore_untracked" | "restore";
 
+/** One changed path in the Git tab (ADR 0096): index and worktree letters as `git status` gives them. */
+export interface GitFile { path: string; index: string; worktree: string; kind: "changed" | "renamed" | "untracked" | "conflicted"; original?: string }
+export interface GitCommitLine { commit: string; author: string; when: string; subject: string }
+export interface GitBranch { name: string; current: boolean; upstream?: string }
+export interface GitStash { reference: string; subject: string }
+export interface GitPanel {
+  branch: string | null;
+  head: string | null;
+  upstream: { name: string; ahead: number; behind: number } | null;
+  files: GitFile[];
+  files_omitted: number;
+  branches: GitBranch[];
+  log: GitCommitLine[];
+  stashes: GitStash[];
+  in_progress: string | null;
+}
+/** The Git tab for one registered checkout, or why it cannot be read. */
+export interface GitView {
+  project_id: string;
+  repository_id: string;
+  local_path: string;
+  repositories: string[];
+  observed_at: string;
+  panel: GitPanel | null;
+  error: string | null;
+  /** Git's own summary of the action just taken (POST only). */
+  result?: string;
+}
+export interface GitDiff { project_id: string; repository_id: string; path: string; staged: boolean; diff: string }
+/** Every Git tab action keeps work recoverable: no reset, clean or force push exists. */
+export type GitActionName = "stage" | "unstage" | "commit" | "switch" | "create_branch" | "fetch" | "pull" | "push" | "stash" | "stash_pop";
+export interface GitActionRequest { action: GitActionName; repository?: string; paths?: string[]; message?: string; branch?: string }
+
 export interface OrbitTidyRequest {
   repositories?: string[];
   /** Default preview. */
@@ -2059,6 +2092,25 @@ export class LuunaClient {
    */
   orbitTidy(projectId: string, request: OrbitTidyRequest = {}, signal?: AbortSignal): Promise<OrbitExecution> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/tidy`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+
+  /** The Git tab (ADR 0096): branch, changes, branches, log and stashes of one registered checkout. */
+  orbitGit(projectId: string, repository?: string, signal?: AbortSignal): Promise<GitView> {
+    const query = repository ? `?repository=${encodeURIComponent(repository)}` : "";
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git${query}`, { signal });
+  }
+
+  /** One path's diff in the Git tab: staged against HEAD, or the working tree against the index. */
+  orbitGitDiff(projectId: string, repository: string, path: string, staged = false, signal?: AbortSignal): Promise<GitDiff> {
+    const query = new URLSearchParams({ repository, path, staged: String(staged) });
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git/diff?${query}`, { signal });
+  }
+
+  /** One Git action in one registered checkout; returns the Git tab as it is afterwards. */
+  orbitGitAct(projectId: string, request: GitActionRequest, signal?: AbortSignal): Promise<GitView> {
+    if (request.action === "commit" && !request.message?.trim()) throw new Error("Write a commit message first.");
+    if ((request.action === "switch" || request.action === "create_branch") && !request.branch?.trim()) throw new Error("Name the branch first.");
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
   /** The sandbox plan `luuna-sbx` applies: only this project's checkouts, a private home and the network policy. */

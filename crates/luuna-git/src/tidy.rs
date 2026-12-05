@@ -100,6 +100,15 @@ impl GitInspector {
         Ok(PathBuf::from(String::from_utf8_lossy(&out).trim()))
     }
 
+    /// The operation in progress in the checkout (`a merge`, `a rebase`, ...), if any.
+    pub(crate) async fn in_progress(&self, root: &Path) -> Result<Option<&'static str>, GitError> {
+        let git_dir = self.git_dir(root).await?;
+        Ok(IN_PROGRESS
+            .iter()
+            .find(|(name, _)| std::fs::symlink_metadata(git_dir.join(name)).is_ok())
+            .map(|(_, what)| *what))
+    }
+
     /// Changes outside `.luuna/` only: what blocks a baseline. Read-only.
     pub async fn code_changes(&self, root: &Path) -> Result<DirtyState, GitError> {
         let overrides = self.filter_overrides(root).await?;
@@ -162,11 +171,7 @@ impl GitInspector {
             )
             .await?;
         let store = parse_porcelain_v2(&store);
-        let git_dir = self.git_dir(root).await?;
-        let in_progress = IN_PROGRESS
-            .iter()
-            .find(|(name, _)| std::fs::symlink_metadata(git_dir.join(name)).is_ok())
-            .map(|(_, what)| *what);
+        let in_progress = self.in_progress(root).await?;
         Ok(TidyState {
             dirty,
             status,

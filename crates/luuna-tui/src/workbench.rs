@@ -145,6 +145,27 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
         if app.quit {
             break Ok(0);
         }
+        // A confirmed project switch (ADR 0096): the window moves to the other checkout, as if
+        // `lu` had been started there. Engine verbs read `.luuna/` from the current folder.
+        if let Some(dir) = app.switch_to.take() {
+            match std::env::set_current_dir(&dir) {
+                Ok(()) => {
+                    let status = format!(
+                        "Opened {}. Everything you did in the last project is saved there; run lu in its folder (or switch back) to return.",
+                        dir.display()
+                    );
+                    app.reopen(dir, safe_text(&status));
+                }
+                Err(error) => {
+                    app.status = safe_text(&format!(
+                        "Could not open {}: {error}. Nothing changed.",
+                        dir.display()
+                    ))
+                }
+            }
+            clock.mark_dirty();
+            continue;
+        }
         let deadline = clock
             .next_deadline(Instant::now())
             .map(tokio::time::Instant::from_std);

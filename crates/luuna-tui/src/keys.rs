@@ -36,6 +36,18 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("orbit", "f11", &["3"], "Every repository at once"),
     ("missions", "f4", &["f4", "4"], "Tickets board"),
     (
+        "git",
+        "f12",
+        &["f12", "8"],
+        "Git tab: stage, commit, branch, pull and push",
+    ),
+    (
+        "switch-project",
+        "9",
+        &["9"],
+        "Open another project in this window",
+    ),
+    (
         "refresh",
         "f5",
         &["f5", "ctrl+r"],

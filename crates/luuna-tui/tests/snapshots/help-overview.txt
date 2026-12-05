@@ -249,6 +249,11 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                     present ones
   repos tidy [project]              Get checkouts ready for a run: preview, stash changes by name,
                                     ignore untracked output locally, or restore
+  repos git [project]               Show the Git tab of one checkout: branch, changes, branches,
+                                    recent commits and stashes
+  repos git-diff [project] <path>   Show one changed path's diff in the Git tab, staged or unstaged
+  repos git-do [project] <action>   Stage, unstage, commit, switch or create a branch, fetch, pull,
+                                    push or stash in one checkout
   repos sandbox [project]           Read the project sandbox plan and open a shell or agent that
                                     reaches only its repositories
 

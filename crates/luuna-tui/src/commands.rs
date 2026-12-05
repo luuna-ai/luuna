@@ -2155,6 +2155,56 @@ pub async fn run(
             request.set("action", J::str(*action));
             client.post(&path, Some(&request), s).await
         }
+        // The Git tab (ADR 0096): `lu repos git`, `lu repos git-diff` and `lu repos git-do`.
+        "orbit.git" => {
+            let mut path = format!("/projects/{}/orbit/git", e(0));
+            if let Some(repository) = input.text_if("repository") {
+                path.push_str(&format!("?repository={}", encode_component(&repository)));
+            }
+            client.get(&path, s).await
+        }
+        "orbit.git.diff" => {
+            if js_trim(&a(1)).is_empty() {
+                return Err(usage_error("Name the path to diff."));
+            }
+            let mut path = format!(
+                "/projects/{}/orbit/git/diff?path={}&staged={}",
+                e(0),
+                e(1),
+                input.truthy("staged")
+            );
+            if let Some(repository) = input.text_if("repository") {
+                path.push_str(&format!("&repository={}", encode_component(&repository)));
+            }
+            client.get(&path, s).await
+        }
+        "orbit.git.act" => {
+            let action = js_trim(&a(1)).replace('-', "_");
+            let mut request = obj![("action", J::str(&action))];
+            if let Some(repository) = input.text_if("repository") {
+                request.set("repository", J::str(&repository));
+            }
+            let paths = input.list("path");
+            if !paths.is_empty() {
+                request.set("paths", J::Arr(paths.into_iter().map(J::Str).collect()));
+            }
+            for name in ["message", "branch"] {
+                if let Some(value) = input.text_if(name) {
+                    request.set(name, J::str(&value));
+                }
+            }
+            if action == "commit" && input.text_if("message").is_none() {
+                return Err(usage_error("A commit needs --message."));
+            }
+            if matches!(action.as_str(), "switch" | "create_branch")
+                && input.text_if("branch").is_none()
+            {
+                return Err(usage_error("Name the branch with --branch."));
+            }
+            client
+                .post(&format!("/projects/{}/orbit/git", e(0)), Some(&request), s)
+                .await
+        }
         // `lu sbx <project> [-- command ...]`: the runtime's plan, applied by the native launcher with
         // the terminal attached. --plan-only (or --json) prints the plan instead of opening the sandbox.
         "orbit.sandbox" => {
@@ -2752,7 +2802,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 91);
+        assert_eq!(table.commands.len(), 94);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

@@ -59,6 +59,7 @@ pub(super) fn settle_scope(app: &mut AppState, home: &Value) -> bool {
         .cloned()
         .unwrap_or_default();
     scope.state = crate::scope::resolve(&projects, &scope.dir);
+    scope.known = crate::scope::known_projects(&projects);
     let locked = scope.locked().map(str::to_owned);
     app.snapshots.remove("home");
     match locked {
@@ -129,6 +130,10 @@ pub fn load(app: &mut AppState) {
         }
         Screen::Project => ("project", vec![p.clone()]),
         Screen::Orbit => ("orbit", vec![p.clone()]),
+        Screen::Git => {
+            flags = git::git_flags(app);
+            ("git", vec![p.clone()])
+        }
         Screen::Missions => {
             if !p.is_empty() {
                 flags.insert("project".into(), json!(p));
@@ -258,6 +263,11 @@ pub fn back(app: &mut AppState) {
         Screen::PromptDetail => Screen::Prompts,
         Screen::RunDetail => Screen::Runs,
         Screen::Plan => Screen::Ticket,
+        Screen::Git => Screen::Orbit,
+        Screen::Switch if app.workbench.switch_target.is_some() => {
+            app.workbench.switch_target = None;
+            return;
+        }
         _ => {
             app.workbench.nav = true;
             return;

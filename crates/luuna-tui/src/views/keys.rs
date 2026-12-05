@@ -135,6 +135,8 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
         KeyCode::F(8) => Some(Screen::Runs),
         KeyCode::F(9) => Some(Screen::Home),
         KeyCode::F(11) => Some(Screen::Orbit),
+        KeyCode::F(12) => Some(Screen::Git),
+        KeyCode::Char('9') => Some(Screen::Switch),
         _ => None,
     };
     if let Some(screen) = shortcut {
@@ -231,6 +233,16 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
     }
     let count = rows(app).len();
     if screen == Screen::Orbit && orbit_key(app, key.code) {
+        return true;
+    }
+    if screen == Screen::Orbit && key.code == KeyCode::Char('g') {
+        open(app, Screen::Git);
+        return true;
+    }
+    if screen == Screen::Git && git::git_key(app, key.code) {
+        return true;
+    }
+    if screen == Screen::Switch && git::switch_key(app, key.code) {
         return true;
     }
     match key.code {

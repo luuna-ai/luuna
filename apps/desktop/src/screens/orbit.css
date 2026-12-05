@@ -30,3 +30,19 @@
 .orbit-plan > .orbit-plan-repositories, .orbit-plan > .orbit-plan-notes { display: grid; gap: var(--space-1); margin: 0; padding-inline-start: var(--space-5); }
 .orbit-command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .orbit-command > .orbit-command-text { overflow-wrap: anywhere; }
+
+/* The Git tab (ADR 0096): files, commit and branches on the left, the diff or log on the right. */
+.git-tab { display: grid; gap: var(--space-3); min-width: 0; }
+.git-toolbar, .git-bulk { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2) var(--space-3); min-width: 0; }
+.git-columns { display: grid; grid-template-columns: 2fr 3fr; gap: var(--space-4); align-items: start; min-width: 0; }
+.git-left, .git-right { display: grid; gap: var(--space-3); min-width: 0; }
+.git-files, .git-branches, .git-stashes, .git-log { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.git-files > li, .git-branches > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.git-files > li.selected { background: var(--accent-soft); }
+.git-files code { overflow-wrap: anywhere; }
+.git-untracked { color: var(--warning); }
+.git-conflicted { color: var(--danger); }
+.git-diff { white-space: pre; font-size: var(--text-xs); }
+.git-diff .git-add { color: var(--success); }
+.git-diff .git-del { color: var(--danger); }
+.git-diff .git-hunk { color: var(--info); }

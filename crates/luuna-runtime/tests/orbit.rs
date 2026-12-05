@@ -452,3 +452,110 @@ async fn tidy_sets_a_developers_changes_aside_and_brings_them_back() {
     )
     .is_empty());
 }
+
+/// ADR 0096: the Git tab lists changes, diffs a path, stages, commits, branches
+/// and stashes in a registered checkout, refuses option-like and escaping
+/// input, and records each action as a project event.
+#[tokio::test]
+async fn the_git_tab_stages_commits_and_branches_in_a_registered_checkout() {
+    let harness = Harness::new();
+    let workspace = tempfile::tempdir().unwrap();
+    let app = workspace.path().join("app");
+    repository(&app, "app");
+    git(&app, &["config", "user.name", "Fixture"]);
+    git(&app, &["config", "user.email", "fixture@example.invalid"]);
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"id": "gt", "name": "Git tab", "repositories": [
+            {"id": "app", "path": app.to_string_lossy()}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{view}");
+    fs::write(app.join("README.md"), "edited\n").unwrap();
+    fs::write(app.join("new file.txt"), "new\n").unwrap();
+
+    let (status, view) = harness
+        .request("GET", "/api/v1/projects/gt/orbit/git", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["repository_id"], "app");
+    let panel = &view["panel"];
+    assert_eq!(panel["branch"], "main", "{view}");
+    let files = panel["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{view}");
+    assert_eq!(panel["log"][0]["subject"], "initial");
+
+    let (status, diff) = harness
+        .request(
+            "GET",
+            "/api/v1/projects/gt/orbit/git/diff?repository=app&path=README.md",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert!(diff["diff"].as_str().unwrap().contains("+edited"), "{diff}");
+    let (status, diff) = harness
+        .request(
+            "GET",
+            "/api/v1/projects/gt/orbit/git/diff?path=new%20file.txt",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert!(diff["diff"].as_str().unwrap().contains("+new"), "{diff}");
+
+    let act = |body: Value| {
+        let harness = &harness;
+        async move {
+            harness
+                .request("POST", "/api/v1/projects/gt/orbit/git", Some(body))
+                .await
+        }
+    };
+    for refused in [
+        json!({"action": "stage", "paths": ["../outside"]}),
+        json!({"action": "switch", "branch": "--force"}),
+        json!({"action": "commit", "message": "  "}),
+        json!({"action": "reset"}),
+    ] {
+        let (status, body) = act(refused.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused} {body}");
+    }
+    let (status, view) = act(json!({"action": "stage", "paths": ["README.md"]})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let staged: Vec<&Value> = view["panel"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["index"] == "M")
+        .collect();
+    assert_eq!(staged.len(), 1, "{view}");
+    let (status, view) = act(json!({"action": "commit", "message": "Edit the readme"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["panel"]["log"][0]["subject"], "Edit the readme");
+    assert_eq!(view["panel"]["files"].as_array().unwrap().len(), 1);
+
+    let (status, view) = act(json!({"action": "create_branch", "branch": "feature/tab"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["panel"]["branch"], "feature/tab");
+    let (status, view) = act(json!({"action": "stash", "message": "parked"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert!(
+        view["panel"]["files"].as_array().unwrap().is_empty(),
+        "{view}"
+    );
+    assert_eq!(view["panel"]["stashes"].as_array().unwrap().len(), 1);
+    let (status, view) = act(json!({"action": "switch", "branch": "main"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let (status, view) = act(json!({"action": "stash_pop"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert!(app.join("new file.txt").exists());
+
+    let (_, events) = harness
+        .request("GET", "/api/v1/projects/gt/events", None)
+        .await;
+    let recorded = events.to_string();
+    assert!(recorded.contains("orbit.git"), "{recorded}");
+}
