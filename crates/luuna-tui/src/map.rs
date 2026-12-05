@@ -88,6 +88,22 @@ const fn intent(
 ) -> Verb {
     component(word, "intent", command, args, summary)
 }
+const fn boards(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "boards", command, args, summary)
+}
+const fn links(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "links", command, args, summary)
+}
 const fn component(
     word: &'static str,
     component: &'static str,
@@ -309,6 +325,41 @@ pub const GROUPS: &[Group] = &[
             intent("log", &["log"], " [id]", "Event history, for everything or one idea"),
             intent("view", &["view"], "", "The whole picture: anchors, what serves them, tensions, questions"),
             intent("verify", &["verify"], "", "Check the human/agent boundary and the graph"),
+        ],
+    },
+    Group {
+        word: "boards",
+        title: "Boards",
+        blurb: "Every board in every linked folder: project tickets, markdown board files, card notes and \
+                loose checkboxes, read and edited in their own format (ADR 0101).",
+        aliases: &[],
+        note: "<board> is an id from boards list, or a unique end of one. <card> is an id from boards show. \
+               Link folders with lu links add <folder>; the current folder's project is always included. \
+               A write changes only its card's lines and is refused if the card changed since it was read.",
+        verbs: &[
+            boards("list", &["list"], " [--json]", "Every board, with its id and card count"),
+            boards("show", &["show"], " <board> [--all] [--json]", "A board's columns and cards"),
+            boards("find", &["find"], " <text…> [--json]", "Cards whose title or tags contain the text, on every board"),
+            boards("move", &["move"], " <card> <column> [--json]", "Move a card to another column"),
+            boards("add", &["add"], " <board> <column> <title…> [--json]", "Add a card"),
+            boards("rename", &["rename"], " <card> <title…> [--json]", "Retitle a card"),
+            boards("done", &["done"], " <card> [--json]", "Mark a card done (a ticket is closed)"),
+            boards("reopen", &["reopen"], " <card> [--json]", "Mark a card not done"),
+            boards("column-add", &["column-add"], " <board> <name>", "Add a column to a board file"),
+            boards("column-rename", &["column-rename"], " <board> <from> <to>", "Rename a board file's column"),
+        ],
+    },
+    Group {
+        word: "links",
+        title: "Linked folders",
+        blurb: "Notes and project folders whose boards Luuna reads, kept per person in ~/.config/luuna/links.toml (ADR 0101).",
+        aliases: &["link"],
+        note: "remove forgets a link and touches no file. --cards names a subfolder whose notes are cards, \
+               grouped by their front matter status:.",
+        verbs: &[
+            links("list", &["list"], " [--json]", "Every linked folder and what it holds"),
+            links("add", &["add"], " <folder> [--name <n>] [--cards <subfolder>]… [--tasks|--no-tasks]", "Link a notes or project folder"),
+            links("remove", &["remove"], " <name>", "Forget a link (no file is touched)"),
         ],
     },
     Group {

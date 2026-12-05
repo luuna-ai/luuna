@@ -1,0 +1,13 @@
+LINKED FOLDERS
+  Notes and project folders whose boards Luuna reads, kept per person in ~/.config/luuna/links.toml
+  (ADR 0101).
+
+  luuna-tui links list [--json]             Every linked folder and what it holds
+  luuna-tui links add <folder> [--name <n>] [--cards <subfolder>]… [--tasks|--no-tasks]
+                                            Link a notes or project folder
+  luuna-tui links remove <name>             Forget a link (no file is touched)
+
+luuna-tui links <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
+remove forgets a link and touches no file. --cards names a subfolder whose notes are cards, grouped
+by their front matter status:.

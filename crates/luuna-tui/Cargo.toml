@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 luuna-components = { path = "../luuna-components" }
 luuna-intent-cli = { path = "../luuna-intent-cli" }
+luuna-boards = { path = "../luuna-boards" }
 luuna-engine-pi = { path = "../luuna-engine-pi" }
 luuna-process = { path = "../luuna-process", features = ["tokio"] }
 luuna-secrets = { path = "../luuna-secrets" }

@@ -244,6 +244,33 @@ INTENT
                                     questions
   intent verify                     Check the human/agent boundary and the graph
 
+BOARDS
+  Every board in every linked folder: project tickets, markdown board files, card notes and loose
+  checkboxes, read and edited in their own format (ADR 0101).
+  boards list [--json]              Every board, with its id and card count
+  boards show <board> [--all] [--json]
+                                    A board's columns and cards
+  boards find <text…> [--json]      Cards whose title or tags contain the text, on every board
+  boards move <card> <column> [--json]
+                                    Move a card to another column
+  boards add <board> <column> <title…> [--json]
+                                    Add a card
+  boards rename <card> <title…> [--json]
+                                    Retitle a card
+  boards done <card> [--json]       Mark a card done (a ticket is closed)
+  boards reopen <card> [--json]     Mark a card not done
+  boards column-add <board> <name>  Add a column to a board file
+  boards column-rename <board> <from> <to>
+                                    Rename a board file's column
+
+LINKED FOLDERS
+  Notes and project folders whose boards Luuna reads, kept per person in ~/.config/luuna/links.toml
+  (ADR 0101).
+  links list [--json]               Every linked folder and what it holds
+  links add <folder> [--name <n>] [--cards <subfolder>]… [--tasks|--no-tasks]
+                                    Link a notes or project folder
+  links remove <name>               Forget a link (no file is touched)
+
 REPOSITORIES  Every repository of a project at once, and a shell that reaches only them (ADR 0036).
   repos list [project]              Show every registered checkout of a project: branch, upstream,
                                     dirty state and recipes

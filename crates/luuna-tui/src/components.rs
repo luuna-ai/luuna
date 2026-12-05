@@ -457,6 +457,9 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     if name == "library" {
         return crate::library::run(args).await;
     }
+    if name == "boards" || name == "links" {
+        return run_boards(name, args).await;
+    }
     let result = async {
         let args = if args.is_empty() {
             vec!["--help".into()]
@@ -493,6 +496,32 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     .await;
     match result {
         Ok(code) => code,
+        Err(error) => {
+            eprintln!("Luuna component: {error}");
+            1
+        }
+    }
+}
+
+/// `lu boards` and `lu links` (ADR 0101): linked folders and their boards, in this process.
+async fn run_boards(group: &str, args: &[String]) -> i32 {
+    use std::io::Write;
+    let Ok(cwd) = std::env::current_dir() else {
+        eprintln!("lu {group}: cannot read the current folder");
+        return 1;
+    };
+    let group = group.to_string();
+    let args = args.to_vec();
+    let env = component_environment();
+    let out =
+        tokio::task::spawn_blocking(move || luuna_boards::cli::run(&group, &args, &cwd, &env))
+            .await;
+    match out {
+        Ok(out) => {
+            let _ = std::io::stdout().write_all(out.stdout.as_bytes());
+            let _ = std::io::stderr().write_all(out.stderr.as_bytes());
+            out.code
+        }
         Err(error) => {
             eprintln!("Luuna component: {error}");
             1
