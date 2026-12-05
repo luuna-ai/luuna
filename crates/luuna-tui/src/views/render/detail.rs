@@ -93,24 +93,38 @@ pub(super) fn detail_lines(screen: Screen, record: &Value, theme: Theme) -> Vec<
             }
         }
         Screen::Memory | Screen::MemoryDetail => {
-            lines.push(heading(&short_id(&text(record, "id")), theme));
-            lines.push(field("Full id", text(record, "id"), theme));
-            append_fields(
-                &mut lines,
-                record,
-                &[
-                    ("scope", "Scope"),
-                    ("provenance", "Provenance"),
-                    ("hash", "Hash"),
-                    ("created_at", "Recorded"),
-                ],
-                theme,
-            );
-            lines.push(Line::raw(""));
-            lines.push(heading("CONTENT", theme));
+            // What agents are told leads; where it came from and who sees it follow in words;
+            // the identifiers an argument takes come last.
+            lines.push(heading("WHAT AGENTS ARE TOLD", theme));
             for line in text(record, "content").lines() {
                 lines.push(Line::raw(line.to_owned()));
             }
+            lines.push(Line::raw(""));
+            let scope = text(record, "scope");
+            lines.push(field(
+                "Shared with",
+                match scope.as_str() {
+                    "project" => "every agent working on this project".to_string(),
+                    "user" => "only you, across your projects".to_string(),
+                    "" => "unknown".to_string(),
+                    other => other.to_string(),
+                },
+                theme,
+            ));
+            append_fields(
+                &mut lines,
+                record,
+                &[("provenance", "Came from"), ("created_at", "Recorded")],
+                theme,
+            );
+            lines.push(Line::raw(""));
+            lines.push(field("Id", short_id(&text(record, "id")), theme));
+            append_fields(
+                &mut lines,
+                record,
+                &[("id", "Full id"), ("hash", "Hash")],
+                theme,
+            );
             lines.push(Line::raw(""));
         }
         Screen::Prompts | Screen::PromptDetail => {

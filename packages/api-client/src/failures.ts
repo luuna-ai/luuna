@@ -65,6 +65,8 @@ const STEPS: Step[] = [
   { match: /already has an active writer/, step: "Another workflow's writer holds this repository. Wait for it to settle, or cancel it from its ticket, then try again." },
   { match: /settled without changing any file|made no in-scope change/, step: "The writer changed nothing. Create the next plan revision with the paths the change needs, or a clearer acceptance criterion." },
   { match: MISSING_TOOL, step: "Add a dependency-preparation recipe (for example npm ci) before the tests in the manifest, confirm it, run a new baseline, then plan again." },
+  { match: /has no confirmed manifest|no confirmed manifest or discovery/, step: "This project has no confirmed manifest yet: the list of its repositories and the check command that proves a change works. Without one, agents can explore but cannot plan, baseline or publish. Run lu init and finish the Discovery and Manifest steps (Add a required check if none was found), or run lu discover <project>, then lu confirm <project> <file>." },
+  { match: /is not part of the confirmed manifest/, step: "That repository was registered after the manifest was confirmed. Run discovery again and confirm the new manifest revision so it includes the repository, then retry." },
   { match: /no longer the planned base/, step: "Confirm a manifest revision for the current HEAD, run its baseline, then create the next plan revision." },
   { match: /split the task/, step: "Create a plan revision with narrower paths, or split the ticket, so each candidate fits the independent review." },
   // An out-of-range budget request, not a spent budget.

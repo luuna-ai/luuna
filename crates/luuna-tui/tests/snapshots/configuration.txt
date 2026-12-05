@@ -27,9 +27,9 @@
 ║demo                         ║║                                 ║                                                     ║
 ║                             ║║                                 ║                                                     ║
 ║NEXT PLAN USES               ║║                                 ║                                                     ║
-║No memory                    ║║                                 ║                                                     ║
-║No prompt                    ║║                                 ║                                                     ║
-║                             ║║                                 ║                                                     ║
+║1 memory saved, none picked  ║║                                 ║                                                     ║
+║No prompt picked (1 saved)   ║║                                 ║                                                     ║
+║Open one, press s to add     ║║                                 ║                                                     ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
  e edit in your editor  r re-audit  m menu  ? help

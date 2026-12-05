@@ -391,8 +391,31 @@ fn test_commands_with(root: &Path, python: &str) -> Vec<Suggestion> {
             add(&mut out, format!("just {name}"), because);
         }
     }
+    // Dotfiles, config and script repositories have no test suite; a hook runner they already
+    // configure, or a syntax check of their top-level setup script, is a fair first check.
+    if exists(root, ".pre-commit-config.yaml") {
+        add(
+            &mut out,
+            "pre-commit run --all-files".into(),
+            ".pre-commit-config.yaml".into(),
+        );
+    }
+    if out.is_empty() {
+        for script in SETUP_SCRIPTS {
+            if exists(root, script) {
+                add(
+                    &mut out,
+                    format!("bash -n {script}"),
+                    format!("a syntax check of {script} (no test suite found)"),
+                );
+            }
+        }
+    }
     out
 }
+
+/// Top-level setup scripts of dotfiles and config repositories, offered a syntax check.
+const SETUP_SCRIPTS: [&str; 3] = ["install.sh", "bootstrap.sh", "setup.sh"];
 
 #[cfg(test)]
 mod tests {
@@ -411,6 +434,22 @@ mod tests {
             .into_iter()
             .map(|s| s.command)
             .collect()
+    }
+
+    #[test]
+    fn dotfiles_get_a_syntax_check_of_their_setup_script() {
+        assert_eq!(
+            commands(&[("install.sh", "echo hi\n")]),
+            vec!["bash -n install.sh"]
+        );
+        assert_eq!(
+            commands(&[
+                (".pre-commit-config.yaml", "repos: []\n"),
+                ("install.sh", "")
+            ]),
+            vec!["pre-commit run --all-files"]
+        );
+        assert!(commands(&[("README.md", "x")]).is_empty());
     }
 
     #[test]

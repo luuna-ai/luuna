@@ -208,7 +208,11 @@ CLAUDE.md's text moves into a new AGENTS.md and it becomes that import; it then
 offers Claude Code, Codex, Pi and OpenCode: Pi gets `.pi/extensions/luuna.ts`, which loads
 `lu prime` into each session, and OpenCode a `/luuna-prime` command in
 `.opencode/commands/`; `lu` writes both itself and never writes over a file it did not write
-([ADR 0094](decisions/0094-agents-md-pi-and-opencode-in-init.md)).
+([ADR 0094](decisions/0094-agents-md-pi-and-opencode-in-init.md)). The guide words what it shows for people,
+not for the runtime's field names: discovery as one card per repository and plain "worth a look"
+items, exploration progress as areas done and being read, manifest problems and the v1 policy
+in words, and the workbench's "next plan uses" counted against what the project has saved
+([ADR 0095](decisions/0095-readable-onboarding.md)).
 
 ## Runtime ownership
 

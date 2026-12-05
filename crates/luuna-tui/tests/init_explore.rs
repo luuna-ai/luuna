@@ -788,8 +788,8 @@ async fn exploring_walks_each_proposal_and_confirms_the_accepted_checks_once() {
         .iter()
         .any(|c| c.ends_with("/memory") || c.ends_with("/tickets")));
     for expected in [
-        "demo · testing: 2 check(s), 0 memory, 0 ticket(s)",
-        "Exploration 3f2a91c0 proposed 2 check(s), 2 memory record(s) and 1 ticket(s)",
+        "demo · testing done: proposes 2 checks, no memories, no tickets",
+        "Exploration 3f2a91c0 proposes 2 checks, 2 memories and 1 ticket",
         "Accepted check-1: check lint joins the next manifest revision",
         "Manifest r2 confirmed",
         "Remembered memory-1 as mem-memory-1",
@@ -1166,15 +1166,16 @@ async fn each_explorer_s_sandbox_status_is_shown_as_the_runtime_recorded_it() {
         &lines,
         &[
             &format!("demo · testing: {warning}"),
-            "demo · testing: 2 check(s), 0 memory, 0 ticket(s) · sandbox unavailable",
+            "demo · testing done: proposes 2 checks, no memories, no tickets · sandbox unavailable",
             "2 of 2 explorer(s) of exploration 3f2a91c0 ran without the OS sandbox.",
             &format!("The runtime recorded: {warning}"),
-            "Exploration 3f2a91c0 proposed 2 check(s), 2 memory record(s) and 1 ticket(s)",
+            "Exploration 3f2a91c0 proposes 2 checks, 2 memories and 1 ticket",
         ],
     );
     assert!(lines.contains(&format!("demo · architecture: {warning}")));
-    assert!(lines
-        .contains("demo · architecture: 0 check(s), 2 memory, 1 ticket(s) · sandbox unavailable"));
+    assert!(lines.contains(
+        "demo · architecture done: proposes no checks, 2 memories, 1 ticket · sandbox unavailable"
+    ));
     assert_eq!(
         lines.matches(&format!("demo · testing: {warning}")).count(),
         1,
@@ -1217,7 +1218,7 @@ async fn each_explorer_s_sandbox_status_is_shown_as_the_runtime_recorded_it() {
         &[
             "2 of 2 explorer(s) of exploration 7d1e5b20 ran without the OS sandbox.",
             &format!("The runtime recorded: {warning}"),
-            "Exploration 7d1e5b20 proposed",
+            "Exploration 7d1e5b20 proposes",
         ],
     );
 
@@ -1230,9 +1231,9 @@ async fn each_explorer_s_sandbox_status_is_shown_as_the_runtime_recorded_it() {
     in_order(
         &lines,
         &[
-            "demo · testing: 2 check(s), 0 memory, 0 ticket(s) · sandbox on (Seatbelt)",
+            "demo · testing done: proposes 2 checks, no memories, no tickets · sandbox on (Seatbelt)",
             "The runtime recorded the OS sandbox on for 2 of 2 explorer(s) of exploration 3f2a91c0 (Seatbelt)",
-            "Exploration 3f2a91c0 proposed",
+            "Exploration 3f2a91c0 proposes",
         ],
     );
     assert!(!lines.contains("WITHOUT"), "{lines}");
@@ -1404,7 +1405,7 @@ async fn unattended_explore_reports_every_proposal_and_accepts_none() {
     assert!(proposals.iter().all(|p| p["status"] == "open"));
     for expected in [
         "Explore the repository with agents to propose checks and starter memory? · Explore with agents",
-        "Exploration 3f2a91c0 proposed 2 check(s), 2 memory record(s) and 1 ticket(s)",
+        "Exploration 3f2a91c0 proposes 2 checks, 2 memories and 1 ticket",
         "init --yes accepts no proposal; 5 stay open.",
         "Accept one with lu explore accept demo 3f2a91c0 <proposal>, or reject it with lu explore reject demo 3f2a91c0 <proposal>.",
         "In a terminal, lu init --project",
@@ -1445,7 +1446,7 @@ async fn unattended_explore_reports_each_explorer_s_recorded_sandbox_status() {
             &[
                 &format!("2 of 2 explorer(s) of exploration {short} ran without the OS sandbox."),
                 &format!("The runtime recorded: {warning}"),
-                &format!("Exploration {short} proposed"),
+                &format!("Exploration {short} proposes"),
             ],
         );
         if listed == Listed::Nothing {

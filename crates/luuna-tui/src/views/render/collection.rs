@@ -54,13 +54,25 @@ pub(super) fn render_collection(frame: &mut Frame, app: &AppState, area: Rect, t
                 Screen::Memory => vec![
                     heading(
                         &format!(
-                            "[{}] {}",
-                            text(record, "scope"),
+                            "{}{}",
+                            if app.workbench.memory_ids.contains(&text(record, "id")) {
+                                "✓ "
+                            } else {
+                                ""
+                            },
                             text(record, "content").lines().next().unwrap_or("")
                         ),
                         theme,
                     ),
-                    field("id", short_id(&text(record, "id")), theme),
+                    field(
+                        if text(record, "scope") == "user" {
+                            "yours"
+                        } else {
+                            "project"
+                        },
+                        short_id(&text(record, "id")),
+                        theme,
+                    ),
                 ],
                 Screen::Prompts => vec![
                     heading(&text(record, "name"), theme),
