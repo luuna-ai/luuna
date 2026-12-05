@@ -1,4 +1,4 @@
-# ADR 0090: Store records survive Git union merges
+# ADR 0092: Store records survive Git union merges
 
 Date: 2026-12-05. Status: accepted. The owner asked for the store findings of a code review to be fixed (findings 8, 13 and 14). This record amends [ADR 0067](0067-repository-store-by-default.md) and [ADR 0080](0080-intent-is-part-of-lu.md), and records deliberate differences from the Go and TypeScript tools that Missions, Atlas and Intent were ported from.
 

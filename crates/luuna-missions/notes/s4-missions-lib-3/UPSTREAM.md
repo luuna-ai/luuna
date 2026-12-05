@@ -112,6 +112,6 @@ Duplicate keys inside an existing step are DL300 only when that template's steps
 
 Doctor preserves the YAML reader's explicit Unsupported refusals instead of reporting a fabricated failed Go config check for an unported valid YAML value. Its fix plan is checked before any side effect, then executes Go's ordered operations under the store locks. If source bytes change between planning and lock admission, it asks the caller to retry rather than overwrite the concurrent data.
 
-## Luuna change: doctor dedupes plans and keeps the newest copy (ADR 0090)
+## Luuna change: doctor dedupes plans and keeps the newest copy (ADR 0092)
 
 Not a Go behavior. After a `merge=union` merge, `plans.jsonl` can hold one plan id twice, and every plan rewrite refuses with "repeats the id". The `duplicate-ids` check now also covers `plans.jsonl`, and `--fix` keeps, for each id, the line with the newest `updatedAt` (RFC 3339 instants, else text; a tie keeps the later line, which is Go's rule) in issues, templates and plans, instead of always the last line. Plan lines are kept byte for byte. Tests: `command::project::doctor_fix::tests::fix_keeps_the_newest_issue_so_a_stale_open_copy_cannot_reopen_it`, `fix_deduplicates_plans_by_newest_update_and_keeps_bytes`, `newest_stamp_wins_and_ties_keep_the_later_line`.
