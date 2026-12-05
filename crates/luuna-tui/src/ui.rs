@@ -5,7 +5,7 @@ use crate::{
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::Modifier,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
     Frame,
@@ -38,6 +38,16 @@ pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
     if app.mode == Mode::Guide && app.guide.is_some() {
         crate::views::guide::render(frame, app, theme);
         return;
+    }
+    // Every status the workbench shows also goes to the panel layout's command log.
+    if !app.status.is_empty() && app.log.back() != Some(&app.status) {
+        app.log.push_back(app.status.clone());
+        while app.log.len() > 100 {
+            app.log.pop_front();
+        }
+    }
+    if crate::layout::installed().layout.style == crate::layout::Style::Panels {
+        return render_panels_chrome(frame, app, theme, area);
     }
     let [menu, header, body, status, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -80,24 +90,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
     }
     let menu_line = Line::from(menu_spans);
     frame.render_widget(Paragraph::new(menu_line).style(theme.chrome()), menu);
-    let content = if app.prompt.is_some() {
-        let [result, prompt] = Layout::vertical([
-            Constraint::Min(3),
-            Constraint::Length(4.min(body.height.saturating_sub(3))),
-        ])
-        .areas(body);
-        render_prompt(frame, app, prompt, theme);
-        result
-    } else {
-        body
-    };
-    app.approval_visible = content.height > 2 && content.width > 2;
-    match app.mode {
-        Mode::Workbench => crate::views::render::render(frame, app, content, theme),
-        Mode::Catalog => render_catalog(frame, app, content, theme),
-        Mode::Form => render_form(frame, app, content, theme),
-        Mode::Result | Mode::Guide => render_result(frame, app, content, theme),
-    }
+    render_body(frame, app, theme, body);
     let status_text = if app.workbench.searching {
         format!("Search: {}  Enter apply · Esc close", app.workbench.query)
     } else {
@@ -151,11 +144,191 @@ pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
     frame.render_widget(Paragraph::new(hint).style(theme.chrome()), footer);
 }
 
+fn render_body(frame: &mut Frame, app: &mut AppState, theme: Theme, body: Rect) {
+    let content = if app.prompt.is_some() {
+        let [result, prompt] = Layout::vertical([
+            Constraint::Min(3),
+            Constraint::Length(4.min(body.height.saturating_sub(3))),
+        ])
+        .areas(body);
+        render_prompt(frame, app, prompt, theme);
+        result
+    } else {
+        body
+    };
+    app.approval_visible = content.height > 2 && content.width > 2;
+    match app.mode {
+        Mode::Workbench => crate::views::render::render(frame, app, content, theme),
+        Mode::Catalog => render_catalog(frame, app, content, theme),
+        Mode::Form => render_form(frame, app, content, theme),
+        Mode::Result | Mode::Guide => render_result(frame, app, content, theme),
+    }
+}
+
+/// One powerline segment: text on a colored block, then the arrow into the next block.
+fn segment(spans: &mut Vec<Span<'static>>, text: String, style: Style, next: Style, theme: Theme) {
+    spans.push(Span::styled(text, style));
+    if theme.colored() {
+        // The arrow takes this block's color on the next block's background.
+        let arrow = Style::default()
+            .fg(style.bg.unwrap_or(ratatui::style::Color::Reset))
+            .bg(next.bg.unwrap_or(ratatui::style::Color::Reset));
+        spans.push(Span::styled("\u{e0b0}", arrow));
+    } else {
+        spans.push(Span::raw(" > "));
+    }
+}
+
+/// The section the workbench shows, in words, for the breadcrumb and status line.
+fn section_name(app: &AppState) -> &'static str {
+    use crate::views::Screen;
+    if app.mode != Mode::Workbench {
+        return match app.mode {
+            Mode::Catalog => "Commands",
+            Mode::Form => "Form",
+            _ => "Result",
+        };
+    }
+    match app.workbench.screen {
+        Screen::Home => "Home",
+        Screen::Project => "Project",
+        Screen::Orbit => "Repositories",
+        Screen::Missions | Screen::Ticket | Screen::Plan => "Tickets",
+        Screen::Memory | Screen::MemoryDetail => "Memory",
+        Screen::Prompts | Screen::PromptDetail => "Prompts",
+        Screen::Intent => "Intent",
+        Screen::Config => "Config",
+        Screen::Runs | Screen::RunDetail => "Runs",
+        Screen::Commands => "Commands",
+        Screen::Help => "Help",
+        Screen::Setup => "Setup",
+        Screen::Git => "Git",
+        Screen::Switch => "Switch project",
+    }
+}
+
+/// The panel layout's frame (ADR 0100): a powerline breadcrumb on top, the panels, a powerline
+/// status line with the mode, and LazyGit-style key hints at the bottom.
+fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, area: Rect) {
+    let [top, body, status, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let lavender = theme.selected();
+    let mint = theme.chrome();
+    let clear = theme.panel();
+    let project = match &app.scope {
+        Some(scope) => scope
+            .locked()
+            .map(safe_text)
+            .unwrap_or_else(|| safe_text(&scope.dir.display().to_string())),
+        None => app
+            .context
+            .get("project")
+            .filter(|id| !id.is_empty())
+            .map(|id| safe_text(id))
+            .unwrap_or_else(|| "no project".into()),
+    };
+    let mut spans = Vec::new();
+    segment(&mut spans, " luuna ".into(), lavender, mint, theme);
+    segment(&mut spans, format!(" {project} "), mint, clear, theme);
+    spans.push(Span::styled(
+        format!(" {}", section_name(app)),
+        theme.accent(),
+    ));
+    let connection = safe_text(&app.connection);
+    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let pad = usize::from(top.width).saturating_sub(used + connection.chars().count() + 1);
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(
+        connection.clone(),
+        theme.tone(state_tone(&app.connection)),
+    ));
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(theme.base()), top);
+    render_body(frame, app, theme, body);
+    // Status line: mode block, section, then what the workbench last said.
+    let mode = if app.workbench.searching {
+        "SEARCH"
+    } else if app.prompt.is_some() {
+        "CONFIRM"
+    } else {
+        match app.mode {
+            Mode::Form => "FORM",
+            Mode::Catalog => "COMMAND",
+            Mode::Result | Mode::Guide => "VIEW",
+            Mode::Workbench => "NORMAL",
+        }
+    };
+    let mut spans = Vec::new();
+    segment(&mut spans, format!(" {mode} "), mint, clear, theme);
+    let message = if app.workbench.searching {
+        format!(" Search: {}  Enter apply · Esc close", app.workbench.query)
+    } else {
+        format!(" {}", safe_text(&app.status))
+    };
+    spans.push(Span::styled(
+        message,
+        if app.workbench.error.is_some() {
+            theme.tone("danger")
+        } else {
+            theme.muted()
+        },
+    ));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(theme.base()),
+        status,
+    );
+    let hints = if app.mode == Mode::Workbench && !app.workbench.nav {
+        crate::views::hints(app.workbench.screen)
+            .split("  ")
+            .filter(|item| !item.is_empty())
+            .map(|item| match item.split_once(' ') {
+                Some((key, label)) => format!("{}: {key}", capitalize(label)),
+                None => item.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    } else if app.mode == Mode::Form {
+        "Next: tab | Pick: ←→ | Submit: ctrl+s | Cancel: esc".into()
+    } else if app.prompt.is_some() {
+        "Answer: enter | Abort: esc".into()
+    } else {
+        "Select: ↑↓ | Open: enter | Back: esc | Quit: q".into()
+    };
+    let version = concat!("luuna v", env!("CARGO_PKG_VERSION"));
+    let width = usize::from(footer.width);
+    let hints: String = hints
+        .chars()
+        .take(width.saturating_sub(version.len() + 2))
+        .collect();
+    let pad = width.saturating_sub(hints.chars().count() + version.len());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(hints, theme.accent()),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(version, theme.muted()),
+        ]))
+        .style(theme.base()),
+        footer,
+    );
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 fn panel(title: impl Into<Line<'static>>, theme: Theme) -> Block<'static> {
     Block::default()
         .title(title)
         .borders(Borders::ALL)
-        .border_type(BorderType::Double)
+        .border_type(theme.border())
         .border_style(theme.focused())
         .style(theme.panel())
 }

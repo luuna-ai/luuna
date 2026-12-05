@@ -85,6 +85,8 @@ pub struct AppState {
     pub switch_to: Option<std::path::PathBuf>,
     /// The agent sidebar beside the workbench (ADR 0097).
     pub agent: crate::sidebar::Sidebar,
+    /// The panel layout's command log: each status line the workbench showed, newest last.
+    pub log: VecDeque<String>,
     next_id: u64,
 }
 
@@ -119,6 +121,7 @@ impl Default for AppState {
             scope: None,
             switch_to: None,
             agent: crate::sidebar::Sidebar::default(),
+            log: VecDeque::new(),
             next_id: 0,
         }
     }

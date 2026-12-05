@@ -8,6 +8,7 @@ mod git;
 mod help;
 mod home;
 mod orbit;
+mod panels;
 use super::{orbit_tone, rows, scoped_home, selected, snapshot, Screen, EVIDENCE, NAV};
 use crate::{
     app::AppState,
@@ -32,7 +33,14 @@ use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
-    let content = if area.width >= 100 {
+    let layout = &crate::layout::installed().layout;
+    let panels = layout.style == crate::layout::Style::Panels
+        && !app.workbench.nav
+        && area.width >= 60
+        && area.height >= 10;
+    let content = if panels {
+        panels::render_side(frame, app, area, layout, theme)
+    } else if area.width >= 100 {
         let [navigation, content] =
             Layout::horizontal([Constraint::Percentage(26), Constraint::Percentage(74)])
                 .areas(area);
@@ -79,7 +87,16 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::Git => "Git",
         Screen::Switch => "Switch project",
     };
-    let block = panel(title, !app.workbench.nav, theme);
+    let block = if panels {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(theme.border())
+            .border_style(theme.focused())
+            .title(Span::styled(format!(" {title} "), theme.title()))
+            .style(theme.panel())
+    } else {
+        panel(title, !app.workbench.nav, theme)
+    };
     let inside = block.inner(content);
     frame.render_widget(block, content);
     if inside.height == 0 || inside.width == 0 {
@@ -158,7 +175,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
 fn panel(title: &str, focus: bool, theme: Theme) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Double)
+        .border_type(theme.border())
         .border_style(if focus {
             theme.focused()
         } else {

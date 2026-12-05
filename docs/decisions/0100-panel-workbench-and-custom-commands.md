@@ -31,6 +31,17 @@ The settings file (`tui.json`, user and `.luuna/tui.json` project overlay) alrea
    2. After the V1 workbench changes merge: draw `style: "panels"` through `layout::areas` with the side panels as list renderers over the existing section state, the main pane reusing each section's detail renderer, focus keys and the per-panel footer; then run custom commands from the bridge with the confirmation and the command log. The tmux audit (`scripts/tui-interactive-audit.mjs`) gains the panel layout at 40, 60, 80 and 120 columns.
    3. Parity and default: every section reachable as a panel, the classic layout kept as `style: "classic"`, then the default flips by amendment.
 
+## Amendment 1 (2026-12-05): panels and the dusk theme are the default
+
+The owner asked for the workbench to look like their terminal setup (kitty with LazyGit, Neovim pickers and an oh-my-posh prompt: purple and mint on a translucent background, rounded single-line frames, a powerline status line). Slice 2's drawing lands with the default flip, ahead of custom commands running:
+
+1. **Default layout.** `layout.style` defaults to `panels`; `classic` keeps the one-section workbench. The default stack is `status, tickets, memory, prompts, intent, runs, git`. Each side panel is titled with the key that opens its section (`[4]-Tickets`, `[0]-Git`), so the section keys of ADRs 0096 and 0098 keep working instead of numbering panels by position. The focused panel lists the same rows as the main pane with the same cursor and an `n of m` counter; the others show a short summary of what was already read, or which key opens them. The main pane is titled with the section and draws through the section's existing renderer. Below 60 columns or 10 rows, and while the menu is open, the classic body is drawn.
+2. **Chrome.** A powerline top line (`luuna` › project › section, connection on the right), a status line with a mode block (`NORMAL`, `SEARCH`, `CONFIRM`, `FORM`, `COMMAND`, `VIEW`) and the latest status, and a footer of `Label: key` hints with the version on the right. Without color the separators fall back to plain text. The command log lists the last statuses (100 kept) until custom commands write to it.
+3. **Dusk theme.** A new `dusk` preset is the default: the terminal's own background (`Reset`, so a translucent or wallpapered terminal shows through), lavender selection, mint frames and titles, rounded single-line borders. `pascal`, `classic` and `terminal` stay as presets; `t` on Help cycles `dusk → pascal → classic → terminal`. A `frame` color and a `double` flag join the palette so the DOS-style presets keep their double lines.
+4. **Still to come:** running custom commands with confirmation into the command log, `tab`/`backtab` panel focus and `[`/`]` panel tabs, and the tmux audit at 40/60/80/120 columns.
+
+Evidence: `crates/luuna-tui/tests/panels.rs` draws the fixture workbench at 60x12 to 200x60 and checks the panel titles, the focused section, the mode line, the footer, the transparent background and rounded frames; `layout.rs` and `theme.rs` unit tests pin the new defaults. Existing snapshot tests still draw the classic layout because they install no layout.
+
 ## Consequences
 
 - The redesign is opt-in and incremental: no current key, section or test changes in slice 1, and the V1 threads' work becomes the panels' content instead of conflicting with it.
