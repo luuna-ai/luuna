@@ -72,13 +72,18 @@ pub(super) fn render_records(frame: &mut Frame, app: &mut AppState, area: Rect, 
         paragraph(frame, lines, body, &mut Default::default(), theme);
         return;
     }
+    // Side by side when there is room; otherwise the list above the selected record, so the
+    // audit and the links are readable at every width.
     let (list_area, preview_area) = if body.width >= 72 {
         let [left, right] =
             Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
                 .areas(body);
         (left, Some(right))
     } else {
-        (body, None)
+        let list_height = (records.len() as u16 + 1).min(body.height / 3).max(1);
+        let [top, bottom] =
+            Layout::vertical([Constraint::Length(list_height), Constraint::Min(1)]).areas(body);
+        (top, Some(bottom))
     };
     let items = records
         .iter()
@@ -112,7 +117,11 @@ pub(super) fn render_records(frame: &mut Frame, app: &mut AppState, area: Rect, 
         return;
     };
     let block = Block::default()
-        .borders(Borders::LEFT)
+        .borders(if body.width >= 72 {
+            Borders::LEFT
+        } else {
+            Borders::TOP
+        })
         .border_type(BorderType::Double)
         .border_style(theme.muted());
     let inside = block.inner(preview_area);

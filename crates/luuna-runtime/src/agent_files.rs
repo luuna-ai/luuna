@@ -72,11 +72,35 @@ struct FileRead {
     link: Option<String>,
     bytes: u64,
     hash: Option<String>,
+    /// The text as written, for auditing only; never returned.
+    raw: Option<String>,
+    /// The text as shown, with credentials removed.
     text: Option<String>,
     problem: Option<String>,
 }
 
 fn read_file(root: &FsPath, relative: &str) -> FileRead {
+    // A linked folder on the way (`.pi -> ~/.pi`) would lead outside the checkout: name it and
+    // stop, as for a linked file.
+    let mut folder = root.to_path_buf();
+    let parents: Vec<&str> = relative.split('/').collect();
+    for part in &parents[..parents.len() - 1] {
+        folder.push(part);
+        match std::fs::symlink_metadata(&folder) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&folder)
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                return FileRead {
+                    present: true,
+                    link: Some(format!("{part}/ -> {target}")),
+                    ..FileRead::default()
+                };
+            }
+            Ok(_) => {}
+            Err(_) => return FileRead::default(),
+        }
+    }
     let path = root.join(relative);
     let Ok(metadata) = std::fs::symlink_metadata(&path) else {
         return FileRead::default();
@@ -124,6 +148,7 @@ fn read_file(root: &FsPath, relative: &str) -> FileRead {
             hash,
             // Shown text never carries a credential (ADR 0009); the hash is of the file itself.
             text: Some(luuna_secrets::redact(&text, &[])),
+            raw: Some(text),
             ..FileRead::default()
         },
         Err(_) => FileRead {
@@ -174,7 +199,8 @@ fn audit(relative: &str, read: &FileRead, agents_present: bool) -> Vec<Value> {
         });
         return findings;
     }
-    let Some(text) = &read.text else {
+    // Judged on the file as written: redaction can turn valid JSON into invalid JSON.
+    let Some(text) = &read.raw else {
         return findings;
     };
     let instructions = relative.ends_with(".md");
@@ -402,6 +428,48 @@ mod tests {
         assert_eq!(files[1]["link"], "AGENTS.md");
         assert!(files[1]["content"].is_null());
         assert_eq!(levels(files[1]["findings"].as_array().unwrap()), vec!["ok"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_folder_is_named_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("settings.json"), "{\"secret\": 1}").unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "<!-- luuna:start -->\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".pi")).unwrap();
+        let files = describe_checkout(dir.path());
+        let pi = files
+            .iter()
+            .find(|f| f["path"] == ".pi/settings.json")
+            .unwrap();
+        assert!(pi["content"].is_null());
+        assert!(pi["link"].as_str().unwrap().starts_with(".pi/ -> "));
+    }
+
+    #[test]
+    fn valid_settings_with_a_credential_are_not_called_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "<!-- luuna:start -->\n").unwrap();
+        std::fs::create_dir(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/settings.json"),
+            "{\"env\": {\"OPENAI_API_KEY\": \"sk-live-1234567890abcdef\"}, \"hooks\": \"lu prime\"}",
+        )
+        .unwrap();
+        let files = describe_checkout(dir.path());
+        let settings = files
+            .iter()
+            .find(|f| f["path"] == ".claude/settings.json")
+            .unwrap();
+        assert!(
+            settings["findings"].as_array().unwrap().is_empty(),
+            "{settings}"
+        );
+        assert!(!settings["content"]
+            .as_str()
+            .unwrap()
+            .contains("sk-live-1234567890abcdef"));
     }
 
     #[test]

@@ -95,7 +95,8 @@ pub(super) fn glance_next(app: &mut AppState) {
     if name == "memory" {
         flags.insert("include-user".into(), json!(false));
     }
-    app.invoke(name, vec![p], flags, true);
+    // `read` puts the workbench back in front, so Home stays on screen while these run.
+    read(app, name, vec![p], flags);
 }
 pub fn open(app: &mut AppState, screen: Screen) {
     if screen == Screen::Setup {
