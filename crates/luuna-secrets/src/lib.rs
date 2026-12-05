@@ -112,7 +112,7 @@ fn credential_shaped(value: &str) -> bool {
 
 /// A `key = value` / `key: value` assignment whose key ends in a secret
 /// identifier and whose value is a credential-shaped literal.
-fn secret_assignment(line: &str) -> bool {
+fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -145,7 +145,7 @@ fn secret_assignment(line: &str) -> bool {
                 } else {
                     rest = rest.split_whitespace().next().unwrap_or_default();
                 }
-                if credential_shaped(rest) {
+                if shaped(rest) {
                     return true;
                 }
             }
@@ -273,6 +273,15 @@ fn registry_credential(line: &str) -> bool {
     })
 }
 
+/// Any literal of 8 or more characters, as a value assigned to a
+/// secret-named key: the looser rule [`redact`] adds to [`line_finding`].
+/// Text that leaves the machine or is stored loses `password=hunter22`
+/// too, while a push is refused only for a credential-shaped value.
+fn assigned_value(value: &str) -> bool {
+    let value = value.trim_matches(|c| c == '"' || c == '\'' || c == '`' || c == ',' || c == ';');
+    value.len() >= 8 && !value.chars().any(char::is_whitespace) && !looks_like_placeholder(value)
+}
+
 /// The rule one line violates, if any. `known` holds exact credential
 /// values this runtime was configured with; their presence is reported by
 /// rule only.
@@ -307,7 +316,7 @@ pub fn line_finding(line: &str, known: &[String]) -> Option<(&'static str, &'sta
     if url_credential(line) {
         return Some(("url-credential", "a password inside a URL"));
     }
-    if secret_assignment(line) {
+    if secret_assignment(line, credential_shaped) {
         return Some((
             "secret-assignment",
             "a credential-shaped literal assigned to a secret-named key",
@@ -345,8 +354,9 @@ fn redact_url_userinfo(text: &str) -> String {
 
 /// Removes credentials from text before it leaves the machine or is stored:
 /// the configured values `known` (longest first, raw and JSON-escaped), URL
-/// userinfo, private key blocks, then every line [`line_finding`] flags,
-/// replaced whole. Best effort (ADR 0009): native checks run with host
+/// userinfo, private key blocks, then every line [`line_finding`] flags or
+/// that assigns any 8-character literal to a secret-named key, replaced
+/// whole. Best effort (ADR 0009): native checks run with host
 /// permissions, so the manifest the developer confirmed remains the boundary
 /// on what a check may read.
 pub fn redact(text: &str, known: &[String]) -> String {
@@ -371,7 +381,7 @@ pub fn redact(text: &str, known: &[String]) -> String {
     let output = output
         .split('\n')
         .map(|line| {
-            if line_finding(line, &[]).is_some() {
+            if line_finding(line, &[]).is_some() || secret_assignment(line, assigned_value) {
                 "[redacted token-like line]"
             } else {
                 line
@@ -555,6 +565,28 @@ mod tests {
             redact("x\n-----BEGIN PRIVATE KEY-----\nMIIE", NONE),
             "x\n[redacted private key]"
         );
+        // Short or plain secret-named values a push would allow are still
+        // removed from text that is stored or sent.
+        for line in [
+            "password=hunter22",
+            "client_secret=abcdefgh123",
+            "password=CorrectHorseBatteryStaple",
+            "Error: login failed with {\"token\": \"abcdefgh\"}",
+        ] {
+            assert_eq!(
+                redact(&format!("{line}\nok"), NONE),
+                "[redacted token-like line]\nok",
+                "{line}"
+            );
+        }
+        for kept in [
+            "password=${PASSWORD}",
+            "token: string;",
+            "set OPENAI_API_KEY",
+            "password=short",
+        ] {
+            assert_eq!(redact(kept, NONE), kept);
+        }
         // What redaction leaves never carries a finding.
         let out = redact("a\napi_key = \"Xk9f2mQ8vL3pR7wZ\"\nb", NONE);
         assert!(
