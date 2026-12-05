@@ -160,3 +160,19 @@ fn panels_fit_small_terminals_without_losing_the_focused_section() {
     let buffer = draw(&mut app, 140, 40);
     html(&buffer, "memory");
 }
+
+#[test]
+fn an_80_by_24_terminal_keeps_room_for_the_board_cards() {
+    let mut app = app();
+    app.workbench.screen = Screen::Missions;
+    let screen = text(&draw(&mut app, 80, 24));
+    // The card's detail lines come from the board renderer, not the side panel's summary.
+    assert!(screen.contains("approve plan"), "{screen}");
+    let body = ratatui::layout::Rect::new(0, 0, 80, 21);
+    let areas = layout::areas(body, &LayoutConfig::default(), 7, 1);
+    assert!(areas.main.height >= layout::MAIN_MIN);
+    assert!(
+        areas.log.is_none(),
+        "the log goes before the main pane gets too short"
+    );
+}

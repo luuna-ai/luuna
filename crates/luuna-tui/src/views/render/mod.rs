@@ -37,7 +37,10 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
     let panels = layout.style == crate::layout::Style::Panels
         && !app.workbench.nav
         && area.width >= 60
-        && area.height >= 10;
+        && crate::layout::areas(area, layout, layout.panels.len(), 0)
+            .main
+            .height
+            >= crate::layout::MAIN_MIN;
     let content = if panels {
         panels::render_side(frame, app, area, layout, theme)
     } else if area.width >= 100 {
