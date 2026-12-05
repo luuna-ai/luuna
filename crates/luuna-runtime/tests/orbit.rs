@@ -566,6 +566,22 @@ async fn the_git_tab_stages_commits_and_branches_in_a_registered_checkout() {
     assert!(diff["diff"].as_str().unwrap().contains("+accent"), "{diff}");
     fs::remove_file(app.join("café \"q\".txt")).unwrap();
 
+    // A diff past the preview limit is cut, not refused (here 9 MiB, past the
+    // generic 8 MiB output cap too).
+    fs::write(app.join("big.txt"), "x".repeat(9 * 1024 * 1024)).unwrap();
+    let (status, diff) = harness
+        .request(
+            "GET",
+            "/api/v1/projects/gt/orbit/git/diff?path=big.txt",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let text = diff["diff"].as_str().unwrap();
+    assert!(text.contains("diff cut at"), "{}", &text[..200]);
+    assert!(text.len() < 300 * 1024);
+    fs::remove_file(app.join("big.txt")).unwrap();
+
     // Unstaging a staged rename restores both sides: nothing is left staged.
     git(&app, &["add", "--all"]);
     git(&app, &["commit", "-q", "-m", "add new file"]);

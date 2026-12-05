@@ -183,3 +183,25 @@ fn switching_asks_first_waits_for_unfinished_work_and_reopens_in_the_other_check
     answer(&mut app, home(&one, &two));
     assert_eq!(app.scope.as_ref().unwrap().locked(), Some("two"));
 }
+
+#[test]
+fn the_repository_does_not_change_while_a_git_action_is_pending() {
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let (one, two) = (one.path().to_string_lossy(), two.path().to_string_lossy());
+    let mut app = locked(&one, &two);
+    press(&mut app, KeyCode::Char('0'));
+    answer(&mut app, git_view(json!([])));
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(sent(&app)["args"], json!(["one", "fetch"]));
+    press(&mut app, KeyCode::Char(']'));
+    assert!(
+        app.status.contains("then change repository"),
+        "{}",
+        app.status
+    );
+    answer(&mut app, git_view(json!([])));
+    // The next action still goes to the repository whose files are shown.
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(sent(&app)["flags"]["repository"], "app");
+}

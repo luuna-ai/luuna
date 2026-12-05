@@ -495,27 +495,87 @@ impl GitInspector {
         } else {
             args.extend(["--", path]);
         }
-        let (status, mut text, stderr) = self.panel_git(root, &args, &overrides, None).await?;
-        // `--no-index` exits 1 when the files differ, which they always do here.
-        let ok = status == Some(0) || (untracked && status == Some(1));
+        let (status, bytes, cut, stderr) = self.bounded_diff(root, &args, &overrides).await?;
+        // `--no-index` exits 1 when the files differ, which they always do here. A
+        // diff cut short was stopped on purpose, so its exit status says nothing.
+        let ok = cut || status == Some(0) || (untracked && status == Some(1));
         if !ok {
             return Err(GitError::Command {
                 command: "diff".into(),
                 detail: stderr.trim().to_owned(),
             });
         }
-        if text.len() > DIFF_LIMIT {
-            let mut cut = DIFF_LIMIT;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            let total = text.len();
-            text.truncate(cut);
+        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        if cut {
             text.push_str(&format!(
-                "\n… diff cut at {DIFF_LIMIT} of {total} bytes; open the file in your editor for the rest\n"
+                "\n… diff cut at {DIFF_LIMIT} bytes; open the file in your editor for the rest\n"
             ));
         }
         Ok(text)
+    }
+
+    /// Runs a diff, keeping at most [`DIFF_LIMIT`] bytes of its output: past
+    /// that the command is stopped and the preview is kept, so a huge diff
+    /// still shows its start instead of failing the generic output cap.
+    /// Returns (exit status, preview, whether it was cut, stderr).
+    async fn bounded_diff(
+        &self,
+        root: &Path,
+        args: &[&str],
+        overrides: &[String],
+    ) -> Result<(Option<i32>, Vec<u8>, bool, String), GitError> {
+        use tokio::io::AsyncReadExt;
+        let mut command = self.command(Some(root), args, overrides);
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+        let mut child = command.spawn()?;
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let read = async {
+            let mut out = Vec::new();
+            (&mut stdout)
+                .take(DIFF_LIMIT as u64 + 1)
+                .read_to_end(&mut out)
+                .await?;
+            Ok::<_, std::io::Error>(out)
+        };
+        let mut out = match tokio::time::timeout(self.command_timeout, read).await {
+            Ok(out) => out?,
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(GitError::Timeout("diff".into()));
+            }
+        };
+        let cut = out.len() > DIFF_LIMIT;
+        if cut {
+            let _ = child.kill().await;
+            out.truncate(DIFF_LIMIT);
+            // Never end inside a UTF-8 sequence.
+            if let Err(error) = std::str::from_utf8(&out) {
+                if error.error_len().is_none() {
+                    out.truncate(error.valid_up_to());
+                }
+            }
+            return Ok((None, out, true, String::new()));
+        }
+        let mut err = Vec::new();
+        let _ = tokio::time::timeout(
+            self.command_timeout,
+            (&mut stderr).take(64 * 1024).read_to_end(&mut err),
+        )
+        .await;
+        let status = match tokio::time::timeout(self.command_timeout, child.wait()).await {
+            Ok(status) => status?.code(),
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(GitError::Timeout("diff".into()));
+            }
+        };
+        Ok((
+            status,
+            out,
+            false,
+            String::from_utf8_lossy(&err).chars().take(400).collect(),
+        ))
     }
 
     /// Where the current branch pushes, and the push arguments: an explicit

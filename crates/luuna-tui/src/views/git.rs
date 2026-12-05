@@ -10,12 +10,15 @@
 use super::*;
 use crate::protocol::safe_text;
 
-/// The checkout the Git tab shows: the one chosen with [ and ], else the runtime's default.
+/// The checkout whose files are on screen: every action goes there. Before the first
+/// answer it is the one chosen with [ and ], else the runtime's default.
 pub(super) fn git_repository(app: &AppState) -> String {
-    app.workbench
-        .git_repository
-        .clone()
-        .unwrap_or_else(|| text(&snapshot(app, "git"), "repository_id"))
+    let shown = text(&snapshot(app, "git"), "repository_id");
+    if shown.is_empty() {
+        app.workbench.git_repository.clone().unwrap_or_default()
+    } else {
+        shown
+    }
 }
 
 /// `git` read flags: the chosen repository, when one was chosen.
@@ -149,6 +152,12 @@ pub(super) fn git_key(app: &mut AppState, code: KeyCode) -> bool {
         KeyCode::Char('P') => act(app, "push", Map::new()),
         KeyCode::Char('s') => act(app, "stash", Map::new()),
         KeyCode::Char('S') => act(app, "stash-pop", Map::new()),
+        // Another repository only once nothing is pending: an answer for this one
+        // must never be shown while the next action goes to the other.
+        KeyCode::Char(']') | KeyCode::Char('[') if app.active_request.is_some() => {
+            app.status =
+                "Wait for this request, or Esc to stop waiting, then change repository.".into();
+        }
         KeyCode::Char(']') | KeyCode::Char('[') => {
             let repositories: Vec<String> = snapshot(app, "git")["repositories"]
                 .as_array()
@@ -185,6 +194,10 @@ pub(super) fn git_key(app: &mut AppState, code: KeyCode) -> bool {
 
 /// After `git-do`: the result is the Git tab as it is now, so it replaces the read.
 pub(super) fn git_done(app: &mut AppState, value: &Value) {
+    let shown = text(value, "repository_id");
+    if !shown.is_empty() {
+        app.workbench.git_repository = Some(shown);
+    }
     if let Some(request) = app.snapshot_requests.get("git-do").cloned() {
         app.snapshot_requests.insert("git".into(), request);
     }
