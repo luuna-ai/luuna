@@ -1,6 +1,6 @@
 /*
  * Overlays: the context menu and the command palette (ADR 0030, ADR 0035; Mantine Menu, Spotlight/Combobox and
- * Kbd metrics from specs/mantine-component-metrics.md). The menu floats on the overlay surface with the popover
+ * Kbd metrics from docs/design-reference/mantine-component-metrics.md). The menu floats on the overlay surface with the popover
  * elevation, the palette with the modal (xl) elevation; neither blurs or tints what is behind it. Hover rules sit
  * in a fine-hover media query and change instantly. They scale in from 0.96 with a fade (keyframes in
  * motion.css); a fill of backwards leaves no transform behind once the entrance ends. Items inside these

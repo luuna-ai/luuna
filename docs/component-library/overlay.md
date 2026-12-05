@@ -1,6 +1,6 @@
 # Feedback and overlays (`packages/ui/src/overlay/`)
 
-ADR 0034 family 4. Native elements first, no third-party code, Ledger tokens only. Barrel: `overlay/index.ts`. Sheets, in layer order: `overlay/overlay.css`, `overlay/feedback.css` (layer `components`). All classes carry the `ov-` prefix. Existing `Callout`, `ErrorBanner`, `Loading`, `ProgressBar`, `NoticeRegion` and `ContextMenuArea` are unchanged; notices stay untimed and there is no timed toast. `.notice` follows Mantine's Notification metrics (`specs/mantine-component-metrics.md`): `--surface-raised` ground, 1px `--separator` border, `--radius-md`, `--shadow-lg`, 10px block and end padding, 14px text, no coloured side accent; the entrance is the existing `toast-in` and there is no exit animation.
+ADR 0034 family 4. Native elements first, no third-party code, Ledger tokens only. Barrel: `overlay/index.ts`. Sheets, in layer order: `overlay/overlay.css`, `overlay/feedback.css` (layer `components`). All classes carry the `ov-` prefix. Existing `Callout`, `ErrorBanner`, `Loading`, `ProgressBar`, `NoticeRegion` and `ContextMenuArea` are unchanged; notices stay untimed and there is no timed toast. `.notice` follows Mantine's Notification metrics (`docs/design-reference/mantine-component-metrics.md`): `--surface-raised` ground, 1px `--separator` border, `--radius-md`, `--shadow-lg`, 10px block and end padding, 14px text, no coloured side accent; the entrance is the existing `toast-in` and there is no exit animation.
 
 Rules that hold for the whole family:
 

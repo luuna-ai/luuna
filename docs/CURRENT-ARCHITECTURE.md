@@ -91,10 +91,10 @@ For new work, apply the following order:
 1. Explicit current user requirements and repository-wide safety/security rules.
 2. This document and accepted records in `docs/decisions/`; a later accepted decision must update this summary.
 3. `docs/02-requirements.md` for full-v1 functional requirements not explicitly revised here.
-4. The desktop/Pi RPC proposal for detailed design rationale.
-5. The numbered design chapters, complete reference reading copies, diagrams, and examples as historical material.
+4. The remaining numbered chapters (`docs/06-memory.md`, `docs/08-validation.md`, `docs/09-experience.md`, `docs/11-acceptance.md`) for the requirement detail the code and capability catalog cite.
+5. The original proposal, reference copies and dated reports, kept in the `v0.1.0` tag as historical material ([docs/README.md](README.md#history)).
 
-README and AI-START-HERE are entry points, not alternative specifications. Existing source and tests show implemented behavior; they do not silently override a requirement. When an implementation differs, record the gap or an explicit decision.
+The README is an entry point, not alternative specifications. Existing source and tests show implemented behavior; they do not silently override a requirement. When an implementation differs, record the gap or an explicit decision.
 
 ## Delivery and boundaries
 
@@ -278,7 +278,7 @@ The initial tool-free connectivity slice exposes authenticated run creation/hist
 
 Required foundation checks are schema validation, Rust formatting/tests/lint, frontend type/build checks, and relevant fixture integration tests. Native desktop compilation requires platform prerequisites. Real provider smoke tests require existing credentials/model access and are reported separately. Mac/Windows jobs provide compatibility evidence only when they have actually run.
 
-Luuna's original code and documentation are MIT licensed. Derived component distributions retain separate upstream notices. The original `VALIDATION-REPORT.md` validates a documentation delivery; keep product evidence separate. Registry package publication, signed installers, remote access, and production release still require explicit operational decisions and evidence; [RELEASE-EVIDENCE.md](RELEASE-EVIDENCE.md) is the M8 report that links every requirement and acceptance scenario to what has actually run and names what blocks the v1 label.
+Luuna's original code and documentation are MIT licensed. Derived component distributions retain separate upstream notices. Registry package publication, signed installers, remote access, and production release still require explicit operational decisions and evidence. The M8 release-evidence report of October 2026 is in the `v0.1.0` tag.
 
 PR 11 preservation follow-up: historical artifact filenames remain readable;
 identity-changing rebinds withdraw manifest confirmation without deleting history;

@@ -2,7 +2,7 @@
  * Feedback (ADR 0034 family 4; Ledger Alert, Skeleton, Spinner), layer components. An alert reads its colours from the
  * tone indirection in components.css (--tone-bg) and draws its shape with the shared .tone-mark, so colour, shape and
  * text always travel together; it has no coloured edge. Metrics follow Mantine's Alert, Skeleton and Loader
- * (specs/mantine-component-metrics.md). The skeleton pulses its opacity and the spinner turns, both transform or
+ * (docs/design-reference/mantine-component-metrics.md). The skeleton pulses its opacity and the spinner turns, both transform or
  * opacity only; reduced motion replaces the spinner with its label as plain text and stills the skeleton.
  */
 @keyframes spinner-turn { to { transform: rotate(1turn); } }

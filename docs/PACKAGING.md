@@ -86,8 +86,7 @@ report with any evidence; it is build output, not product evidence.
 
 Use a Windows 11 x64 host (physical or a fresh virtual machine snapshot) that
 has never had the Luuna checkout, Rust, Bun or a `.luuna` directory. Record
-the host and every command's output in a new directory under
-`docs/evidence/`; do not commit tokens, keys or provider transcripts.
+the host and every command's output in the pull request or release notes; do not commit tokens, keys or provider transcripts.
 
 1. **Prerequisites only.** Install Node.js 24.19 or newer, Git 2.43 or newer
    and Python 3. Confirm `where bun` finds nothing and no `LUUNA_*` variable

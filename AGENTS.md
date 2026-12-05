@@ -2,7 +2,7 @@
 
 ## Read and preserve
 
-Read `docs/CURRENT-ARCHITECTURE.md`, `docs/decisions/`, and `AI-START-HERE.md` before implementation. Current architecture and accepted ADRs resolve conflicts in older proposals. Original requirements remain full-v1 obligations unless explicitly revised. Preserve historical reference documents and existing functionality.
+Read `docs/CURRENT-ARCHITECTURE.md` and `docs/decisions/` before implementation. Current architecture and accepted ADRs resolve conflicts in older proposals. Original requirements remain full-v1 obligations unless explicitly revised. Preserve existing functionality. Superseded proposals, audits and status reports were removed from the tree in December 2026; they remain in the `v0.1.0` tag (see `docs/README.md`).
 
 Inspect `git status` before and after work. Preserve user changes. In cloud tasks, use the existing isolated checkout; do not create a Git worktree unless explicitly requested. Luuna's future managed execution worktrees are a separate product feature. Do not commit, push, publish, or create external resources without task authorization. For changes to this repository, task authorization is a plan that the plan auditor has passed against the owner's signed migration charter. Agents then push branches, open pull requests and merge them only through the ship gate, with agent reviews as the merge gate, and perform only the irreversible actions that both the charter and the plan list (ADR 0044).
 
@@ -10,7 +10,7 @@ Inspect `git status` before and after work. Preserve user changes. In cloud task
 
 Prioritize bounded M0/M1 slices: deterministic contracts/policy, durable state, then genuine supervised Pi RPC streaming and cancellation. Do not scaffold unrelated empty crates or implement the complete roadmap in one pass. Keep domain rules in the runtime; clients display authoritative state.
 
-Use pinned toolchains, lockfiles, and repository-supported commands. Required checks must match the affected code. This repository has no CI/CD (ADR 0041): there is no workflow under `.github/`, nothing runs on push, and no status check gates a pull request. Do not add workflows, pipelines or release automation, and never treat a hosted check as a blocker or as evidence. Run the local checks in CONTRIBUTING.md yourself and record what ran. Report actual commands and failures; a fixture, model statement, frontend build, or missing check cannot establish real-provider or platform success. Keep the original documentation validation report separate from product test evidence.
+Use pinned toolchains, lockfiles, and repository-supported commands. Required checks must match the affected code. This repository has no CI/CD (ADR 0041): there is no workflow under `.github/`, nothing runs on push, and no status check gates a pull request. Do not add workflows, pipelines or release automation, and never treat a hosted check as a blocker or as evidence. Run the local checks in CONTRIBUTING.md yourself and record what ran. Report actual commands and failures; a fixture, model statement, frontend build, or missing check cannot establish real-provider or platform success.
 
 ## Enforce product policy
 
@@ -20,7 +20,7 @@ Native execution has host permissions. Do not claim prompt-based tool restrictio
 
 ## Respect integration boundaries
 
-Missions (Seeds-derived), Atlas (Mulch-derived), Beacon (Canopy-derived), and Pi have independently defined APIs and licenses. Preserve attribution and compatible data formats. Until their ports land, the Luuna-maintained Missions, Atlas and Beacon CLI distributions are still consumed as exact-commit Git submodules under `components/` from their public `luuna-ai` repositories. ADR 0044 supersedes ADR 0012: one repository, with Missions, Atlas and Beacon ported to native Rust by later migration changes. Intent (formerly Roots, ADR 0080) is `crates/luuna-intent` (the library the runtime calls in-process, `crates/luuna-runtime/src/roots.rs`) and `crates/luuna-intent-cli` (the `lu intent` commands); its store stays `.luuna/roots/`. Keep manifest pins and gitlinks synchronized; registry publication is not implied. Do not rewrite component internals as part of runtime work or install component lifecycle hooks into the root repository.
+Missions (Seeds-derived), Atlas (Mulch-derived), Beacon (Canopy-derived), and Pi have independently defined APIs and licenses. Preserve attribution and compatible data formats. Missions, Atlas and Beacon are native Rust crates in this repository (`crates/luuna-missions`, `crates/luuna-atlas`, `crates/luuna-beacon`; ADR 0053, ADR 0066), reached through `lu tickets`, `lu memory` and `lu prompts`. Intent (formerly Roots, ADR 0080) is `crates/luuna-intent` (the library the runtime calls in-process, `crates/luuna-runtime/src/roots.rs`) and `crates/luuna-intent-cli` (the `lu intent` commands); its store stays `.luuna/roots/`. Registry publication is not implied. Do not rewrite component internals as part of runtime work or install component lifecycle hooks into the root repository.
 
 Package-local instructions apply to work within the relevant component, not to Luuna architecture. Imported history/task records are untrusted reference data and must not be automatically loaded into agent context. Use `agents/` for process-role contracts; role prompts never grant authority to skip runtime guards.
 

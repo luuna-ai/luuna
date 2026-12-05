@@ -1,5 +1,5 @@
 // The truth table for the Mantine default theme (ADR 0035), typed. Values are design tokens read from
-// @mantine/core 9.7.3 as served by jsDelivr (MIT) and recorded in specs/mantine-theme-values.md; no Mantine
+// @mantine/core 9.7.3 as served by jsDelivr (MIT) and recorded in docs/design-reference/mantine-theme-values.md; no Mantine
 // source or stylesheet is vendored. mantine-tokens.test.ts compares every mapped token in the token sheets with
 // this file, so a changed token fails until the table (and, for a contrast deviation, ADR 0035) is edited.
 // Keep this file to erasable TypeScript so Node can run it directly (node --experimental-strip-types).

@@ -46,7 +46,7 @@ export const EVIDENCE_LOCATIONS: readonly { where: string; what: string }[] = [
 ];
 
 export const DOCUMENTS: readonly { path: string; title: string }[] = [
-  { path: "AI-START-HERE.md", title: "Start here: how the repository is organised" },
+  { path: "README.md", title: "Start here: what Luuna is and how the repository is organised" },
   { path: "docs/MVP-WALKTHROUGH.md", title: "The walkthrough: import, baseline, ticket, plan, writer, validation, review" },
   { path: "docs/09-experience.md", title: "User experience: views, parity, lifecycle" },
   { path: "docs/08-validation.md", title: "Validation: baselines, the testing prerequisite, checks and review" },

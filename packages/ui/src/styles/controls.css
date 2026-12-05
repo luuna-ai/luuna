@@ -1,6 +1,6 @@
 /*
  * Controls: buttons, fields, checkbox, switch, tabs and the table. Component metrics are Mantine 9.7.3's defaults
- * (specs/mantine-component-metrics.md, ADR 0035): the default control is Mantine size sm (36 px high, 18 px button
+ * (docs/design-reference/mantine-component-metrics.md, ADR 0035): the default control is Mantine size sm (36 px high, 18 px button
  * padding, 12 px field padding, 20 px checkbox, 38 x 20 px switch). Every value is a token. Hover and focus change
  * colour at once, with no transition (ADR 0032); the only motion is the 1 px active press and the switch knob's
  * transform. Hover rules sit behind (hover: hover) and (pointer: fine). Keyboard focus is the base 2 px outline at a

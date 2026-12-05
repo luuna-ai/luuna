@@ -1,6 +1,6 @@
 # Mantine component metrics (reference for restyling Luuna CSS)
 
-Source: `@mantine/core` 9.7.3 `styles.css` (MIT; design-token facts only, no source vendored), read 2026-10-22. Theme tokens (palettes, radius, spacing, shadows, fonts) are in `specs/mantine-theme-values.md`; this file adds per-component metrics. `rem(n)` = n/16 rem; px shown at root 16px. Scale 1. "not found" = value is not in the stylesheet (set by JS inline custom properties or the theme object).
+Source: `@mantine/core` 9.7.3 `styles.css` (MIT; design-token facts only, no source vendored), read 2026-10-22. Theme tokens (palettes, radius, spacing, shadows, fonts) are in `docs/design-reference/mantine-theme-values.md`; this file adds per-component metrics. `rem(n)` = n/16 rem; px shown at root 16px. Scale 1. "not found" = value is not in the stylesheet (set by JS inline custom properties or the theme object).
 
 Conventions: L = light scheme, D = dark scheme. `radius` = `--mantine-radius-default` = 0.5rem (8px). Semantic names: `default` = L white / D dark-6; `default-hover` = gray-0 / dark-5; `default-border` = gray-4 / dark-4; `disabled` = gray-2 / dark-6; `disabled-color` = gray-5 / dark-3; `disabled-border` = gray-3 / dark-4; `dimmed` = gray-6 / dark-2; `placeholder` = gray-5 / dark-3; `error` = red-6 / red-8; `primary-filled` = blue-6 / blue-8; `primary-filled-hover` = blue-7 / blue-9; `primary-light` = blue-1 / rgba(12,50,86); `primary-light-hover` = blue-2 / rgba(17,70,120); `primary-light-color` = blue-9 / blue-0.
 
@@ -334,7 +334,7 @@ Important: Button, Input, Select and most controls default to size **sm**, not m
 
 ## Conflicts with Luuna rules
 
-Contrast (computed from hex in `specs/mantine-theme-values.md`; text 4.5:1, non-text 3:1)
+Contrast (computed from hex in `docs/design-reference/mantine-theme-values.md`; text 4.5:1, non-text 3:1)
 
 | Pair | Ratio | Verdict |
 |---|---|---|
