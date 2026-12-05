@@ -354,10 +354,26 @@ pub(crate) fn relay_progress(
 /// terminated and named in `check.orphans_reaped`, and processes that may
 /// belong to the group but cannot be verified are left alone and named in
 /// `check.orphans_unverified`, so a resumed validation never runs beside them
-/// unknowingly.
+/// unknowingly. Pi sessions record their tree in the event that starts them
+/// and are reconciled the same way, as `pi.orphans_reaped` and
+/// `pi.orphans_unverified` (ADR 0090).
 pub(crate) fn reap_orphaned_checks(store: &mut Store) -> luuna_storage::Result<()> {
     for (run_id, event) in store.recovery_check_events()? {
-        let recipe_id = event.payload["recipe_id"].clone();
+        // A Pi session's tree is reconciled the same way (ADR 0090); its
+        // outcome is named for Pi, with the event that recorded it.
+        let (reaped, unverified, subject) = if event.event_type == "check.spawned" {
+            (
+                "check.orphans_reaped",
+                "check.orphans_unverified",
+                json!({"recipe_id": event.payload["recipe_id"]}),
+            )
+        } else {
+            (
+                "pi.orphans_reaped",
+                "pi.orphans_unverified",
+                json!({"started_by": event.event_type}),
+            )
+        };
         let Ok(group) =
             serde_json::from_value::<ProcessGroup>(event.payload["process_group"].clone())
         else {
@@ -367,18 +383,17 @@ pub(crate) fn reap_orphaned_checks(store: &mut Store) -> luuna_storage::Result<(
         match reconcile_process_group(&group) {
             GroupReconciliation::Gone => {}
             GroupReconciliation::Reaped(processes) => {
-                store.append_event(
-                    &run_id,
-                    "check.orphans_reaped",
-                    json!({"recipe_id": recipe_id, "pgid": group.pgid, "processes": processes}),
-                )?;
+                let mut payload = subject;
+                payload["pgid"] = json!(group.pgid);
+                payload["processes"] = json!(processes);
+                store.append_event(&run_id, reaped, payload)?;
             }
             GroupReconciliation::Unverified { processes, reason } => {
-                store.append_event(
-                        &run_id,
-                        "check.orphans_unverified",
-                        json!({"recipe_id": recipe_id, "pgid": group.pgid, "processes": processes, "reason": reason}),
-                    )?;
+                let mut payload = subject;
+                payload["pgid"] = json!(group.pgid);
+                payload["processes"] = json!(processes);
+                payload["reason"] = json!(reason);
+                store.append_event(&run_id, unverified, payload)?;
             }
         }
     }
@@ -1385,4 +1400,62 @@ pub async fn artifact(
         body,
     )
         .into_response())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod pi_orphan_tests {
+    use super::reap_orphaned_checks;
+    use luuna_executor::{ProcessGroup, GROUP_MARKER_VARIABLE};
+    use luuna_storage::Store;
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat.rsplit(')').next()?.trim_start().chars().next())
+            .is_some_and(|state| state != 'Z' && state != 'X')
+    }
+
+    /// A Pi session's tree, recorded in `pi.spawned`, is reaped on restart as
+    /// a check's is: a runtime killed hard leaves Pi and its tools running.
+    #[tokio::test]
+    async fn restart_recovery_reaps_a_recorded_pi_tree() {
+        let marker = luuna_executor::process_group_marker("pi");
+        let mut command = tokio::process::Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & wait"])
+            .env(GROUP_MARKER_VARIABLE, &marker);
+        // Ownership is taken over by recovery below, as after a hard kill.
+        let (mut child, owner) = luuna_process::tree::spawn(&mut command).await.unwrap();
+        let pid = child.id().unwrap();
+        std::mem::forget(owner);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut store = Store::open(":memory:").unwrap();
+        store.create_run("run", "project", json!({})).unwrap();
+        store
+            .append_event(
+                "run",
+                "pi.spawned",
+                json!({"pid": pid, "process_group": ProcessGroup::capture(pid, marker, false)}),
+            )
+            .unwrap();
+        // An older start event without a recorded tree is ignored.
+        store
+            .append_event("run", "review.started", json!({"pid": 1}))
+            .unwrap();
+        reap_orphaned_checks(&mut store).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        assert!(!running(pid), "Pi's recorded tree is reaped");
+        let events = store.events_after("run", 0).unwrap();
+        let reaped = events
+            .iter()
+            .find(|e| e.event_type == "pi.orphans_reaped")
+            .expect("the reap is recorded");
+        assert_eq!(reaped.payload["started_by"], "pi.spawned");
+        assert_eq!(reaped.payload["pgid"], pid);
+        assert!(!events
+            .iter()
+            .any(|e| e.event_type == "check.orphans_reaped"));
+    }
 }

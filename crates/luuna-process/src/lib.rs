@@ -1,4 +1,6 @@
 //! Finite subprocess capture with ownership of the child process tree.
+#[cfg(feature = "tokio")]
+pub mod tree;
 #[cfg(windows)]
 mod windows;
 use std::{

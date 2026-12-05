@@ -534,6 +534,51 @@ impl Store {
     }
 }
 
+/// Whether observation time `a` is strictly before `b`. Both are RFC 3339 UTC
+/// stamps in one fixed format, so they order as text; a missing stamp is
+/// never newer than a present one.
+fn older(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a < b,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+fn load_publication(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    candidate_hash: &str,
+) -> Result<PublicationRecord> {
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM publications WHERE run_id=?1 AND candidate_hash=?2",
+            params![run_id, candidate_hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let payload = payload.ok_or_else(|| {
+        StorageError::NotFound(format!(
+            "publication of candidate {candidate_hash} for run {run_id}"
+        ))
+    })?;
+    Ok(serde_json::from_str(&payload)?)
+}
+
+fn save_publication(tx: &rusqlite::Transaction<'_>, record: &PublicationRecord) -> Result<()> {
+    tx.execute(
+        "UPDATE publications SET state=?3, payload=?4, updated_at=?5 WHERE run_id=?1 AND candidate_hash=?2",
+        params![
+            record.run_id,
+            record.candidate_hash,
+            state_text(&record.publication_state)?,
+            serde_json::to_string(record)?,
+            record.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,49 +709,4 @@ mod tests {
         );
         assert!(store.latest_publication("run-2").unwrap().is_none());
     }
-}
-
-/// Whether observation time `a` is strictly before `b`. Both are RFC 3339 UTC
-/// stamps in one fixed format, so they order as text; a missing stamp is
-/// never newer than a present one.
-fn older(a: &Option<String>, b: &Option<String>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a < b,
-        (None, Some(_)) => true,
-        _ => false,
-    }
-}
-
-fn load_publication(
-    tx: &rusqlite::Transaction<'_>,
-    run_id: &str,
-    candidate_hash: &str,
-) -> Result<PublicationRecord> {
-    let payload: Option<String> = tx
-        .query_row(
-            "SELECT payload FROM publications WHERE run_id=?1 AND candidate_hash=?2",
-            params![run_id, candidate_hash],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let payload = payload.ok_or_else(|| {
-        StorageError::NotFound(format!(
-            "publication of candidate {candidate_hash} for run {run_id}"
-        ))
-    })?;
-    Ok(serde_json::from_str(&payload)?)
-}
-
-fn save_publication(tx: &rusqlite::Transaction<'_>, record: &PublicationRecord) -> Result<()> {
-    tx.execute(
-        "UPDATE publications SET state=?3, payload=?4, updated_at=?5 WHERE run_id=?1 AND candidate_hash=?2",
-        params![
-            record.run_id,
-            record.candidate_hash,
-            state_text(&record.publication_state)?,
-            serde_json::to_string(record)?,
-            record.updated_at
-        ],
-    )?;
-    Ok(())
 }

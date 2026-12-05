@@ -142,6 +142,9 @@ pub(crate) fn undecodable(error: &serde_json::Error) -> String {
     )
 }
 
+/// Events that start a Pi session and may record its process tree.
+pub const PI_STARTS: [&str; 3] = ["pi.spawned", "review.started", "explorer.started"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub id: String,
@@ -285,6 +288,8 @@ impl Store {
 
     /// Startup-only process evidence, independent of damaged run metadata or
     /// unrelated malformed events. Never infer ownership from an undecodable row.
+    /// Each check's `check.spawned`, and each Pi session's start event that
+    /// recorded a `process_group` (writer, explorer, reviewer).
     pub fn recovery_check_events(&self) -> Result<Vec<(String, EventEnvelope)>> {
         let mut query = self.connection.prepare(
             "SELECT e.run_id,e.sequence,e.envelope FROM events e JOIN runs r ON r.id=e.run_id
@@ -301,7 +306,9 @@ impl Store {
             let (run_id, sequence, encoded) = row?;
             match serde_json::from_str::<EventEnvelope>(&encoded) {
                 Ok(event)
-                    if event.event_type == "check.spawned"
+                    if (event.event_type == "check.spawned"
+                        || (PI_STARTS.contains(&event.event_type.as_str())
+                            && event.payload["process_group"].is_object()))
                         && event.run_id == run_id
                         && event.sequence == sequence =>
                 {
