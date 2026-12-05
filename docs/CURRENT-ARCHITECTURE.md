@@ -62,7 +62,7 @@ session still runs and the run's `agent.sandbox` event and the doctor say so.
 Repository checks still run with the developer's permissions.
 
 An open network in the macOS profile is IP only, so no Unix-domain socket
-(Docker's, for one) is reachable from a sandbox ([ADR 0090](decisions/0090-close-sandbox-and-secret-leaks.md)).
+(Docker's, for one) is reachable from a sandbox ([ADR 0091](decisions/0091-close-sandbox-and-secret-leaks.md)).
 Saved credentials reach only the runtime, never `lu`'s own environment or
 `lu sbx`. One credential detector, `crates/luuna-secrets`, serves the pre-push
 policy, repair prompts, Pi's diagnostics and the executor, which redacts the

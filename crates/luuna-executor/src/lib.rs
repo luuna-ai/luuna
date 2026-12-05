@@ -330,7 +330,7 @@ pub fn is_secret_or_reserved(name: &str) -> bool {
 /// Values the executor's own environment holds under credential names (the
 /// runtime's token, provider keys, the GitHub token): checks never receive
 /// them, but one can read them from elsewhere, so check output shown or
-/// stored is redacted of them as exact values (ADR 0090).
+/// stored is redacted of them as exact values (ADR 0091).
 fn credential_values() -> Vec<String> {
     std::env::vars_os()
         .filter(|(name, _)| is_credential_name(&name.to_string_lossy()))

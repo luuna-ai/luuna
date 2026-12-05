@@ -100,7 +100,7 @@ pub fn credential_path(path: &str) -> Option<&'static str> {
 }
 
 /// The rule one line violates, if any: the one detector every path shares
-/// (ADR 0090), in `luuna-secrets`.
+/// (ADR 0091), in `luuna-secrets`.
 pub use luuna_secrets::line_finding;
 
 /// Added lines of a unified diff, with the path of the section they belong

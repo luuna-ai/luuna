@@ -326,7 +326,7 @@ pub fn unset(name: &str) -> bool {
 }
 
 /// What `lu` relaunches itself with: the saved settings the environment does
-/// not already set, minus every credential (ADR 0090). The runtime receives
+/// not already set, minus every credential (ADR 0091). The runtime receives
 /// provider keys and the GitHub token when it starts; nothing in the
 /// relaunched `lu` reads them, and what it starts (`lu sbx`, an editor, npm,
 /// hooks) would inherit them.

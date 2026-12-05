@@ -1,4 +1,4 @@
-//! One credential detector for Luuna (ADR 0090).
+//! One credential detector for Luuna (ADR 0091).
 //!
 //! [`line_finding`] is the pre-push policy's rule for one line of text; the
 //! push check, explore's command filter, repair prompts, Pi's diagnostics and
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn the_reviews_examples_are_found_and_redacted() {
-        // ADR 0090: each of these passed one of the old, weaker filters.
+        // ADR 0091: each of these passed one of the old, weaker filters.
         for line in [
             r#""client_secret": "s3cr3tvalue1234""#,
             "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl",

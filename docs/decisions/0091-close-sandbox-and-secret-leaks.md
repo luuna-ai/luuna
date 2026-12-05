@@ -1,4 +1,4 @@
-# ADR 0090: Close sandbox and secret leaks
+# ADR 0091: Close sandbox and secret leaks
 
 Date: 2026-12-05. Status: accepted. The owner asked for the "must fix" findings of the 5 December repository review to be addressed; this record covers findings 2 to 5 and 12. It amends [ADR 0072](0072-sandbox-every-agent-by-default.md) (what an open network grants on macOS), [ADR 0070](0070-credential-chain.md) (where saved credentials go) and [ADR 0036](0036-orbit-and-project-sandbox.md) (what `lu sbx` withholds), and narrows the best-effort redaction of [ADR 0009](0009-candidate-validation-review.md) to one detector.
 

@@ -6,7 +6,7 @@ use crate::js::J;
 use std::path::{Path, PathBuf};
 
 /// Variables a sandboxed process must never inherit: the runtime's credentials
-/// and Luuna's GitHub token, which can push (ADR 0090). Provider keys the
+/// and Luuna's GitHub token, which can push (ADR 0091). Provider keys the
 /// developer exported themselves still pass, for an agent run by hand.
 pub const WITHHELD: [&str; 3] = ["LUUNA_API_TOKEN", "LUUNA_URL", "LUUNA_GITHUB_TOKEN"];
 
