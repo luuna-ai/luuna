@@ -25,10 +25,7 @@ impl std::fmt::Debug for SealKey {
 
 impl Drop for SealKey {
     fn drop(&mut self) {
-        for byte in self.raw.iter_mut() {
-            // A volatile write is not optimised away.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
+        zeroize::Zeroize::zeroize(&mut self.raw);
     }
 }
 
@@ -45,9 +42,12 @@ impl SealKey {
 
     /// Decodes `hello.seal_key`: standard base64 of exactly 32 bytes.
     pub fn from_base64(text: &str) -> Result<SealKey, AgentError> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(text.trim())
-            .map_err(|_| AgentError::bad_request("seal_key must be base64"))?;
+        // The decoded bytes are zeroed when dropped, whatever the outcome.
+        let bytes = zeroize::Zeroizing::new(
+            base64::engine::general_purpose::STANDARD
+                .decode(text.trim())
+                .map_err(|_| AgentError::bad_request("seal_key must be base64"))?,
+        );
         let raw: [u8; 32] = bytes
             .as_slice()
             .try_into()

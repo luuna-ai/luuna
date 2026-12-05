@@ -18,6 +18,11 @@ pub enum Code {
     Busy,
     ModelRetryExhausted,
     ProviderError,
+    /// The model still asked for tools after the last allowed round (amendment A2).
+    ToolLimit,
+    /// The model stopped for `refusal`, `max_tokens` or `model_context_window_exceeded`; the
+    /// turn is excluded from replay (amendment A3).
+    Stopped,
     Internal,
 }
 
@@ -36,6 +41,8 @@ impl Code {
             Code::Busy => "busy",
             Code::ModelRetryExhausted => "model_retry_exhausted",
             Code::ProviderError => "provider_error",
+            Code::ToolLimit => "tool_limit",
+            Code::Stopped => "stopped",
             Code::Internal => "internal",
         }
     }

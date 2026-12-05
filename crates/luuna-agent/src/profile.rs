@@ -17,7 +17,10 @@ use std::path::Path;
 /// The built-in profiles, written on first run when their file is missing.
 pub const BUILTIN_PROFILES: &[(&str, &str)] = &[("daily-workspace", DAILY_WORKSPACE)];
 
-/// The built-in `daily-workspace` profile (protocol v1).
+/// The built-in `daily-workspace` profile (protocol v1, amendment A8): Daily Workspace's tools
+/// (`AssistantTool` in its Swift sources), each listed by name. Read tools return note text, which
+/// can hold text written by others, so they are `untrusted`; so is `memory` (its `view` returns
+/// stored text). There is no `*` rule and no egress tool.
 pub const DAILY_WORKSPACE: &str = r#"profile = "daily-workspace"
 providers = ["anthropic"]
 models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -25,13 +28,71 @@ max_tool_rounds = 20
 max_output_tokens = 64000
 # Every tool is client-executed. kind: read | write | egress.
 # untrusted = the tool can return text written by third parties.
+# Tools are listed by name: a profile may not combine name = "*" with untrusted = true.
 [[tools]]
-name = "*"          # Phase 1: any tool name the client offers, classified below
+name = "get_agenda"
 kind = "read"
 untrusted = true
-[[tools.overrides]]
-names = ["create_note", "edit_note", "append_to_note", "capture", "add_under_heading", "memory"]
+[[tools]]
+name = "list_projects"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_project"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_open_loops"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "read_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "search_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_daily_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_backlinks"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "resurface_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "create_note"
 kind = "write"
+untrusted = false
+[[tools]]
+name = "edit_note"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "append_to_note"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "capture"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "add_under_heading"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "memory"
+kind = "write"
+untrusted = true
 "#;
 
 /// The providers an engine exists for.
@@ -181,6 +242,12 @@ impl Profile {
         let mut rules = Vec::new();
         let mut named = std::collections::BTreeSet::new();
         for rule in raw.tools {
+            if rule.name == "*" && rule.untrusted {
+                return Err(invalid(
+                    &name,
+                    "a name = \"*\" rule may not be untrusted; list untrusted tools by name",
+                ));
+            }
             if rule.name != "*" && !valid_tool_name(&rule.name) {
                 return Err(invalid(
                     &name,
@@ -342,11 +409,37 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<Listed>> {
         .collect())
 }
 
-/// Writes each built-in profile whose file is missing (mode 0600). Never overwrites.
+/// Earlier built-in profile texts that a build replaces when it finds them unchanged: the first
+/// `daily-workspace` profile used `name = "*"` with `untrusted = true`, which no longer loads (A8).
+const SUPERSEDED_BUILTINS: &[(&str, &str)] = &[("daily-workspace", DAILY_WORKSPACE_V0)];
+
+const DAILY_WORKSPACE_V0: &str = r#"profile = "daily-workspace"
+providers = ["anthropic"]
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+max_tool_rounds = 20
+max_output_tokens = 64000
+# Every tool is client-executed. kind: read | write | egress.
+# untrusted = the tool can return text written by third parties.
+[[tools]]
+name = "*"          # Phase 1: any tool name the client offers, classified below
+kind = "read"
+untrusted = true
+[[tools.overrides]]
+names = ["create_note", "edit_note", "append_to_note", "capture", "add_under_heading", "memory"]
+kind = "write"
+"#;
+
+/// Writes each built-in profile whose file is missing (mode 0600). A file is overwritten only
+/// when it is byte for byte a superseded built-in text; an edited profile is never touched.
 pub fn write_builtin_profiles(dir: &Path) -> std::io::Result<()> {
     for (name, text) in BUILTIN_PROFILES {
         let path = dir.join(format!("{name}.toml"));
-        if !path.exists() {
+        let superseded = std::fs::read(&path).ok().is_some_and(|current| {
+            SUPERSEDED_BUILTINS
+                .iter()
+                .any(|(old, old_text)| old == name && current == old_text.as_bytes())
+        });
+        if !path.exists() || superseded {
             crate::paths::write_private_file(&path, text.as_bytes())?;
         }
     }
@@ -358,17 +451,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_first_builtin_text_is_replaced_but_an_edited_profile_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daily-workspace.toml");
+        std::fs::write(&path, DAILY_WORKSPACE_V0).unwrap();
+        assert_eq!(
+            Profile::load(dir.path(), "daily-workspace")
+                .unwrap_err()
+                .code,
+            Code::ProfileInvalid,
+            "a * rule with untrusted = true no longer loads"
+        );
+        write_builtin_profiles(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DAILY_WORKSPACE);
+        let edited = format!("{DAILY_WORKSPACE}# mine\n");
+        std::fs::write(&path, &edited).unwrap();
+        write_builtin_profiles(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    #[test]
     fn builtin_profile_loads_and_classifies() {
         let p = Profile::parse(DAILY_WORKSPACE, "daily-workspace").unwrap();
         assert_eq!(p.max_tool_rounds, 20);
+        assert!(p.rules.iter().all(|r| r.name != "*"), "no wildcard (A8)");
         let read = p.classify("search_notes").unwrap();
         assert_eq!(read.kind, ToolKind::Read);
         assert!(read.untrusted);
-        let write = p.classify("edit_note").unwrap();
-        assert_eq!(write.kind, ToolKind::Write);
+        for name in [
+            "create_note",
+            "edit_note",
+            "append_to_note",
+            "capture",
+            "add_under_heading",
+            "memory",
+        ] {
+            assert_eq!(p.classify(name).unwrap().kind, ToolKind::Write, "{name}");
+        }
+        assert_eq!(p.rules.len(), 16);
         assert!(
-            write.untrusted,
-            "an override keeps the rule's untrusted flag"
+            p.classify("web_search").is_none(),
+            "an unlisted name is denied"
         );
         assert!(p.classify("bad name").is_none());
         assert!(p.classify("*").is_none());

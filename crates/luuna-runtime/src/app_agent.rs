@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long one non-streaming model request may take.
-const MODEL_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long one non-streaming model request may take. A long answer at a high output limit can
+/// take many minutes; a timeout is final (never retried, so it is never billed twice), so the
+/// limit is generous.
+const MODEL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Opens the journal, binds the socket and serves it on the current Tokio runtime. The provider
 /// key is read once from the runtime's environment, which the credential chain (ADR 0070) fills

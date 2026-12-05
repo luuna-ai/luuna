@@ -68,6 +68,51 @@ pub struct OpenRequest {
     pub max_output_tokens: Option<u64>,
     pub effort: Option<String>,
     pub thinking: Option<Value>,
+    /// Narrows the profile's tool-round limit (A1); clamped to `1..=profile.max_tool_rounds`.
+    pub max_tool_rounds: Option<u64>,
+}
+
+/// The content block types a `submit` may carry (A7).
+pub const USER_BLOCK_TYPES: &[&str] = &["text", "image", "document"];
+/// The content block types a `tool_result` may carry (A7).
+pub const TOOL_RESULT_BLOCK_TYPES: &[&str] = &["text", "image"];
+/// The fields a tool definition may have at `open` (A7). Any other (such as `type`, which could
+/// select a provider-run server tool) is refused.
+pub const TOOL_FIELDS: &[&str] = &["name", "description", "input_schema"];
+
+/// The stop reasons that end a turn with code `stopped` (A3): the message is committed and sent,
+/// and the turn is excluded from replay.
+pub const STOPPED_REASONS: &[&str] = &["refusal", "max_tokens", "model_context_window_exceeded"];
+
+/// Checks content against the allowed block types: a string, or a list of objects whose `type` is
+/// one of `allowed`. `non_empty` refuses `""` and `[]`.
+fn check_content(content: &RawValue, allowed: &[&str], non_empty: bool) -> Result<(), AgentError> {
+    let value: Value = serde_json::from_str(content.get())
+        .map_err(|_| AgentError::bad_request("content is not JSON"))?;
+    match &value {
+        Value::String(text) if non_empty && text.is_empty() => {
+            Err(AgentError::bad_request("content must not be empty"))
+        }
+        Value::String(_) => Ok(()),
+        Value::Array(blocks) if non_empty && blocks.is_empty() => {
+            Err(AgentError::bad_request("content must not be empty"))
+        }
+        Value::Array(blocks) => {
+            for block in blocks {
+                let kind = block.get("type").and_then(Value::as_str);
+                if !kind.is_some_and(|k| allowed.contains(&k)) {
+                    return Err(AgentError::bad_request(format!(
+                        "every content block must be an object of type {}",
+                        allowed.join(", ")
+                    )));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(AgentError::bad_request(
+            "content must be a string or a list of content blocks",
+        )),
+    }
 }
 
 /// An authenticated connection.
@@ -167,10 +212,12 @@ fn error_result(call_id: &str, text: &str) -> Vec<u8> {
 
 /// The provider messages for a conversation's entries, content replayed exactly as stored.
 /// Consecutive user-side entries (user text, tool results, the round-limit note) form one user
-/// message, tool results first as they were appended.
+/// message, tool results first as they were appended. Entries of the turns in `excluded` (failed
+/// and cancelled turns, A3) are left out.
 pub fn build_messages(
     conversation_id: &str,
     entries: &[crate::journal::Entry],
+    excluded: &HashSet<String>,
     key: &SealKey,
 ) -> Result<Vec<RequestMessage>, AgentError> {
     let mut messages = Vec::new();
@@ -207,7 +254,12 @@ pub fn build_messages(
         Ok(())
     }
     for entry in entries {
-        if entry.kind == "config" {
+        if entry.kind == "config"
+            || entry
+                .turn_id
+                .as_ref()
+                .is_some_and(|turn| excluded.contains(turn))
+        {
             continue;
         }
         let plain = key.open(conversation_id, &entry.kind, entry.seq, &entry.sealed)?;
@@ -364,10 +416,13 @@ impl Host {
     }
 
     /// Validates an `open` against the session's profile.
+    /// `stored_rounds` is the conversation's recorded `max_tool_rounds`, used when the request
+    /// carries none.
     fn params(
         &self,
         session: &Session,
         request: &OpenRequest,
+        stored_rounds: Option<i64>,
     ) -> Result<(Arc<Params>, Vec<Value>), AgentError> {
         let profile = &session.profile;
         profile.check_model(&request.model)?;
@@ -392,6 +447,14 @@ impl Host {
         for tool in &request.tools {
             let value: Value = serde_json::from_str(tool.get())
                 .map_err(|_| AgentError::bad_request("a tool is not JSON"))?;
+            let fields = value
+                .as_object()
+                .ok_or_else(|| AgentError::bad_request("every tool must be an object"))?;
+            if let Some(extra) = fields.keys().find(|k| !TOOL_FIELDS.contains(&k.as_str())) {
+                return Err(AgentError::bad_request(format!(
+                    "a tool definition may only have name, description and input_schema; {extra:?} is not allowed"
+                )));
+            }
             let name = value
                 .get("name")
                 .and_then(Value::as_str)
@@ -415,7 +478,14 @@ impl Host {
                     "tool {name} is offered twice"
                 )));
             }
-            values.push(value);
+            // Rebuilt from the allowed fields only.
+            let mut rebuilt = serde_json::Map::new();
+            for field in TOOL_FIELDS {
+                if let Some(v) = value.get(*field) {
+                    rebuilt.insert((*field).to_string(), v.clone());
+                }
+            }
+            values.push(Value::Object(rebuilt));
         }
         if !refused.is_empty() {
             return Err(AgentError::new(
@@ -427,15 +497,24 @@ impl Host {
                 ),
             ));
         }
+        let rounds = request
+            .max_tool_rounds
+            .or_else(|| stored_rounds.and_then(|r| u64::try_from(r).ok()))
+            .unwrap_or(u64::from(profile.max_tool_rounds))
+            .clamp(1, u64::from(profile.max_tool_rounds));
+        let tools = values
+            .iter()
+            .map(|v| raw(v.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
         let params = Params {
             system: request.system.clone(),
-            tools: request.tools.iter().map(|t| t.to_owned()).collect(),
+            tools,
             names,
             model: request.model.clone(),
             max_tokens,
             effort: request.effort.clone(),
             thinking: request.thinking.clone(),
-            max_tool_rounds: profile.max_tool_rounds,
+            max_tool_rounds: u32::try_from(rounds).unwrap_or(profile.max_tool_rounds),
         };
         Ok((Arc::new(params), values))
     }
@@ -446,13 +525,6 @@ impl Host {
             Some((session.id, session.sink.clone()));
     }
 
-    fn driver_alive(&self, conversation_id: &str) -> bool {
-        let live = self.inner.live.lock().unwrap_or_else(|e| e.into_inner());
-        live.get(conversation_id)
-            .and_then(|l| l.driver.as_ref())
-            .is_some_and(|d| !d.is_finished())
-    }
-
     /// `open`: creates a conversation, or re-binds an existing one after checking its profile, seal
     /// key and context fingerprint. A turn a crash left running continues (the returned
     /// [`Start`]); parked calls are offered again with fresh park tokens.
@@ -461,8 +533,19 @@ impl Host {
         session: &mut Session,
         request: OpenRequest,
     ) -> Result<(String, Option<Start>), AgentError> {
-        let (params, tool_values) = self.params(session, &request)?;
+        let stored = match &request.conversation_id {
+            Some(id) => self.journal().conversation(id)?,
+            None => None,
+        };
+        let (params, tool_values) = self.params(
+            session,
+            &request,
+            stored.as_ref().and_then(|c| c.max_tool_rounds),
+        )?;
         let print = fingerprint(&request.system, &tool_values, &request.model);
+        let requested_rounds = request
+            .max_tool_rounds
+            .map(|r| i64::try_from(r).unwrap_or(i64::MAX));
         let Some(id) = request.conversation_id.clone() else {
             let config = canonical(&serde_json::json!({
                 "system": request.system,
@@ -477,6 +560,7 @@ impl Host {
                 &session.key,
                 &print,
                 &request.model,
+                requested_rounds,
                 config.as_bytes(),
             )?;
             session.opened.insert(id.clone(), params);
@@ -489,9 +573,7 @@ impl Host {
             };
             return Ok((to_line(&reply), None));
         };
-        let conversation = self
-            .journal()
-            .conversation(&id)?
+        let conversation = stored
             .filter(|c| c.profile == session.profile.name)
             .ok_or_else(|| AgentError::not_found("no such conversation"))?;
         if conversation.seal_key_hash != session.key.hash() {
@@ -506,6 +588,9 @@ impl Host {
                 "the system prompt, tools or model differ from this conversation's; start a new conversation",
             ));
         }
+        if let Some(rounds) = requested_rounds {
+            self.journal().set_max_tool_rounds(&id, rounds)?;
+        }
         session.opened.insert(id.clone(), params.clone());
         self.bind(session, &id);
         let active = self.journal().active_turn(&id)?;
@@ -519,7 +604,9 @@ impl Host {
             return Ok((to_line(&reply), None));
         };
         if turn.state == "running" {
-            let start = (!self.driver_alive(&id)).then(|| Start {
+            // Always a Start: one queued behind a live driver runs after it and stops at once if
+            // the turn is no longer running (A6).
+            let start = Some(Start {
                 conversation_id: id.clone(),
                 turn_id: turn.id.clone(),
                 params,
@@ -585,7 +672,7 @@ impl Host {
         for step in parked {
             let call = step.call_id.clone().unwrap_or_default();
             let token = crate::hex(&crate::random_bytes::<32>()?);
-            journal.repark(&step.id, &crate::sha256_hex(token.as_bytes()))?;
+            journal.add_park_token(conversation_id, &call, &crate::sha256_hex(token.as_bytes()))?;
             let input = inputs.get(&call).cloned().unwrap_or(Value::Null);
             out.push((call, step.name.clone().unwrap_or_default(), input, token));
         }
@@ -614,18 +701,7 @@ impl Host {
                 "request_id must be 1 to 200 characters",
             ));
         }
-        let value: Value = serde_json::from_str(content.get())
-            .map_err(|_| AgentError::bad_request("content is not JSON"))?;
-        let usable = match &value {
-            Value::String(text) => !text.is_empty(),
-            Value::Array(blocks) => !blocks.is_empty() && blocks.iter().all(Value::is_object),
-            _ => false,
-        };
-        if !usable {
-            return Err(AgentError::bad_request(
-                "content must be a non-empty string or a non-empty list of content blocks",
-            ));
-        }
+        check_content(content, USER_BLOCK_TYPES, true)?;
         let (turn, duplicate) = self.journal().begin_turn(
             conversation_id,
             request_id,
@@ -634,7 +710,9 @@ impl Host {
         )?;
         let reply =
             serde_json::json!({"type": "accepted", "turn_id": turn.id, "duplicate": duplicate});
-        let start = (!duplicate).then(|| Start {
+        // A duplicate of a turn that is still running starts its driver too (A6): the first
+        // driver may have stopped for want of a connection.
+        let start = (!duplicate || turn.state == "running").then(|| Start {
             conversation_id: conversation_id.to_string(),
             turn_id: turn.id.clone(),
             params,
@@ -655,29 +733,39 @@ impl Host {
         is_error: bool,
     ) -> Result<(String, Option<Start>), AgentError> {
         let params = self.opened(session, conversation_id)?;
-        let value: Value = serde_json::from_str(content.get())
-            .map_err(|_| AgentError::bad_request("content is not JSON"))?;
-        if !(value.is_string()
-            || value
-                .as_array()
-                .is_some_and(|b| b.iter().all(Value::is_object)))
-        {
-            return Err(AgentError::bad_request(
-                "content must be a string or a list of content blocks",
-            ));
-        }
+        check_content(content, TOOL_RESULT_BLOCK_TYPES, false)?;
         let mut journal = self.journal();
         let step = journal
             .tool_step(conversation_id, call_id)?
             .ok_or_else(|| AgentError::not_found("no tool call with that call_id"))?;
+        let duplicate = |journal: &Journal| -> Result<(String, Option<Start>), AgentError> {
+            // A6: a duplicate whose turn is running (its round complete) starts the driver.
+            let running = journal
+                .turn(&step.turn_id)?
+                .is_some_and(|t| t.state == "running");
+            Ok((
+                r#"{"type":"tool_result_ok","duplicate":true}"#.into(),
+                running.then(|| Start {
+                    conversation_id: conversation_id.to_string(),
+                    turn_id: step.turn_id.clone(),
+                    params: params.clone(),
+                    key: session.key.clone(),
+                }),
+            ))
+        };
         if step.state != "parked" {
-            return Ok((r#"{"type":"tool_result_ok","duplicate":true}"#.into(), None));
+            return duplicate(&journal);
         }
-        let expected = step.park_token_hash.clone().unwrap_or_default();
-        if !crate::tokens::constant_time_eq(
-            crate::sha256_hex(park_token.as_bytes()).as_bytes(),
-            expected.as_bytes(),
-        ) {
+        // A5: every token issued for the call is valid until it has a result. Each is compared
+        // in constant time and all are checked.
+        let presented = crate::sha256_hex(park_token.as_bytes());
+        let valid = journal
+            .park_token_hashes(conversation_id, call_id)?
+            .iter()
+            .fold(false, |found, hash| {
+                crate::tokens::constant_time_eq(presented.as_bytes(), hash.as_bytes()) | found
+            });
+        if !valid {
             return Err(AgentError::bad_request(
                 "park_token does not match this call; use the newest one offered",
             ));
@@ -685,15 +773,13 @@ impl Host {
         let block = tool_result_block(call_id, content, is_error);
         let committed =
             journal.commit_tool_result(conversation_id, call_id, &session.key, &block, is_error)?;
-        drop(journal);
         match committed {
-            ToolResultCommit::Duplicate => {
-                Ok((r#"{"type":"tool_result_ok","duplicate":true}"#.into(), None))
-            }
+            ToolResultCommit::Duplicate => duplicate(&journal),
             ToolResultCommit::Committed {
                 turn_id,
                 round_complete,
             } => {
+                drop(journal);
                 let start = round_complete.then(|| Start {
                     conversation_id: conversation_id.to_string(),
                     turn_id,
@@ -721,26 +807,35 @@ impl Host {
 
     /// `cancel`: stops the running turn. Parked calls are answered with an error result (never
     /// sent to the client) so the transcript stays valid; an in-flight model call is abandoned and
-    /// its step recorded `unknown`.
+    /// its step recorded `unknown`. With `keep_partial` the turn's committed rounds stay in replay
+    /// (`cancelled_partial`, A4); otherwise the turn is `cancelled` and excluded from replay (A3).
+    ///
+    /// The reply is `cancelled {state:"idle"}`, plus `turn_id` and `turn_state` when a turn was
+    /// ended.
     pub async fn cancel(
         &self,
         session: &Session,
         conversation_id: &str,
+        keep_partial: bool,
     ) -> Result<String, AgentError> {
         self.opened(session, conversation_id)?;
         self.stop_driver(conversation_id).await;
         let mut journal = self.journal();
+        let mut reply = serde_json::json!({"type": "cancelled", "state": "idle"});
         if let Some(turn) = journal.active_turn(conversation_id)? {
-            journal.close_parked(
+            if let Some(state) = journal.close_parked(
                 conversation_id,
                 &turn.id,
                 &session.key,
                 |call| error_result(call, "Cancelled by the user before this tool ran."),
-                "cancelled",
-            )?;
-            eprintln!("luuna-agent: turn {} cancelled", turn.id);
+                keep_partial,
+            )? {
+                eprintln!("luuna-agent: turn {} {state}", turn.id);
+                reply["turn_id"] = Value::from(turn.id);
+                reply["turn_state"] = Value::from(state);
+            }
         }
-        Ok(r#"{"type":"cancelled","state":"idle"}"#.into())
+        Ok(reply.to_string())
     }
 
     /// `history`: every turn with its user content and its assistant messages, byte for byte.
@@ -830,15 +925,34 @@ impl Host {
         }
     }
 
-    /// Starts a driver announced by a reply. At most one driver runs per conversation.
+    /// Starts a driver announced by a reply. A Start is never dropped (A6): when a driver is still
+    /// running for the conversation, the new one waits for it to end and then runs, reading the
+    /// turn's state afresh (a turn no longer `running` ends it at once). So at most one driver
+    /// runs per conversation, and work accepted while the previous one was finishing still runs.
     pub fn start(&self, start: Start) {
         let mut live = self.inner.live.lock().unwrap_or_else(|e| e.into_inner());
         let entry = live.entry(start.conversation_id.clone()).or_default();
-        if entry.driver.as_ref().is_some_and(|d| !d.is_finished()) {
-            return;
-        }
+        let previous = entry
+            .driver
+            .take()
+            .filter(|d| !d.is_finished())
+            .map(AbortOnDrop);
         let inner = self.inner.clone();
-        entry.driver = Some(tokio::spawn(drive(inner, start)));
+        entry.driver = Some(tokio::spawn(async move {
+            if let Some(mut previous) = previous {
+                let _ = (&mut previous.0).await;
+            }
+            drive(inner, start).await;
+        }));
+    }
+}
+
+/// Aborts a task when dropped, so aborting a queued driver also aborts the one it waits on.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -854,15 +968,28 @@ impl Inner {
         self.journal.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a connection is bound to the conversation (it has events to go to).
+    fn bound(&self, conversation_id: &str) -> bool {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(conversation_id).is_some_and(|l| l.sink.is_some())
+    }
+
+    /// Fails the turn and, only once that is committed, sends `turn_failed` (commit before
+    /// event). A turn that had already ended (cancelled, say) is left as it is, silently.
     fn fail(&self, conversation_id: &str, turn_id: &str, error: &AgentError) {
-        if let Err(journal_error) =
-            self.journal()
-                .finish_turn(turn_id, "failed", Some(error.code.as_str()))
+        match self
+            .journal()
+            .finish_turn(turn_id, "failed", Some(error.code.as_str()))
         {
-            eprintln!(
-                "luuna-agent: turn {turn_id} could not be marked failed: {}",
-                journal_error.code.as_str()
-            );
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(journal_error) => {
+                eprintln!(
+                    "luuna-agent: turn {turn_id} could not be marked failed: {}",
+                    journal_error.code.as_str()
+                );
+                return;
+            }
         }
         eprintln!(
             "luuna-agent: turn {turn_id} failed: {}",
@@ -911,6 +1038,12 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
         if turn.state != "running" {
             return Ok(());
         }
+        // A9: with no connection bound, start no new model call. The turn stays `running` and
+        // its driver starts again on the next `open`.
+        if !inner.bound(conversation_id) {
+            eprintln!("luuna-agent: turn {turn_id} waits for its app to reconnect");
+            return Ok(());
+        }
         if turn.model_rounds >= max_model_calls(params) {
             return Err(AgentError::new(
                 Code::ProviderError,
@@ -948,8 +1081,17 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
             conversation_id,
             serde_json::json!({"type": "turn_started", "conversation_id": conversation_id, "turn_id": turn_id, "round": round}).to_string(),
         );
-        let entries = inner.journal().entries(conversation_id)?;
-        let messages = build_messages(conversation_id, &entries, key)?;
+        let (entries, excluded) = {
+            let journal = inner.journal();
+            let excluded: HashSet<String> = journal
+                .turns(conversation_id)?
+                .into_iter()
+                .filter(|t| !t.replayed())
+                .map(|t| t.id)
+                .collect();
+            (journal.entries(conversation_id)?, excluded)
+        };
+        let messages = build_messages(conversation_id, &entries, &excluded, key)?;
         let request = ModelRequest {
             model: params.model.clone(),
             max_tokens: params.max_tokens,
@@ -992,12 +1134,33 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
                 parked.push((tool, token));
             }
         }
-        let (next, failure) = if wants_tools && final_round {
+        let (next, failure) = if STOPPED_REASONS.contains(&parsed.stop_reason.as_str()) {
+            (
+                "failed",
+                Some(AgentError::new(
+                    Code::Stopped,
+                    format!("the model stopped: {}", parsed.stop_reason),
+                )),
+            )
+        } else if !parsed.tool_uses.is_empty() && params.tools.is_empty() {
+            // Tool blocks are never replayed to a request without `tools`: the turn fails and,
+            // being failed, is left out of later requests (A3).
             (
                 "failed",
                 Some(AgentError::new(
                     Code::ProviderError,
-                    "the model asked for tools after the last allowed round",
+                    "the model called a tool, but this conversation offers none",
+                )),
+            )
+        } else if wants_tools && final_round {
+            (
+                "failed",
+                Some(AgentError::new(
+                    Code::ToolLimit,
+                    format!(
+                        "the model still asked for tools after {} tool rounds",
+                        params.max_tool_rounds
+                    ),
                 )),
             )
         } else if wants_tools && !parked.is_empty() {
@@ -1007,7 +1170,7 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
         } else {
             ("done", None)
         };
-        let turn = inner.journal().commit_model_result(
+        let committed = inner.journal().commit_model_result(
             conversation_id,
             turn_id,
             &step_id,
@@ -1019,6 +1182,12 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
             next,
             failure.as_ref().map(|f| f.code.as_str()),
         )?;
+        let Some(turn) = committed else {
+            // The turn ended (cancelled, failed) while the model was answering: nothing was
+            // committed and nothing is sent.
+            eprintln!("luuna-agent: turn {turn_id} round {round}: a late model result was dropped");
+            return Ok(());
+        };
         // Committed: now the events.
         inner.emit(
             conversation_id,

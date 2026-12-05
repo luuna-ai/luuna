@@ -311,8 +311,14 @@ mod tests {
         assert_eq!(profiles[0]["valid"], false);
         assert_eq!(profiles[0]["error"]["code"], "profile_invalid");
         assert_eq!(profiles[1]["profile"], "daily-workspace");
-        assert_eq!(profiles[1]["tools"][0]["name"], "*");
-        assert_eq!(profiles[1]["tools"][0]["overrides"][0]["kind"], "write");
+        // The built-in profile lists its tools by name (protocol amendment A8).
+        let tools = profiles[1]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 16);
+        assert_eq!(tools[0]["name"], "get_agenda");
+        assert!(tools
+            .iter()
+            .any(|t| t["name"] == "create_note" && t["kind"] == "write"));
+        assert!(tools.iter().all(|t| t["name"] != "*"));
     }
 
     #[test]

@@ -231,7 +231,9 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
-/// The Anthropic Messages API engine (non-streaming).
+/// The Anthropic Messages API engine (non-streaming). The stored message is the response body
+/// exactly as received. A request that times out fails the turn with `provider_error` and is
+/// never retried; the runtime gives one request 30 minutes.
 pub struct AnthropicEngine {
     client: reqwest::Client,
     url: String,
@@ -308,9 +310,10 @@ impl AnthropicEngine {
             .await
             .map_err(|error| {
                 // reqwest reports URLs and kinds, never headers or bodies.
-                let kind = if error.is_timeout() {
-                    "timed out"
-                } else if error.is_connect() {
+                if error.is_timeout() {
+                    return timed_out();
+                }
+                let kind = if error.is_connect() {
                     "could not connect"
                 } else {
                     "failed"
@@ -319,10 +322,13 @@ impl AnthropicEngine {
             })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| Failure::Retry("the Anthropic response was cut off".into(), None))?;
+        let bytes = response.bytes().await.map_err(|error| {
+            if error.is_timeout() {
+                timed_out()
+            } else {
+                Failure::Retry("the Anthropic response was cut off".into(), None)
+            }
+        })?;
         if (200..300).contains(&status) {
             let text = String::from_utf8(bytes.to_vec())
                 .map_err(|_| Failure::Final("the Anthropic response is not UTF-8".into()))?;
@@ -354,6 +360,12 @@ impl AnthropicEngine {
 enum Failure {
     Retry(String, Option<Duration>),
     Final(String),
+}
+
+/// A timeout is final, never retried: the provider may still be generating (and billing) the
+/// answer, so a retry could pay for it again.
+fn timed_out() -> Failure {
+    Failure::Final("the Anthropic request timed out (not retried)".into())
 }
 
 impl AgentEngine for AnthropicEngine {

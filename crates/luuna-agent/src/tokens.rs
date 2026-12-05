@@ -47,6 +47,8 @@ pub fn mint(path: &Path, profile: &str) -> Result<String, AgentError> {
         ));
     }
     let token = crate::hex(&crate::random_bytes::<32>()?);
+    // Read-modify-write under an exclusive lock, so two mints at once cannot lose one.
+    let _lock = lock(path)?;
     let mut file = read(path)?;
     file.version = 1;
     file.profiles.insert(
@@ -62,6 +64,44 @@ pub fn mint(path: &Path, profile: &str) -> Result<String, AgentError> {
         AgentError::internal(format!("cannot write {}: {error}", path.display()))
     })?;
     Ok(token)
+}
+
+/// An exclusive advisory lock on `<tokens file>.lock`, held until dropped (the operating system
+/// releases it if the process dies).
+struct Lock(#[allow(dead_code)] std::fs::File);
+
+fn lock(path: &Path) -> Result<Lock, AgentError> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock_path = std::path::PathBuf::from(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&lock_path).map_err(|error| {
+        AgentError::internal(format!("cannot open {}: {error}", lock_path.display()))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        loop {
+            // SAFETY: the descriptor is open for the call's duration.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(AgentError::internal(format!(
+                    "cannot lock {}: {error}",
+                    lock_path.display()
+                )));
+            }
+        }
+    }
+    Ok(Lock(file))
 }
 
 /// The profile `token` belongs to, or None. Compares hashes in constant time and checks every
@@ -92,6 +132,32 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_mints_keep_every_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let minted: Vec<(String, String)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..16)
+                .map(|i| {
+                    let path = path.clone();
+                    scope.spawn(move || {
+                        let profile = format!("app-{i}");
+                        let token = mint(&path, &profile).unwrap();
+                        (profile, token)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (profile, token) in minted {
+            assert_eq!(
+                verify(&path, &token).unwrap().as_deref(),
+                Some(profile.as_str()),
+                "a concurrent mint lost {profile}"
+            );
+        }
+    }
 
     #[test]
     fn mint_stores_only_the_hash_and_replaces() {

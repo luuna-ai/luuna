@@ -266,3 +266,31 @@ async fn thinking_bytes_reach_the_provider_unchanged_through_the_loop() {
         r#"{"type":"tool_result","tool_use_id":"toolu_9","content":"found","is_error":false}"#
     ));
 }
+
+#[tokio::test]
+async fn a_timeout_is_final_and_never_retried() {
+    // A provider that reads the request and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+    let accepted = Arc::new(Mutex::new(0usize));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            *counter.lock().unwrap() += 1;
+            held.push(stream);
+        }
+    });
+    let engine =
+        AnthropicEngine::new(&url, Some("k".into()), fast(), Duration::from_millis(200)).unwrap();
+    let error = engine.send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert!(error.message.contains("timed out"), "{error}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        *accepted.lock().unwrap(),
+        1,
+        "a timed-out request is not sent again"
+    );
+}

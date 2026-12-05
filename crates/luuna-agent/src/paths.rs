@@ -59,7 +59,9 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    // Unique per call (not only per process), so two writers never share a temporary file.
+    let unique = crate::hex(&crate::random_bytes::<8>().map_err(std::io::Error::other)?);
+    let temporary = parent.join(format!(".{name}.{}.{unique}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

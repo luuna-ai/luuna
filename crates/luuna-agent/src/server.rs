@@ -125,6 +125,8 @@ struct Message {
     call_id: Option<String>,
     park_token: Option<String>,
     is_error: Option<bool>,
+    max_tool_rounds: Option<u64>,
+    keep_partial: Option<bool>,
 }
 
 enum Line {
@@ -212,7 +214,7 @@ async fn connection(stream: UnixStream, host: Host) {
     let mut reader = BufReader::new(reader);
     let mut session: Option<Session> = None;
     loop {
-        let line = match read_line(&mut reader, MAX_LINE_BYTES).await {
+        let mut line = match read_line(&mut reader, MAX_LINE_BYTES).await {
             Ok(Line::Eof) | Err(_) => break,
             Ok(Line::TooLong) => {
                 let _ = sink.send(error_line(
@@ -226,7 +228,10 @@ async fn connection(stream: UnixStream, host: Host) {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let message: Message = match serde_json::from_slice(&line) {
+        let parsed = serde_json::from_slice::<Message>(&line);
+        // A hello line carries the seal key: no line outlives its parse.
+        zeroize::Zeroize::zeroize(&mut line);
+        let message: Message = match parsed {
             Ok(message) => message,
             Err(_) => {
                 let _ = sink.send(error_line(
@@ -278,9 +283,13 @@ async fn handle(
                 "this connection already said hello",
             ));
         }
+        // The key's text is zeroed when dropped, on every path.
+        let seal_key = zeroize::Zeroizing::new(message.seal_key.unwrap_or_default());
         let protocol = need(message.protocol, "protocol")?;
         let token = need(message.token, "token")?;
-        let seal_key = need(message.seal_key, "seal_key")?;
+        if seal_key.is_empty() {
+            return Err(AgentError::bad_request("seal_key is required"));
+        }
         let (new, reply) = host.hello(&token, protocol, &seal_key, sink.clone())?;
         *session = Some(new);
         return Ok((reply, None));
@@ -316,6 +325,7 @@ async fn handle(
                 max_output_tokens: message.max_output_tokens,
                 effort: message.effort,
                 thinking: message.thinking,
+                max_tool_rounds: message.max_tool_rounds,
             },
         ),
         "submit" => host.submit(
@@ -333,8 +343,12 @@ async fn handle(
             message.is_error.unwrap_or(false),
         ),
         "cancel" => Ok((
-            host.cancel(session, &need(message.conversation_id, "conversation_id")?)
-                .await?,
+            host.cancel(
+                session,
+                &need(message.conversation_id, "conversation_id")?,
+                message.keep_partial.unwrap_or(false),
+            )
+            .await?,
             None,
         )),
         "history" => Ok((

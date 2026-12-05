@@ -16,9 +16,10 @@ use std::path::Path;
 
 /// Ordered, append-only schema migrations (as in `luuna-storage`): a shipped migration is never
 /// edited; `PRAGMA user_version` records the last one applied.
-const MIGRATIONS: &[(u32, &str)] = &[(
-    1,
-    "CREATE TABLE conversations(
+const MIGRATIONS: &[(u32, &str)] = &[
+    (
+        1,
+        "CREATE TABLE conversations(
         id TEXT PRIMARY KEY,
         profile TEXT NOT NULL,
         seal_key_hash TEXT NOT NULL,
@@ -72,7 +73,42 @@ const MIGRATIONS: &[(u32, &str)] = &[(
         profile TEXT NOT NULL,
         deleted_at TEXT NOT NULL
     );",
-)];
+    ),
+    (
+        2,
+        // Protocol v1 amendments: the `cancelled_partial` turn state (A4), every park token issued
+        // for a call (A5) and the conversation's own tool-round limit (A1). `turns` is rebuilt to
+        // widen its CHECK; `migrate` runs this with foreign keys off and checks them after.
+        "CREATE TABLE turns_v2(
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        request_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('running','parked','done','failed','cancelled','cancelled_partial')),
+        model_rounds INTEGER NOT NULL DEFAULT 0,
+        tool_rounds INTEGER NOT NULL DEFAULT 0,
+        stop_reason TEXT,
+        failure_code TEXT,
+        usage TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        UNIQUE(conversation_id, request_id)
+    );
+    INSERT INTO turns_v2 SELECT id, conversation_id, request_id, state, model_rounds, tool_rounds, stop_reason, failure_code, usage, created_at, finished_at FROM turns ORDER BY rowid;
+    DROP TABLE turns;
+    ALTER TABLE turns_v2 RENAME TO turns;
+    CREATE TABLE park_tokens(
+        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        call_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(conversation_id, call_id, token_hash)
+    );
+    INSERT INTO park_tokens(conversation_id, call_id, token_hash, created_at)
+        SELECT conversation_id, call_id, park_token_hash, updated_at FROM steps
+        WHERE kind = 'tool' AND state = 'parked' AND park_token_hash IS NOT NULL;
+    ALTER TABLE conversations ADD COLUMN max_tool_rounds INTEGER;",
+    ),
+];
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].0;
@@ -89,6 +125,8 @@ pub struct Conversation {
     pub seal_key_hash: String,
     pub fingerprint: String,
     pub model: String,
+    /// The tool-round limit the client last asked for (`open.max_tool_rounds`, A1), unclamped.
+    pub max_tool_rounds: Option<i64>,
 }
 
 /// A turn's plaintext row.
@@ -109,6 +147,12 @@ impl Turn {
     /// Whether the turn still owns the conversation (running or parked).
     pub fn active(&self) -> bool {
         self.state == "running" || self.state == "parked"
+    }
+
+    /// Whether the turn's entries are replayed to the provider on later model calls (A3): a
+    /// `failed` or `cancelled` turn is not; `cancelled_partial` (A4) is.
+    pub fn replayed(&self) -> bool {
+        !matches!(self.state.as_str(), "failed" | "cancelled")
     }
 }
 
@@ -260,23 +304,61 @@ pub fn add_usage(into: &mut Value, add: &Value) {
     }
 }
 
+/// Sets the journal and its `-wal` and `-shm` files (those that exist) to mode 0600.
+fn restrict_files(path: &Path) -> Result<(), AgentError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let base = path.as_os_str().to_owned();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = base.clone();
+            name.push(suffix);
+            let file = std::path::PathBuf::from(name);
+            match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(AgentError::internal(format!(
+                        "cannot restrict {}: {error}",
+                        file.display()
+                    )))
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 impl Journal {
     /// Opens (creating, mode 0600) and migrates the journal.
+    ///
+    /// The file is created 0600 before SQLite opens it, and on every open the database and its
+    /// `-wal` and `-shm` files are set to 0600 (SQLite gives those the database's mode, but a file
+    /// left by an older build or another umask is corrected here).
     pub fn open(path: &Path) -> Result<Journal, AgentError> {
-        let fresh = !path.exists();
-        let conn = Connection::open(path)?;
         #[cfg(unix)]
-        if fresh {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        if !path.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)
+                .map_err(|error| {
+                    AgentError::internal(format!("cannot create {}: {error}", path.display()))
+                })?;
         }
-        let _ = fresh;
+        let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
         )?;
         let mut journal = Journal { conn };
         journal.migrate()?;
+        restrict_files(path)?;
         Ok(journal)
     }
 
@@ -289,13 +371,32 @@ impl Journal {
                 "the agent journal has schema {version}, newer than this runtime's {SCHEMA_VERSION}; use a newer Luuna"
             )));
         }
-        for (number, script) in MIGRATIONS.iter().filter(|(n, _)| *n > version) {
-            let tx = self.conn.transaction()?;
-            tx.execute_batch(script)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {number}"))?;
-            tx.commit()?;
+        if version == SCHEMA_VERSION {
+            return Ok(());
         }
-        Ok(())
+        // A migration may rebuild a table others reference; foreign keys are checked after it.
+        // (The pragma is a no-op inside a transaction, so it is set around them.)
+        self.conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+        let result = (|| -> Result<(), AgentError> {
+            for (number, script) in MIGRATIONS.iter().filter(|(n, _)| *n > version) {
+                let tx = self.conn.transaction()?;
+                tx.execute_batch(script)?;
+                let broken: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                        row.get(0)
+                    })?;
+                if broken > 0 {
+                    return Err(AgentError::internal(format!(
+                        "agent journal migration {number} broke {broken} foreign key(s)"
+                    )));
+                }
+                tx.execute_batch(&format!("PRAGMA user_version = {number}"))?;
+                tx.commit()?;
+            }
+            Ok(())
+        })();
+        self.conn.execute_batch("PRAGMA foreign_keys=ON")?;
+        result
     }
 
     /// The pragma values that make the journal crash-safe, for tests and `doctor`.
@@ -319,13 +420,14 @@ impl Journal {
         key: &SealKey,
         fingerprint: &str,
         model: &str,
+        max_tool_rounds: Option<i64>,
         config: &[u8],
     ) -> Result<String, AgentError> {
         let id = new_id();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO conversations(id, profile, seal_key_hash, fingerprint, model, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, profile, key.hash(), fingerprint, model, sql_now()],
+            "INSERT INTO conversations(id, profile, seal_key_hash, fingerprint, model, created_at, max_tool_rounds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, profile, key.hash(), fingerprint, model, sql_now(), max_tool_rounds],
         )?;
         append(
             &tx,
@@ -340,11 +442,20 @@ impl Journal {
         Ok(id)
     }
 
+    /// Records the tool-round limit an `open` asked for (A1).
+    pub fn set_max_tool_rounds(&mut self, id: &str, rounds: i64) -> Result<(), AgentError> {
+        self.conn.execute(
+            "UPDATE conversations SET max_tool_rounds = ?2 WHERE id = ?1",
+            params![id, rounds],
+        )?;
+        Ok(())
+    }
+
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>, AgentError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, profile, seal_key_hash, fingerprint, model FROM conversations WHERE id = ?1",
+                "SELECT id, profile, seal_key_hash, fingerprint, model, max_tool_rounds FROM conversations WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(Conversation {
@@ -353,6 +464,7 @@ impl Journal {
                         seal_key_hash: row.get(2)?,
                         fingerprint: row.get(3)?,
                         model: row.get(4)?,
+                        max_tool_rounds: row.get(5)?,
                     })
                 },
             )
@@ -546,6 +658,10 @@ impl Journal {
     /// Commits a model response in one transaction: the exact message bytes (sealed), the step
     /// `done`, usage, each tool call parked or answered, and the turn's next state:
     /// `next_state` is `running`, `parked`, `done` or `failed`.
+    ///
+    /// Commits only while the step is still `claimed` and the turn still `running`: a result that
+    /// arrives after the turn was cancelled (or failed, or claimed again) changes nothing and
+    /// returns `None`, so a late model call never resurrects a finished turn.
     #[allow(clippy::too_many_arguments)]
     pub fn commit_model_result(
         &mut self,
@@ -559,8 +675,22 @@ impl Journal {
         tools: &[ToolDecision],
         next_state: &str,
         failure_code: Option<&str>,
-    ) -> Result<Turn, AgentError> {
+    ) -> Result<Option<Turn>, AgentError> {
         let tx = self.conn.transaction()?;
+        let now = sql_now();
+        let claimed = tx.execute(
+            "UPDATE steps SET state = 'done', updated_at = ?2 WHERE id = ?1 AND turn_id = ?3 AND kind = 'model' AND state = 'claimed'",
+            params![step_id, now, turn_id],
+        )?;
+        let running: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM turns WHERE id = ?1 AND state = 'running'",
+            params![turn_id],
+            |row| row.get(0),
+        )?;
+        if claimed == 0 || running == 0 {
+            // Dropping the transaction rolls it back.
+            return Ok(None);
+        }
         let (round, mut total): (i64, Value) = tx.query_row(
             "SELECT model_rounds + 1, usage FROM turns WHERE id = ?1",
             params![turn_id],
@@ -581,10 +711,9 @@ impl Journal {
             message,
             &serde_json::json!({"round": round, "stop_reason": stop_reason, "usage": usage}),
         )?;
-        let now = sql_now();
         tx.execute(
-            "UPDATE steps SET state = 'done', entry_seq = ?2, updated_at = ?3 WHERE id = ?1",
-            params![step_id, seq, now],
+            "UPDATE steps SET entry_seq = ?2 WHERE id = ?1",
+            params![step_id, seq],
         )?;
         for tool in tools {
             match tool {
@@ -596,6 +725,10 @@ impl Journal {
                     tx.execute(
                         "INSERT INTO steps(id, conversation_id, turn_id, round, kind, call_id, name, state, park_token_hash, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 'tool', ?5, ?6, 'parked', ?7, ?8, ?8)",
                         params![new_id(), conversation_id, turn_id, round, call_id, name, park_token_hash, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO park_tokens(conversation_id, call_id, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![conversation_id, call_id, park_token_hash, now],
                     )?;
                 }
                 ToolDecision::Answer {
@@ -623,7 +756,7 @@ impl Journal {
         let tool_round = i64::from(!tools.is_empty());
         let finished = matches!(next_state, "done" | "failed");
         tx.execute(
-            "UPDATE turns SET model_rounds = ?2, tool_rounds = tool_rounds + ?3, usage = ?4, state = ?5, stop_reason = ?6, failure_code = ?7, finished_at = CASE WHEN ?8 THEN ?9 ELSE finished_at END WHERE id = ?1",
+            "UPDATE turns SET model_rounds = ?2, tool_rounds = tool_rounds + ?3, usage = ?4, state = ?5, stop_reason = ?6, failure_code = ?7, finished_at = CASE WHEN ?8 THEN ?9 ELSE finished_at END WHERE id = ?1 AND state = 'running'",
             params![turn_id, round, tool_round, total.to_string(), next_state, stop_reason, failure_code, finished, now],
         )?;
         let turn = tx.query_row(
@@ -632,42 +765,67 @@ impl Journal {
             read_turn,
         )?;
         tx.commit()?;
-        Ok(turn)
+        Ok(Some(turn))
     }
 
-    /// Ends a turn (`failed` or `cancelled`). A claimed model step becomes `unknown`: its request
-    /// may have reached the provider, and it is never retried for this turn.
+    /// Ends an active (running or parked) turn as `failed` or `cancelled`. A claimed model step
+    /// becomes `unknown`: its request may have reached the provider, and it is never retried for
+    /// this turn. Returns false, changing nothing, when the turn had already ended.
     pub fn finish_turn(
         &mut self,
         turn_id: &str,
         state: &str,
         failure_code: Option<&str>,
-    ) -> Result<(), AgentError> {
+    ) -> Result<bool, AgentError> {
         let tx = self.conn.transaction()?;
         let now = sql_now();
+        let changed = tx.execute(
+            "UPDATE turns SET state = ?2, failure_code = ?3, finished_at = ?4 WHERE id = ?1 AND state IN ('running','parked')",
+            params![turn_id, state, failure_code, now],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
         tx.execute(
             "UPDATE steps SET state = 'unknown', updated_at = ?2 WHERE turn_id = ?1 AND kind = 'model' AND state = 'claimed'",
             params![turn_id, now],
         )?;
-        tx.execute(
-            "UPDATE turns SET state = ?2, failure_code = ?3, finished_at = ?4 WHERE id = ?1",
-            params![turn_id, state, failure_code, now],
-        )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Answers every parked call of `turn_id` with `block_for(call_id)` (sealed; never sent to the
-    /// client), then ends the turn as `state`. Used by `cancel`.
+    /// client), then ends the turn. Used by `cancel`: with `keep_partial` and at least one
+    /// committed model message the turn becomes `cancelled_partial` (replayed, A4), otherwise
+    /// `cancelled` (excluded from replay, A3). Returns the state written, or None when the turn
+    /// had already ended.
     pub fn close_parked(
         &mut self,
         conversation_id: &str,
         turn_id: &str,
         key: &SealKey,
         block_for: impl Fn(&str) -> Vec<u8>,
-        state: &str,
-    ) -> Result<(), AgentError> {
+        keep_partial: bool,
+    ) -> Result<Option<&'static str>, AgentError> {
         let tx = self.conn.transaction()?;
+        let active: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM turns WHERE id = ?1 AND state IN ('running','parked')",
+            params![turn_id],
+            |row| row.get(0),
+        )?;
+        if active == 0 {
+            return Ok(None);
+        }
+        let messages: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM entries WHERE turn_id = ?1 AND kind = 'assistant'",
+            params![turn_id],
+            |row| row.get(0),
+        )?;
+        let state = if keep_partial && messages > 0 {
+            "cancelled_partial"
+        } else {
+            "cancelled"
+        };
         let parked: Vec<(String, String, String)> = {
             let mut statement = tx.prepare(
                 "SELECT id, call_id, COALESCE(name, '') FROM steps WHERE turn_id = ?1 AND kind = 'tool' AND state = 'parked' ORDER BY rowid",
@@ -694,6 +852,10 @@ impl Journal {
                 "UPDATE steps SET state = 'done', entry_seq = ?2, park_token_hash = NULL, updated_at = ?3 WHERE id = ?1",
                 params![step, seq, now],
             )?;
+            tx.execute(
+                "DELETE FROM park_tokens WHERE conversation_id = ?1 AND call_id = ?2",
+                params![conversation_id, call_id],
+            )?;
         }
         tx.execute(
             "UPDATE steps SET state = 'unknown', updated_at = ?2 WHERE turn_id = ?1 AND kind = 'model' AND state = 'claimed'",
@@ -704,7 +866,7 @@ impl Journal {
             params![turn_id, state, now],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(Some(state))
     }
 
     /// The tool step for `call_id` in a conversation.
@@ -736,13 +898,35 @@ impl Journal {
         Ok(rows)
     }
 
-    /// Replaces a parked step's park token hash (a re-offer after reconnecting).
-    pub fn repark(&mut self, step_id: &str, park_token_hash: &str) -> Result<(), AgentError> {
+    /// Adds a park token for a parked call (a re-offer after reconnecting, A5). Every token
+    /// issued for the call stays valid until the call has a result.
+    pub fn add_park_token(
+        &mut self,
+        conversation_id: &str,
+        call_id: &str,
+        park_token_hash: &str,
+    ) -> Result<(), AgentError> {
         self.conn.execute(
-            "UPDATE steps SET park_token_hash = ?2, updated_at = ?3 WHERE id = ?1 AND state = 'parked'",
-            params![step_id, park_token_hash, sql_now()],
+            "INSERT OR IGNORE INTO park_tokens(conversation_id, call_id, token_hash, created_at)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM steps WHERE conversation_id = ?1 AND call_id = ?2 AND kind = 'tool' AND state = 'parked')",
+            params![conversation_id, call_id, park_token_hash, sql_now()],
         )?;
         Ok(())
+    }
+
+    /// The hashes of every valid park token of a call.
+    pub fn park_token_hashes(
+        &self,
+        conversation_id: &str,
+        call_id: &str,
+    ) -> Result<Vec<String>, AgentError> {
+        let mut statement = self.conn.prepare(
+            "SELECT token_hash FROM park_tokens WHERE conversation_id = ?1 AND call_id = ?2",
+        )?;
+        let rows = statement
+            .query_map(params![conversation_id, call_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(rows)
     }
 
     /// Rule 3: commits a client's tool result (a sealed `tool_result` block) for a parked call. A
@@ -783,6 +967,10 @@ impl Journal {
         tx.execute(
             "UPDATE steps SET state = 'done', entry_seq = ?2, park_token_hash = NULL, updated_at = ?3 WHERE id = ?1",
             params![step.id, seq, now],
+        )?;
+        tx.execute(
+            "DELETE FROM park_tokens WHERE conversation_id = ?1 AND call_id = ?2",
+            params![conversation_id, call_id],
         )?;
         let open: i64 = tx.query_row(
             "SELECT COUNT(*) FROM steps WHERE turn_id = ?1 AND kind = 'tool' AND state = 'parked'",
@@ -827,6 +1015,10 @@ impl Journal {
     pub fn delete(&mut self, conversation_id: &str, profile: &str) -> Result<(), AgentError> {
         let tx = self.conn.transaction()?;
         tx.execute(
+            "DELETE FROM park_tokens WHERE conversation_id = ?1",
+            params![conversation_id],
+        )?;
+        tx.execute(
             "DELETE FROM steps WHERE conversation_id = ?1",
             params![conversation_id],
         )?;
@@ -859,5 +1051,58 @@ impl Journal {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_1_journal_migrates_with_its_rows_and_park_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0].1).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 1;
+                 INSERT INTO conversations VALUES ('c', 'p', 'h', 'f', 'm', 't');
+                 INSERT INTO turns(id, conversation_id, request_id, state, created_at) VALUES ('t1', 'c', 'r', 'parked', 't');
+                 INSERT INTO steps(id, conversation_id, turn_id, round, kind, call_id, name, state, park_token_hash, created_at, updated_at)
+                    VALUES ('s1', 'c', 't1', 1, 'tool', 'call', 'search', 'parked', 'abc', 't', 't');",
+            )
+            .unwrap();
+        }
+        let mut journal = Journal::open(&path).unwrap();
+        let version: u32 = journal
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(journal.turn("t1").unwrap().unwrap().state, "parked");
+        assert_eq!(journal.park_token_hashes("c", "call").unwrap(), ["abc"]);
+        assert_eq!(
+            journal.conversation("c").unwrap().unwrap().max_tool_rounds,
+            None
+        );
+        // The widened CHECK accepts the new state, and foreign keys still hold.
+        journal
+            .conn
+            .execute(
+                "UPDATE turns SET state = 'cancelled_partial' WHERE id = 't1'",
+                [],
+            )
+            .unwrap();
+        let fk: i64 = journal
+            .conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fk, 1);
+        assert!(journal
+            .conn
+            .execute("DELETE FROM turns WHERE id = 't1'", [])
+            .is_err());
+        journal.set_max_tool_rounds("c", 3).unwrap();
     }
 }

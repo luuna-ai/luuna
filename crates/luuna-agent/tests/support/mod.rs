@@ -23,6 +23,8 @@ pub enum Script {
     Hang,
     /// Fail with this error.
     Fail(AgentError),
+    /// Wait until the gate is opened, then answer with this body.
+    Gate(Arc<tokio::sync::Notify>, String),
 }
 
 /// A recorded request: its Messages API body and whether tools were disabled.
@@ -74,6 +76,12 @@ impl AgentEngine for FakeEngine {
                 Some(Script::Crash) => panic!("simulated crash during the model request"),
                 Some(Script::Hang) | None => std::future::pending().await,
                 Some(Script::Fail(error)) => Err(error),
+                Some(Script::Gate(gate, body)) => {
+                    gate.notified().await;
+                    Ok(ModelResponse {
+                        raw: RawValue::from_string(body).unwrap(),
+                    })
+                }
             }
         })
     }
@@ -101,6 +109,14 @@ pub fn tool_reply(calls: &[(&str, &str, &str)]) -> String {
     )
 }
 
+/// An assistant message with `text` that stopped for `stop_reason`.
+pub fn stopped_reply(text: &str, stop_reason: &str) -> String {
+    text_reply(text).replace(
+        r#""stop_reason":"end_turn""#,
+        &format!(r#""stop_reason":"{stop_reason}""#),
+    )
+}
+
 pub const KEY: [u8; 32] = [42u8; 32];
 pub const OTHER_KEY: [u8; 32] = [43u8; 32];
 
@@ -124,7 +140,6 @@ max_output_tokens = 1000
 [[tools]]
 name = "*"
 kind = "read"
-untrusted = true
 [[tools.overrides]]
 names = ["write_note"]
 kind = "write"
@@ -185,6 +200,7 @@ pub fn open_request(id: Option<&str>, tools: &[&str]) -> OpenRequest {
         max_output_tokens: None,
         effort: None,
         thinking: None,
+        max_tool_rounds: None,
     }
 }
 

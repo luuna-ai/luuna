@@ -64,7 +64,8 @@ async fn a_conversation_opens_only_with_its_seal_key_and_context() {
     // Another app's profile cannot see it.
     let dw = luuna_agent::tokens::mint(&fixture.paths.tokens, "daily-workspace").unwrap();
     let (mut foreign, _e) = hello(&host, &dw, &KEY);
-    let mut request = open_request(Some(&id), &["search"]);
+    // (No tools: the daily-workspace profile lists its own tools by name.)
+    let mut request = open_request(Some(&id), &[]);
     request.model = "claude-sonnet-5-5".into();
     assert_eq!(
         host.open(&mut foreign, request).unwrap_err().code,
@@ -527,7 +528,8 @@ async fn cancel_answers_parked_calls_and_frees_the_conversation() {
     let id = conversation(&open(&host, &mut session, None, &["search"]));
     submit(&host, &session, &id, "r1", "q");
     until(&mut events, "tool_call").await;
-    let reply: Value = serde_json::from_str(&host.cancel(&session, &id).await.unwrap()).unwrap();
+    let reply: Value =
+        serde_json::from_str(&host.cancel(&session, &id, false).await.unwrap()).unwrap();
     assert_eq!(reply["state"], "idle");
     assert_eq!(
         query(&fixture.paths, "SELECT state FROM turns")[0][0],
@@ -535,9 +537,17 @@ async fn cancel_answers_parked_calls_and_frees_the_conversation() {
     );
     submit(&host, &session, &id, "r2", "next");
     until(&mut events, "turn_finished").await;
-    // The cancelled call has an error result before the next question, so the request is valid.
+    // The cancelled call has an error result in the journal (so the transcript stays valid),
+    // and the cancelled turn is left out of the next request (A3).
+    assert_eq!(
+        query(
+            &fixture.paths,
+            "SELECT json_extract(meta, '$.call_id') FROM entries WHERE kind = 'tool_result'"
+        ),
+        [["t1"]]
+    );
     let body = &engine.seen.lock().unwrap()[1].body;
-    assert!(body.contains(r#""tool_use_id":"t1""#) && body.contains("Cancelled by the user"));
+    assert!(!body.contains(r#""t1""#) && !body.contains("Cancelled by the user"));
 }
 
 #[tokio::test]
@@ -548,7 +558,7 @@ async fn cancel_abandons_an_in_flight_model_call() {
     let id = conversation(&open(&host, &mut session, None, &[]));
     submit(&host, &session, &id, "r1", "q");
     eventually(|| query(&fixture.paths, "SELECT COUNT(*) FROM steps")[0][0] == "1").await;
-    host.cancel(&session, &id).await.unwrap();
+    host.cancel(&session, &id, false).await.unwrap();
     assert_eq!(
         query(&fixture.paths, "SELECT state FROM steps")[0][0],
         "unknown"
@@ -652,4 +662,471 @@ async fn history_lists_turns_with_their_raw_messages() {
     // The second request replays the first exchange.
     let body = &engine.seen.lock().unwrap()[1].body;
     assert!(body.contains(r#""messages":[{"role":"user","content":"first"},{"role":"assistant","content":[{"type":"text","text":"one"}]},{"role":"user","content":"second"}]"#), "{body}");
+}
+
+// ---- Review findings and protocol v1 amendments (2026-12-05) ----
+
+/// Finding 1 / A6: a client that answers the instant it sees `tool_call` or `turn_finished`
+/// races the driver that sent the event (it has not returned yet). No Start may be dropped. The
+/// client reacts on a worker thread, as a socket client would, so it can beat the driver's exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fast_client_never_loses_a_start() {
+    let fixture = Fixture::new("test-app");
+    let turns = 400;
+    let mut script = Vec::new();
+    for i in 0..turns {
+        script.push(Script::Body(tool_reply(&[(
+            &format!("toolu_{i}"),
+            "search",
+            "{}",
+        )])));
+        script.push(Script::Body(text_reply("done")));
+    }
+    let engine = FakeEngine::new(script);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search"]));
+    let client = tokio::spawn(async move {
+        submit(&host, &session, &id, "r0", "q");
+        let mut finished = 0;
+        while let Some(line) = events.recv().await {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            match event["type"].as_str().unwrap() {
+                "tool_call" => {
+                    tool_result(
+                        &host,
+                        &session,
+                        &id,
+                        event["call_id"].as_str().unwrap(),
+                        event["park_token"].as_str().unwrap(),
+                        "r",
+                    )
+                    .unwrap();
+                }
+                "turn_finished" => {
+                    finished += 1;
+                    if finished == turns {
+                        return finished;
+                    }
+                    submit(&host, &session, &id, &format!("r{finished}"), "q");
+                }
+                "turn_failed" => panic!("{event}"),
+                _ => {}
+            }
+        }
+        finished
+    });
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(60), client)
+        .await
+        .unwrap_or_else(|_| panic!("stuck: a Start was dropped after {} calls", engine.calls()))
+        .unwrap();
+    assert_eq!(finished, turns);
+    assert_eq!(engine.calls(), turns * 2);
+}
+
+/// Finding 2: a model result that arrives after its turn was cancelled commits nothing.
+#[tokio::test]
+async fn a_late_model_result_never_resurrects_a_cancelled_turn() {
+    let fixture = Fixture::new("test-app");
+    let host = fixture.host(FakeEngine::new(vec![]));
+    let (mut session, _events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &[]));
+    drop(host);
+    let key = luuna_agent::seal::SealKey::from_bytes(KEY).unwrap();
+    let mut journal = luuna_agent::journal::Journal::open(&fixture.paths.journal).unwrap();
+    let (turn, _) = journal.begin_turn(&id, "r1", &key, b"\"q\"").unwrap();
+    let luuna_agent::journal::Claim::Step { id: step, .. } =
+        journal.claim_model_step(&turn.id).unwrap()
+    else {
+        panic!("claimed")
+    };
+    // Another connection cancels while the model is answering.
+    assert!(journal.finish_turn(&turn.id, "cancelled", None).unwrap());
+    let message = text_reply("late");
+    let committed = journal
+        .commit_model_result(
+            &id,
+            &turn.id,
+            &step,
+            &key,
+            message.as_bytes(),
+            "end_turn",
+            &serde_json::json!({}),
+            &[],
+            "done",
+            None,
+        )
+        .unwrap();
+    assert!(committed.is_none());
+    assert_eq!(
+        query(&fixture.paths, "SELECT state FROM turns")[0][0],
+        "cancelled"
+    );
+    assert_eq!(
+        query(&fixture.paths, "SELECT state FROM steps")[0][0],
+        "unknown"
+    );
+    assert_eq!(
+        query(
+            &fixture.paths,
+            "SELECT COUNT(*) FROM entries WHERE kind = 'assistant'"
+        )[0][0],
+        "0"
+    );
+    // Finding 7: ending an ended turn changes nothing and reports it, so no turn_failed is sent.
+    assert!(!journal
+        .finish_turn(&turn.id, "failed", Some("provider_error"))
+        .unwrap());
+    assert_eq!(
+        query(&fixture.paths, "SELECT state, failure_code FROM turns")[0],
+        vec!["cancelled", "NULL"]
+    );
+}
+
+/// A2: tools asked for after the last round fail the turn with `tool_limit`.
+#[tokio::test]
+async fn tools_after_the_last_round_fail_with_tool_limit() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![
+        Script::Body(tool_reply(&[("t1", "search", "{}")])),
+        Script::Body(tool_reply(&[("t2", "search", "{}")])),
+        Script::Body(tool_reply(&[("t3", "search", "{}")])),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search"]));
+    submit(&host, &session, &id, "r1", "q");
+    for call in ["t1", "t2"] {
+        let event = until(&mut events, "tool_call").await.pop().unwrap();
+        tool_result(
+            &host,
+            &session,
+            &id,
+            call,
+            event["park_token"].as_str().unwrap(),
+            "r",
+        )
+        .unwrap();
+    }
+    let failed = until(&mut events, "turn_failed").await.pop().unwrap();
+    assert_eq!(failed["code"], "tool_limit");
+    assert_eq!(
+        query(&fixture.paths, "SELECT failure_code FROM turns")[0][0],
+        "tool_limit"
+    );
+}
+
+/// A3: failed and cancelled turns are left out of later requests; `history` still lists them.
+/// A `max_tokens` (or refusal) message is committed and sent, then the turn fails `stopped`.
+#[tokio::test]
+async fn failed_stopped_and_cancelled_turns_are_not_replayed() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![
+        Script::Body(stopped_reply("CUTOFF", "max_tokens")),
+        Script::Body(tool_reply(&[("t1", "search", "{}")])),
+        Script::Body(text_reply("fine")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search"]));
+    submit(&host, &session, &id, "r1", "FIRSTQUESTION");
+    let seen = until(&mut events, "turn_failed").await;
+    assert!(seen
+        .iter()
+        .any(|e| e["type"] == "assistant_message" && e["stop_reason"] == "max_tokens"));
+    assert_eq!(seen.last().unwrap()["code"], "stopped");
+    submit(&host, &session, &id, "r2", "SECONDQUESTION");
+    until(&mut events, "tool_call").await;
+    host.cancel(&session, &id, false).await.unwrap();
+    submit(&host, &session, &id, "r3", "THIRDQUESTION");
+    until(&mut events, "turn_finished").await;
+    let last = engine.seen.lock().unwrap().last().unwrap().body.clone();
+    for gone in [
+        "FIRSTQUESTION",
+        "CUTOFF",
+        "SECONDQUESTION",
+        "toolu",
+        "\"t1\"",
+    ] {
+        assert!(!last.contains(gone), "{gone} was replayed: {last}");
+    }
+    assert!(last.contains("THIRDQUESTION"));
+    let history: Value = serde_json::from_str(&host.history(&session, &id).unwrap()).unwrap();
+    let states: Vec<_> = history["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(states, ["failed", "cancelled", "done"]);
+}
+
+/// A4: `cancel {keep_partial:true}` keeps the turn's completed rounds in replay; still-parked
+/// calls get the cancel error result; the turn is `cancelled_partial`.
+#[tokio::test]
+async fn cancel_keep_partial_keeps_completed_rounds() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![
+        Script::Body(tool_reply(&[
+            ("t1", "search", "{}"),
+            ("t2", "write_note", "{}"),
+        ])),
+        Script::Body(text_reply("next")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search", "write_note"]));
+    submit(&host, &session, &id, "r1", "KEPTQUESTION");
+    let first = until(&mut events, "tool_call").await.pop().unwrap();
+    until(&mut events, "tool_call").await;
+    tool_result(
+        &host,
+        &session,
+        &id,
+        "t1",
+        first["park_token"].as_str().unwrap(),
+        "WRITTEN",
+    )
+    .unwrap();
+    let reply: Value =
+        serde_json::from_str(&host.cancel(&session, &id, true).await.unwrap()).unwrap();
+    assert_eq!(reply["state"], "idle");
+    assert_eq!(reply["turn_state"], "cancelled_partial");
+    submit(&host, &session, &id, "r2", "NEXTQUESTION");
+    until(&mut events, "turn_finished").await;
+    let body = engine.seen.lock().unwrap()[1].body.clone();
+    assert!(
+        body.contains("KEPTQUESTION") && body.contains("WRITTEN"),
+        "{body}"
+    );
+    assert!(body.contains(r#""tool_use_id":"t2""#) && body.contains("Cancelled by the user"));
+    let request: Value = serde_json::from_str(&body).unwrap();
+    let roles: Vec<_> = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "user"],
+        "results and the next question merge"
+    );
+    assert_eq!(
+        query(&fixture.paths, "SELECT state FROM turns ORDER BY rowid")[0][0],
+        "cancelled_partial"
+    );
+    // With nothing committed yet, keep_partial falls back to cancelled.
+    let host2 = fixture.host(FakeEngine::new(vec![Script::Hang]));
+    let (mut s2, _e) = hello(&host2, &fixture.token, &KEY);
+    let other = conversation(&open(&host2, &mut s2, None, &[]));
+    submit(&host2, &s2, &other, "r1", "q");
+    let reply: Value =
+        serde_json::from_str(&host2.cancel(&s2, &other, true).await.unwrap()).unwrap();
+    assert_eq!(reply["turn_state"], "cancelled");
+}
+
+/// Finding 6 / A5: a re-offer adds a token; every token issued for the call stays valid.
+#[tokio::test]
+async fn a_reoffer_keeps_earlier_park_tokens_valid() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![
+        Script::Body(tool_reply(&[("t1", "search", "{}")])),
+        Script::Body(text_reply("done")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search"]));
+    submit(&host, &session, &id, "r1", "q");
+    let original = until(&mut events, "tool_call").await.pop().unwrap()["park_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Two reconnects, each re-offering the call with a new token.
+    let (mut a, _ea) = hello(&host, &fixture.token, &KEY);
+    let offered_a = open(&host, &mut a, Some(&id), &["search"]);
+    let (mut b, mut eb) = hello(&host, &fixture.token, &KEY);
+    let offered_b = open(&host, &mut b, Some(&id), &["search"]);
+    let token_a = offered_a["pending_tool_calls"][0]["park_token"]
+        .as_str()
+        .unwrap();
+    let token_b = offered_b["pending_tool_calls"][0]["park_token"]
+        .as_str()
+        .unwrap();
+    assert_ne!(token_a, token_b);
+    assert_eq!(
+        query(&fixture.paths, "SELECT COUNT(*) FROM park_tokens")[0][0],
+        "3"
+    );
+    // The first connection's original token still works.
+    assert_eq!(
+        tool_result(&host, &b, &id, "t1", &original, "r").unwrap()["duplicate"],
+        false
+    );
+    assert_eq!(
+        query(&fixture.paths, "SELECT COUNT(*) FROM park_tokens")[0][0],
+        "0",
+        "tokens are dropped once the call has a result"
+    );
+    until(&mut eb, "turn_finished").await;
+}
+
+/// A9: with no connection bound, the driver commits what is in flight and makes no new model
+/// call; the next `open` resumes it. A6: a duplicate submit of the running turn starts it too.
+#[tokio::test]
+async fn a_disconnected_driver_stops_and_resumes_on_open_or_a_duplicate() {
+    let fixture = Fixture::new("test-app");
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let pause = stopped_reply("partial", "pause_turn");
+    let engine = FakeEngine::new(vec![
+        Script::Gate(gate.clone(), pause),
+        Script::Body(text_reply("resumed")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, _events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &[]));
+    submit(&host, &session, &id, "r1", "q");
+    eventually(|| engine.calls() == 1).await;
+    host.disconnect(&session);
+    gate.notify_one();
+    eventually(|| {
+        query(
+            &fixture.paths,
+            "SELECT state FROM steps WHERE kind = 'model'",
+        ) == [["done"]]
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(engine.calls(), 1, "no new model call without a connection");
+    assert_eq!(
+        query(&fixture.paths, "SELECT state FROM turns")[0][0],
+        "running"
+    );
+    // Reconnect; the Start from open is lost (as if the client re-sent before it ran), and a
+    // duplicate submit starts the driver.
+    let (mut again, mut events) = hello(&host, &fixture.token, &KEY);
+    let (reply, start) = host.open(&mut again, open_request(Some(&id), &[])).unwrap();
+    assert!(reply.contains(r#""state":"running""#));
+    assert!(start.is_some());
+    drop(start);
+    let (reply, start) = host.submit(&again, &id, "r1", &content("q")).unwrap();
+    assert!(reply.contains(r#""duplicate":true"#));
+    host.start(start.expect("a duplicate of a running turn starts its driver"));
+    let finished = until(&mut events, "turn_finished").await.pop().unwrap();
+    assert_eq!(finished["rounds"], 2);
+    assert_eq!(engine.calls(), 2);
+}
+
+/// Finding 5 / A7: only text, image and document blocks in submit; text and image in
+/// tool_result. Anything else is `bad_request` and nothing is committed.
+#[tokio::test]
+async fn content_blocks_are_validated_before_commit() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![Script::Body(tool_reply(&[("t1", "search", "{}")]))]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &["search"]));
+    let raw = |text: &str| serde_json::value::RawValue::from_string(text.into()).unwrap();
+    for bad in [
+        r#"[{"type":"tool_use","id":"x","name":"search","input":{}}]"#,
+        r#"[{"type":"thinking","thinking":"x","signature":"s"}]"#,
+        r#"[{"text":"no type"}]"#,
+        r#"["text"]"#,
+        r#"[]"#,
+        r#""""#,
+        r#"7"#,
+    ] {
+        assert_eq!(
+            host.submit(&session, &id, "bad", &raw(bad))
+                .unwrap_err()
+                .code,
+            Code::BadRequest,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        query(&fixture.paths, "SELECT COUNT(*) FROM turns")[0][0],
+        "0"
+    );
+    let (_, start) = host
+        .submit(
+            &session,
+            &id,
+            "ok",
+            &raw(r#"[{"type":"text","text":"q"},{"type":"document","source":{"type":"text","media_type":"text/plain","data":"d"}}]"#),
+        )
+        .unwrap();
+    host.start(start.unwrap());
+    let call = until(&mut events, "tool_call").await.pop().unwrap();
+    let token = call["park_token"].as_str().unwrap();
+    for bad in [
+        r#"[{"type":"document","source":{}}]"#,
+        r#"[{"type":"tool_result","tool_use_id":"t1","content":"x"}]"#,
+    ] {
+        assert_eq!(
+            host.tool_result(&session, &id, "t1", token, &raw(bad), false)
+                .unwrap_err()
+                .code,
+            Code::BadRequest,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        query(
+            &fixture.paths,
+            "SELECT COUNT(*) FROM entries WHERE kind = 'tool_result'"
+        )[0][0],
+        "0"
+    );
+}
+
+/// Finding 7: a model tool call in a conversation that offers no tools fails the turn, and no
+/// later request carries tool blocks without `tools`.
+#[tokio::test]
+async fn a_tool_call_without_tools_fails_the_turn_and_is_not_replayed() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![
+        Script::Body(tool_reply(&[("t1", "search", "{}")])),
+        Script::Body(text_reply("plain")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &[]));
+    submit(&host, &session, &id, "r1", "q");
+    let failed = until(&mut events, "turn_failed").await;
+    assert!(!failed.iter().any(|e| e["type"] == "tool_call"));
+    assert_eq!(failed.last().unwrap()["code"], "provider_error");
+    submit(&host, &session, &id, "r2", "again");
+    until(&mut events, "turn_finished").await;
+    let body = engine.seen.lock().unwrap()[1].body.clone();
+    assert!(
+        !body.contains("tool_use") && !body.contains("tool_result"),
+        "{body}"
+    );
+}
+
+/// Finding 8: the journal and its -wal and -shm files are 0600 on every open.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_journal_files_are_private_on_every_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("test-app");
+    let host = fixture.host(FakeEngine::new(vec![Script::Body(text_reply("x"))]));
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &[]));
+    submit(&host, &session, &id, "r1", "q");
+    until(&mut events, "turn_finished").await;
+    let files: Vec<std::path::PathBuf> = ["", "-wal", "-shm"]
+        .iter()
+        .map(|s| format!("{}{s}", fixture.paths.journal.display()).into())
+        .collect();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for file in &files {
+        assert_eq!(mode(file), 0o600, "{}", file.display());
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let _journal = luuna_agent::journal::Journal::open(&fixture.paths.journal).unwrap();
+    for file in &files {
+        assert_eq!(mode(file), 0o600, "{}", file.display());
+    }
 }

@@ -263,3 +263,43 @@ async fn a_live_socket_is_not_taken_over_and_a_stale_one_is_replaced() {
 fn uuid_version(id: &str) -> u32 {
     id.chars().nth(14).unwrap().to_digit(16).unwrap()
 }
+
+#[tokio::test]
+async fn the_amendment_fields_travel_over_the_socket() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![Script::Body(tool_reply(&[(
+        "toolu_1", "search", "{}",
+    )]))]);
+    serve(&fixture, engine.clone(), Arc::new(SameUser::default())).await;
+    let mut client = Client::connect(&fixture.paths.socket).await;
+    client.send(json!({"id": "h", "type": "hello", "token": fixture.token, "protocol": 1, "seal_key": key_b64(&KEY), "client": {"name": "t", "version": "1"}})).await;
+    client.reply("h").await;
+    // A7: a tool with a `type` is refused.
+    client.send(json!({"id": "x", "type": "open", "tools": [{"type": "web_search_20250305", "name": "web_search", "input_schema": {"type": "object"}}], "model": "claude-sonnet-5-5"})).await;
+    assert_eq!(client.reply("x").await.0["code"], "bad_request");
+    // A1: open.max_tool_rounds is stored.
+    client.send(json!({"id": "o", "type": "open", "tools": [{"name": "search", "input_schema": {"type": "object"}}], "model": "claude-sonnet-5-5", "max_tool_rounds": 1})).await;
+    let conversation = client.reply("o").await.0["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        query(&fixture.paths, "SELECT max_tool_rounds FROM conversations")[0][0],
+        "1"
+    );
+    client.send(json!({"id": "s", "type": "submit", "conversation_id": conversation, "request_id": "r", "content": "q"})).await;
+    client.until("tool_call").await;
+    // A4: cancel {keep_partial:true}.
+    client.send(json!({"id": "c", "type": "cancel", "conversation_id": conversation, "keep_partial": true})).await;
+    let (cancelled, _) = client.reply("c").await;
+    assert_eq!(cancelled["type"], "cancelled");
+    assert_eq!(cancelled["state"], "idle");
+    assert_eq!(cancelled["turn_state"], "cancelled_partial");
+    client
+        .send(json!({"id": "y", "type": "history", "conversation_id": conversation}))
+        .await;
+    assert_eq!(
+        client.reply("y").await.0["turns"][0]["state"],
+        "cancelled_partial"
+    );
+}
