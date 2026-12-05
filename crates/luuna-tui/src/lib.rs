@@ -21,6 +21,7 @@ pub mod form;
 pub mod format;
 pub mod frame;
 pub mod guide;
+pub mod harness;
 pub mod help;
 pub mod input;
 pub mod js;
