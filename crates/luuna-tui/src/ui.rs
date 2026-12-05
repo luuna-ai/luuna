@@ -482,7 +482,6 @@ pub fn project_switcher(app: &AppState) -> String {
 /// The agent sidebar: transcript above, the message being typed below (ADR 0097).
 fn render_agent(frame: &mut Frame, app: &AppState, theme: Theme, area: Rect) {
     use crate::sidebar::Entry;
-    use ratatui::widgets::Wrap;
     let agent = &app.agent;
     let border = if agent.focused {
         theme.focused()
@@ -501,8 +500,17 @@ fn render_agent(frame: &mut Frame, app: &AppState, theme: Theme, area: Rect) {
         .title(format!(" Agent · {}{state} ", agent.mode.label()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let input_rows = (agent.input.lines().count().max(1) as u16 + 2)
-        .min(inner.height / 2)
+    // The message wraps at the pane's width; once it outgrows its rows, its end stays in view.
+    let typed = if agent.input.is_empty() {
+        Vec::new()
+    } else {
+        wrapped_lines(
+            &format!("{}{}", agent.input, if agent.focused { "▏" } else { "" }),
+            inner.width.max(1),
+        )
+    };
+    let input_rows = (typed.len().max(1) as u16 + 1)
+        .min((inner.height / 2).max(3))
         .max(3);
     let [log, input] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(input_rows)]).areas(inner);
@@ -550,13 +558,9 @@ fn render_agent(frame: &mut Frame, app: &AppState, theme: Theme, area: Rect) {
     } else if agent.input.is_empty() {
         Paragraph::new("F12 or Ctrl+G to type here").style(theme.muted())
     } else {
-        Paragraph::new(format!(
-            "{}{}",
-            agent.input,
-            if agent.focused { "▏" } else { "" }
-        ))
-        .style(theme.base())
-        .wrap(Wrap { trim: false })
+        let shown = usize::from(input_rows.saturating_sub(1)).max(1);
+        let tail = typed[typed.len().saturating_sub(shown)..].join("\n");
+        Paragraph::new(tail).style(theme.base())
     };
     frame.render_widget(
         prompt.block(Block::default().borders(Borders::TOP).border_style(border)),
@@ -663,6 +667,20 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(visible.contains("LASTWORD"), "{visible}");
+        // A long message keeps its newest characters and the cursor in view.
+        app.agent.input = format!("{}TAILEND", "word ".repeat(200));
+        terminal
+            .draw(|f| render(f, &mut app, Theme { color: true }))
+            .unwrap();
+        let visible: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(visible.contains("TAILEND▏"), "{visible}");
+        app.agent.input.clear();
         // Ctrl+G is the same key; Esc leaves the pane and the workbench gets its keys back.
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.agent.open && !app.agent.focused && !app.text_entry());

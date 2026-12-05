@@ -669,8 +669,13 @@ fn futures_spawn(
 }
 
 fn start(launch: &Launch, project: &Path, wake: Arc<Notify>) -> std::io::Result<Session> {
-    let mut command = tokio::process::Command::new(&launch.program);
+    // The runtime's own resolution: on Windows an npm `pi.cmd` shim found through PATH and
+    // PATHEXT runs as Node with Pi's entry point, as it does for supervised sessions.
+    let (program, launcher_args) =
+        luuna_engine_pi::resolve_launcher(&launch.program, &[]).map_err(std::io::Error::other)?;
+    let mut command = tokio::process::Command::new(&program);
     command
+        .args(&launcher_args)
         .args(&launch.args)
         .env_clear()
         .envs(&launch.env)
