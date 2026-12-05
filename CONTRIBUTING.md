@@ -55,6 +55,12 @@ For the prepared Linux cloud machine, `bash scripts/setup-cloud.sh` reproduces t
 
 Run inherited component suites one at a time, separately from builds. On this cloud host, use `TMPDIR=/var/tmp bun test --timeout 30000` from a component directory because the platform's `/tmp/.git` marker interferes with upstream hook fixtures. Keep package-specific assertions intact when investigating failures.
 
+## Tickets, memory and agent setup
+
+This repository keeps its own tickets, memory, prompts and intent in the `lu` stores `.luuna/missions/`, `.luuna/atlas/`, `.luuna/beacon/` and `.luuna/roots/`, and they are tracked. Change them only through `lu` (AGENTS.md lists the commands), never by hand. `lu tickets sync`, `lu memory sync` and `lu prompts sync` commit a store to the current branch, so run them on a feature branch. The rest of `.luuna/` stays ignored, because it is the runtime's default data folder.
+
+The shared Claude Code and Codex setup is tracked too. `.claude/settings.json`, `.codex/config.toml` and `.codex/hooks.json` run `lu` hooks at session start and on edits, so install the Luuna CLI (`lu`) before opening the repository in either tool. `.claude/settings.json` also turns on Claude Code agent teams for the `/do-teams` workflow in `.claude/skills/do-teams/` and its `lu-build`, `lu-scout` and `lu-review` agents in `.claude/agents/`. Those files are emitted from the prompt store: change one with `lu prompts update <name>` and `lu prompts emit --all`, never by editing the file. `.claude/settings.local.json` stays personal.
+
 ## Run the connectivity demo
 
 The runtime serves the tool-free demo profile described here as well as repository import, baselines, approved writers, candidate checks and review; writers and checks run natively with your host permissions, and nothing publishes or merges changes. Start the service separately from the desktop so that closing the client does not terminate it.

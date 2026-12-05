@@ -1,0 +1,6 @@
+project: luuna-beacon
+targets:
+    default:
+        default: true
+        dir: .claude/agents
+version: "1"
