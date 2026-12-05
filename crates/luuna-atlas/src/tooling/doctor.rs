@@ -252,6 +252,52 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
         false,
         details,
     ));
+    // A union merge keeps both lines when two branches edit the same record,
+    // so one id can appear twice. Content comparisons miss it; ids do not.
+    let mut seen: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut order = Vec::new();
+    for l in &lines {
+        let Some(id) = l
+            .raw
+            .as_ref()
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let key = (l.domain.clone(), id.to_owned());
+        let at = seen.entry(key.clone()).or_default();
+        if at.is_empty() {
+            order.push(key);
+        }
+        at.push(l.n);
+    }
+    let details = order
+        .into_iter()
+        .filter_map(|key| {
+            let at = &seen[&key];
+            (at.len() > 1).then(|| {
+                let lines = at.iter().map(usize::to_string).collect::<Vec<_>>();
+                format!(
+                    "{}: {} appears on lines {} (delete removes every copy; edits are refused until one remains)",
+                    key.0,
+                    key.1,
+                    lines.join(", ")
+                )
+            })
+        })
+        .collect();
+    checks.push(check(
+        "duplicate-ids",
+        "No record id appears more than once",
+        "warn",
+        "record id(s) appear more than once",
+        false,
+        details,
+    ));
     let mut domain_rows = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = a
         .registry
