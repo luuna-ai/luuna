@@ -26,6 +26,7 @@ pub mod help;
 pub mod input;
 pub mod js;
 pub mod keys;
+pub mod layout;
 pub mod map;
 pub mod prime;
 pub mod projections;
