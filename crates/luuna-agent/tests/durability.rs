@@ -1130,3 +1130,36 @@ async fn the_journal_files_are_private_on_every_open() {
         assert_eq!(mode(file), 0o600, "{}", file.display());
     }
 }
+
+/// A connection that reopens a running conversation with narrower limits takes over after the
+/// in-flight model call: the next call uses the limits it opened with, not the old driver's.
+#[tokio::test]
+async fn a_reopen_applies_its_limits_to_the_next_model_call() {
+    let fixture = Fixture::new("test-app");
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let engine = FakeEngine::new(vec![
+        Script::Gate(gate.clone(), stopped_reply("partial", "pause_turn")),
+        Script::Body(text_reply("done")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut first, _first_events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut first, None, &[]));
+    submit(&host, &first, &id, "r1", "q");
+    eventually(|| engine.calls() == 1).await;
+    let (mut second, mut events) = hello(&host, &fixture.token, &KEY);
+    let mut request = open_request(Some(&id), &[]);
+    request.max_output_tokens = Some(777);
+    let (reply, start) = host.open(&mut second, request).unwrap();
+    assert!(reply.contains(r#""state":"running""#));
+    host.start(start.expect("a running turn starts a driver"));
+    gate.notify_one();
+    until(&mut events, "turn_finished").await;
+    let seen = engine.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].body.contains(r#""max_tokens":777"#));
+    assert!(
+        seen[1].body.contains(r#""max_tokens":777"#),
+        "{}",
+        seen[1].body
+    );
+}

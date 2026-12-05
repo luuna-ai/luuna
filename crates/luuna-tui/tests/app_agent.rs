@@ -97,3 +97,42 @@ fn agent_help_is_offline() {
         "help loaded or minted settings"
     );
 }
+
+/// Every `lu agent` command is local administration: without saved settings loaded it still
+/// never mints a service token or starts the runtime (ADR 0069, ADR 0102).
+#[test]
+fn agent_commands_never_mint_a_token_or_start_the_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let data = dir.path().join("data");
+    for args in [
+        &["agent", "socket", "--json"][..],
+        &["agent", "profiles", "--json"][..],
+        &["agent", "token", "daily-workspace", "--json"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_luuna-tui"))
+            .args(args)
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("LUUNA_DATA_DIR", &data)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let saved = home
+            .join(".config")
+            .join("luuna")
+            .join("private")
+            .join("environment.json");
+        assert!(!saved.exists(), "{args:?} saved settings (minted a token)");
+    }
+}

@@ -137,6 +137,10 @@ pub struct Start {
     turn_id: String,
     params: Arc<Params>,
     key: Arc<SealKey>,
+    /// The connection whose `open` gave `params`. When another connection binds the
+    /// conversation, this driver stops after its in-flight step so the newer connection's
+    /// driver (queued behind it) continues with the limits that connection opened with.
+    session_id: u64,
 }
 
 #[derive(Default)]
@@ -611,6 +615,7 @@ impl Host {
                 turn_id: turn.id.clone(),
                 params,
                 key: session.key.clone(),
+                session_id: session.id,
             });
             let reply = Opened {
                 kind: "opened",
@@ -717,6 +722,7 @@ impl Host {
             turn_id: turn.id.clone(),
             params,
             key: session.key.clone(),
+            session_id: session.id,
         });
         Ok((reply.to_string(), start))
     }
@@ -750,6 +756,7 @@ impl Host {
                     turn_id: step.turn_id.clone(),
                     params: params.clone(),
                     key: session.key.clone(),
+                    session_id: session.id,
                 }),
             ))
         };
@@ -785,6 +792,7 @@ impl Host {
                     turn_id,
                     params,
                     key: session.key.clone(),
+                    session_id: session.id,
                 });
                 Ok((
                     r#"{"type":"tool_result_ok","duplicate":false}"#.into(),
@@ -974,6 +982,14 @@ impl Inner {
         live.get(conversation_id).is_some_and(|l| l.sink.is_some())
     }
 
+    /// Whether the conversation's events go to this connection.
+    fn bound_to(&self, conversation_id: &str, session_id: u64) -> bool {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(conversation_id)
+            .and_then(|l| l.sink.as_ref())
+            .is_some_and(|(id, _)| *id == session_id)
+    }
+
     /// Fails the turn and, only once that is committed, sends `turn_failed` (commit before
     /// event). A turn that had already ended (cancelled, say) is left as it is, silently.
     fn fail(&self, conversation_id: &str, turn_id: &str, error: &AgentError) {
@@ -1028,6 +1044,7 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
         turn_id,
         params,
         key,
+        session_id,
     } = start;
     let began = std::time::Instant::now();
     loop {
@@ -1042,6 +1059,11 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
         // its driver starts again on the next `open`.
         if !inner.bound(conversation_id) {
             eprintln!("luuna-agent: turn {turn_id} waits for its app to reconnect");
+            return Ok(());
+        }
+        // A newer connection reopened the conversation: its own driver, queued behind this one,
+        // carries on with the parameters that connection opened with.
+        if !inner.bound_to(conversation_id, *session_id) {
             return Ok(());
         }
         if turn.model_rounds >= max_model_calls(params) {
