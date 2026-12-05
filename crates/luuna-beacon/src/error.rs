@@ -26,7 +26,7 @@ pub enum BeaconError {
     SymlinkedLuuna,
 
     // ---- Store files (store.go) ----
-    #[error("timeout acquiring lock on {} after 5000ms", .path.display())]
+    #[error("timeout acquiring lock on {} after 30000ms", .path.display())]
     LockTimeout { path: PathBuf },
     #[error("acquire lock {}: open {}: {source}", .lock.display(), .lock.display())]
     AcquireLock { lock: PathBuf, source: io::Error },
@@ -166,7 +166,7 @@ mod tests {
                 BeaconError::LockTimeout {
                     path: PathBuf::from("/p/.luuna/beacon/prompts.jsonl"),
                 },
-                "timeout acquiring lock on /p/.luuna/beacon/prompts.jsonl after 5000ms",
+                "timeout acquiring lock on /p/.luuna/beacon/prompts.jsonl after 30000ms",
             ),
             (
                 BeaconError::InvalidJsonl {

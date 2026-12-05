@@ -13,6 +13,7 @@ serde_json = { version = "1.0.145", features = ["raw_value"] }
 thiserror = "2.0.17"
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
+luuna-fs = { path = "../luuna-fs" }
 yaml-rust2 = "0.10"
 
 [dev-dependencies]

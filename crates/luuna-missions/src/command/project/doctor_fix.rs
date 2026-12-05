@@ -1,7 +1,7 @@
 //! Plan every Go fix first; refuse silent loss before the first side effect.
 use super::{
     doctor::{self, Check, Line, Object},
-    lossy, stale_lock,
+    lossy,
     template_record::{array as raw_array, string_end},
 };
 use crate::{
@@ -9,7 +9,6 @@ use crate::{
     config,
     error::Error,
     json::{self, Value as V},
-    model,
     store::{DataFile, Store},
 };
 use std::{
@@ -379,48 +378,6 @@ fn guard(path: &Path, bytes: &[u8], loss_hints: &[(String, String)]) -> Result<(
     }
     Ok(())
 }
-fn atomic(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let metadata = match fs::metadata(path) {
-        Ok(m) => Some(m),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(Error::io("stat", path, e).into()),
-    };
-    let mut random = [0; 8];
-    let (mut file, tmp) = loop {
-        model::random_bytes(&mut random);
-        let tmp = path.with_file_name(format!(
-            "{}.tmp.{}",
-            path.file_name().unwrap().to_string_lossy(),
-            model::hex(&random)
-        ));
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        match opts.open(&tmp) {
-            Ok(f) => break (f, tmp),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Error::io("create", tmp, e).into()),
-        }
-    };
-    let result = (|| {
-        file.write_all(bytes)
-            .map_err(|e| Error::io("write", &tmp, e))?;
-        if let Some(m) = metadata {
-            file.set_permissions(m.permissions())
-                .map_err(|e| Error::io("chmod", &tmp, e))?;
-        }
-        drop(file);
-        fs::rename(&tmp, path).map_err(|e| Error::io("rename", path, e))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result.map_err(Failure::from)
-}
 fn plan(store: &Store, checks: &[Check]) -> Result<Vec<Operation>, Failure> {
     let kinds = [DataFile::Issues, DataFile::Templates];
     let originals = kinds
@@ -586,7 +543,7 @@ pub(super) fn apply(store: &Store, checks: &[Check]) -> Result<Vec<String>, Fail
                     ));
                 }
                 if let Some(bytes) = after {
-                    atomic(&path, &bytes)?;
+                    crate::store::atomic_replace(&path, &bytes)?;
                 }
                 if let Some(message) = message {
                     fixed.push(message);
@@ -595,12 +552,8 @@ pub(super) fn apply(store: &Store, checks: &[Check]) -> Result<Vec<String>, Fail
             Operation::Locks => {
                 for kind in [DataFile::Issues, DataFile::Templates] {
                     let path = store.dir().join(format!("{}.lock", kind.file_name()));
-                    if let Ok(meta) = fs::metadata(&path) {
-                        if doctor::age(&meta).is_some_and(|s| s > 30.0)
-                            && stale_lock::reclaim_stale_lock(&path, &meta)
-                        {
-                            fixed.push(format!("Removed stale {}.lock", kind.file_name()));
-                        }
+                    if luuna_fs::lock::reclaim_stale(&path, luuna_fs::lock::STALE_AFTER) {
+                        fixed.push(format!("Removed stale {}.lock", kind.file_name()));
                     }
                 }
             }
