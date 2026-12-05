@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 luuna-components = { path = "../luuna-components" }
 luuna-intent-cli = { path = "../luuna-intent-cli" }
+luuna-secrets = { path = "../luuna-secrets" }
 ratatui = { version = "=0.29.0", default-features = false, features = ["crossterm"] }
 crossterm = { version = "=0.28.1", features = ["use-dev-tty"] }
 serde = { version = "1", features = ["derive"] }

@@ -1950,6 +1950,29 @@
       }
     },
     {
+      "id": "runs.audit",
+      "name": "audit",
+      "action": "Run audit",
+      "context": "run",
+      "args": [
+        {
+          "name": "run",
+          "context": true
+        }
+      ],
+      "flags": {
+        "mermaid": {
+          "description": "print only the Mermaid flowchart and gantt of the run's phases"
+        }
+      },
+      "example": {
+        "args": [
+          "run-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "runs.stream",
       "name": "follow",
       "action": "Event follow",
