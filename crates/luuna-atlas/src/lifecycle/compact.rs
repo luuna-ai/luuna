@@ -329,24 +329,10 @@ fn preflight(
     let existing = store::read_archive(&path, &a.registry)?;
     archive::preflight_archive(a, &path, &existing, &[])
 }
+/// Archives the compacted `sources` of `domain`. Called under the domain's
+/// live lock, before its rewrite (see [`archive::append_to_archive`]).
 fn append_archive(a: &Action<'_>, domain: &str, sources: &[Object]) -> Result<()> {
-    if sources.is_empty() {
-        return Ok(());
-    }
-    let path = archive::path(a, domain)?;
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|source| {
-        crate::AtlasError::PathOp {
-            op: "mkdir",
-            path: path.parent().unwrap().into(),
-            source,
-        }
-    })?;
-    store::with_file_lock(&path, || {
-        let mut rows = store::read_archive(&path, &a.registry)?;
-        archive::preflight_archive(a, &path, &rows, &[])?;
-        rows.extend(archive::stamp(sources, "compacted"));
-        store::write_archive(&path, &rows)
-    })
+    archive::append_to_archive(a, &archive::path(a, domain)?, sources, "compacted")
 }
 pub(crate) fn run(a: &mut Action<'_>, args: &[String], options: &Options) -> Result<()> {
     let domain = args.first().map(String::as_str).unwrap_or_default();
@@ -661,10 +647,12 @@ fn auto(a: &mut Action<'_>, domain: &str, options: &Options) -> Result<()> {
                 if std::fs::read(&path).ok() != observed {
                     return Err(message("Refusing to compact: a source file changed before its locked rewrite. The changed file is untouched."));
                 }
+                append_archive(a, &domain, &sources)?;
                 store::write_records(&path, &mut current, &a.registry)
             })?;
+        } else {
+            append_archive(a, &domain, &sources)?;
         }
-        append_archive(a, &domain, &sources)?;
     }
     if a.ctx.globals.json {
         let mut data = object([
@@ -717,7 +705,6 @@ fn apply(a: &mut Action<'_>, domain: &str, flags: &[(String, String)]) -> Result
         return Err(message("--records is required for --apply."));
     }
     let path = a.path(domain)?;
-    let mut to_archive = Vec::new();
     store::with_file_lock(&path, || {
         let observed = std::fs::read(&path).ok();
         let before = store::read_records(&path, &a.registry, a.ctx.globals.allow_unknown_types)?;
@@ -826,8 +813,8 @@ fn apply(a: &mut Action<'_>, domain: &str, flags: &[(String, String)]) -> Result
         preflight(a, domain, &before, &mut remaining, &indices, &sources)?;
         remaining.push(replacement.clone());
         records::assign_record_ids(&mut remaining, &a.registry)?;
+        append_archive(a, domain, &sources)?;
         store::write_records(&path, &mut remaining, &a.registry)?;
-        to_archive = sources;
         if a.ctx.globals.json {
             a.json(
                 "compact",
@@ -845,6 +832,5 @@ fn apply(a: &mut Action<'_>, domain: &str, flags: &[(String, String)]) -> Result
             ));
         }
         Ok(())
-    })?;
-    append_archive(a, domain, &to_archive)
+    })
 }
