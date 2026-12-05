@@ -267,6 +267,37 @@ fn the_agent_key_opens_the_sidebar_from_every_screen_and_takes_the_letters() {
 }
 
 #[test]
+fn keys_typed_in_the_sidebar_never_reach_an_open_form() {
+    let mut a = app(Screen::Missions);
+    press(&mut a, "n");
+    let opened = form(&a).map(str::to_owned);
+    assert!(opened.is_some(), "n opens the new-ticket form");
+    let fields: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    press(&mut a, "f12");
+    for spec in ["ctrl+s", "left", "right", "enter", "tab", "ctrl+u", "x"] {
+        press(&mut a, spec);
+    }
+    assert_eq!(form(&a).map(str::to_owned), opened);
+    assert!(a.pending.is_empty() && a.queue.iter().all(|c| c.op != "invoke"));
+    let after: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    assert_eq!(after, fields);
+}
+
+#[test]
 fn modified_letters_never_fire_single_letter_actions() {
     // Ctrl+S submits forms; on a screen it must not also start setup or change a selection.
     for spec in ["ctrl+s", "ctrl+enter"] {

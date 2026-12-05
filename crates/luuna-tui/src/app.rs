@@ -621,9 +621,10 @@ impl AppState {
                 .as_ref()
                 .map(|scope| scope.dir.clone())
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            if self.agent.key(key, &project) {
-                return;
-            }
+            // Every other key belongs to the pane while it has focus: nothing typed there may
+            // change or submit the form, prompt or screen underneath (Ctrl+S, arrows, Enter).
+            self.agent.key(key, &project);
+            return;
         }
         if self.mode == Mode::Guide {
             crate::views::guide::key(self, key);
