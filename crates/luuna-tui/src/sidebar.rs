@@ -71,8 +71,78 @@ pub enum Event {
     Delta(String),
     Tool(String),
     Done(Option<String>),
+    /// An error inside a run that Pi may still retry or continue; the turn goes on.
+    Problem(String),
+    /// An extension's fire-and-forget notification.
+    Notice(String),
+    /// An extension dialog (`select`, `confirm`, `input`, `editor`) waiting for an answer.
+    Dialog(Dialog),
     Error(String),
     Exited(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dialog {
+    pub id: String,
+    pub method: String,
+    pub title: String,
+    pub options: Vec<String>,
+}
+
+impl Dialog {
+    /// The `extension_ui_response` for the developer's typed answer; `None` cancels.
+    pub fn response(&self, answer: Option<&str>) -> Value {
+        let Some(answer) = answer.map(str::trim) else {
+            return json!({"type": "extension_ui_response", "id": self.id, "cancelled": true});
+        };
+        match self.method.as_str() {
+            "confirm" => {
+                let yes = matches!(
+                    answer.to_ascii_lowercase().as_str(),
+                    "y" | "yes" | "ok" | "allow" | "true"
+                );
+                json!({"type": "extension_ui_response", "id": self.id, "confirmed": yes})
+            }
+            "select" => {
+                let chosen = answer
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| self.options.get(i).cloned())
+                    .or_else(|| {
+                        self.options
+                            .iter()
+                            .find(|o| o.eq_ignore_ascii_case(answer))
+                            .cloned()
+                    });
+                match chosen {
+                    Some(value) => {
+                        json!({"type": "extension_ui_response", "id": self.id, "value": value})
+                    }
+                    None => {
+                        json!({"type": "extension_ui_response", "id": self.id, "cancelled": true})
+                    }
+                }
+            }
+            _ => json!({"type": "extension_ui_response", "id": self.id, "value": answer}),
+        }
+    }
+    fn question(&self) -> String {
+        let hint = match self.method.as_str() {
+            "confirm" => " Answer y or n.".to_owned(),
+            "select" => format!(
+                " Answer with a number: {}.",
+                self.options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, o)| format!("{} {o}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            _ => " Type your answer.".to_owned(),
+        };
+        format!("A Pi extension asks: {}{hint} Esc cancels.", self.title)
+    }
 }
 
 /// One Pi record (a JSON line from `pi --mode rpc`) as a pane event, if it shows anything.
@@ -119,10 +189,39 @@ pub fn event(record: &Value) -> Option<Event> {
                         .unwrap_or("the model reported an error")
                         .to_owned()
                 });
-            Some(Event::Done(error))
+            // A run's end is not the turn's end: Pi may retry or continue (`willRetry`), so
+            // only `agent_settled` ends the turn.
+            error.map(Event::Problem)
         }
-        // Pi 1.8 ends every prompt with this, after agent_end or after a refused start.
         "agent_settled" => Some(Event::Done(None)),
+        // A prompt Pi handled without a run (an extension command) settles nothing.
+        "response" if record["data"]["disposition"].as_str() == Some("handled") => {
+            Some(Event::Done(None))
+        }
+        "extension_ui_request" => {
+            let text = |k: &str| record[k].as_str().unwrap_or_default().to_owned();
+            match record["method"].as_str()? {
+                "select" | "confirm" | "input" | "editor" => Some(Event::Dialog(Dialog {
+                    id: text("id"),
+                    method: text("method"),
+                    title: [text("title"), text("message")]
+                        .into_iter()
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    options: record["options"]
+                        .as_array()
+                        .map(|o| {
+                            o.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })),
+                "notify" => Some(Event::Notice(text("message"))),
+                _ => None,
+            }
+        }
         "response" if record["success"].as_bool() == Some(false) => Some(Event::Error(
             record["error"]
                 .as_str()
@@ -279,6 +378,8 @@ pub struct Sidebar {
     /// What the workbench shows now, added to each message (set by the app before sending).
     pub context: String,
     primed: bool,
+    /// An extension dialog the next message answers.
+    pub dialog: Option<Dialog>,
     session: Option<Session>,
     wake: Arc<Notify>,
     /// The launch used, for tests and the status line; `None` uses the real environment.
@@ -354,6 +455,15 @@ impl Sidebar {
                     self.push(Entry::Error(crate::protocol::safe_text(&error)));
                 }
             }
+            Event::Problem(error) => self.push(Entry::Error(crate::protocol::safe_text(&error))),
+            Event::Notice(text) => self.push(Entry::Note(crate::protocol::safe_text(&text))),
+            Event::Dialog(dialog) => {
+                self.push(Entry::Note(crate::protocol::safe_text(&dialog.question())));
+                // A newer dialog replaces an unanswered one, which is cancelled.
+                if let Some(old) = self.dialog.replace(dialog) {
+                    self.respond(&old, None);
+                }
+            }
             Event::Error(error) => {
                 self.busy = false;
                 self.push(Entry::Error(crate::protocol::safe_text(&error)));
@@ -362,6 +472,7 @@ impl Sidebar {
                 self.busy = false;
                 self.session = None;
                 self.primed = false;
+                self.dialog = None;
                 let detail = crate::protocol::safe_text(detail.trim());
                 self.push(Entry::Error(if detail.is_empty() {
                     "Pi stopped. Your next message starts it again.".into()
@@ -374,6 +485,7 @@ impl Sidebar {
 
     /// Ends the conversation; the next message starts a new Pi.
     pub fn reset(&mut self) {
+        self.dialog = None;
         self.session = None;
         self.primed = false;
         self.busy = false;
@@ -383,6 +495,12 @@ impl Sidebar {
     pub fn key(&mut self, key: KeyEvent, project: &Path) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
+            KeyCode::Esc if self.dialog.is_some() => {
+                if let Some(dialog) = self.dialog.take() {
+                    self.respond(&dialog, None);
+                    self.note("Cancelled the extension's question.");
+                }
+            }
             KeyCode::Esc if self.busy => self.stop(),
             KeyCode::Esc => self.focused = false,
             KeyCode::Tab | KeyCode::BackTab => self.switch(),
@@ -436,6 +554,12 @@ impl Sidebar {
         }
     }
 
+    fn respond(&self, dialog: &Dialog, answer: Option<&str>) {
+        if let Some(session) = &self.session {
+            let _ = session.send.send(dialog.response(answer).to_string());
+        }
+    }
+
     fn stop(&mut self) {
         if let Some(session) = &self.session {
             let _ = session.send.send(json!({"type": "abort"}).to_string());
@@ -447,6 +571,12 @@ impl Sidebar {
     pub fn submit(&mut self, project: &Path) {
         let text = self.input.trim().to_owned();
         if text.is_empty() {
+            return;
+        }
+        if let Some(dialog) = self.dialog.take() {
+            self.input.clear();
+            self.push(Entry::You(text.clone()));
+            self.respond(&dialog, Some(&text));
             return;
         }
         if self.busy {
@@ -803,8 +933,44 @@ mod tests {
             event(&tool),
             Some(Event::Tool("bash lu tickets list".into()))
         );
-        let end = json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"no key"}]});
-        assert_eq!(event(&end), Some(Event::Done(Some("no key".into()))));
+        let end = json!({"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"no key"}],"willRetry":true});
+        assert_eq!(event(&end), Some(Event::Problem("no key".into())));
+        assert_eq!(event(&json!({"type":"agent_end","messages":[]})), None);
+        let handled = json!({"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}});
+        assert_eq!(event(&handled), Some(Event::Done(None)));
+        let notify =
+            json!({"type":"extension_ui_request","id":"n","method":"notify","message":"blocked"});
+        assert_eq!(event(&notify), Some(Event::Notice("blocked".into())));
+        let select = json!({"type":"extension_ui_request","id":"u1","method":"select","title":"Allow?","options":["Allow","Block"]});
+        let Some(Event::Dialog(dialog)) = event(&select) else {
+            panic!()
+        };
+        assert_eq!(
+            dialog.response(Some("2")),
+            json!({"type":"extension_ui_response","id":"u1","value":"Block"})
+        );
+        assert_eq!(
+            dialog.response(Some("allow")),
+            json!({"type":"extension_ui_response","id":"u1","value":"Allow"})
+        );
+        assert_eq!(
+            dialog.response(None),
+            json!({"type":"extension_ui_response","id":"u1","cancelled":true})
+        );
+        let confirm = Dialog {
+            id: "c".into(),
+            method: "confirm".into(),
+            title: "Sure?".into(),
+            options: vec![],
+        };
+        assert_eq!(
+            confirm.response(Some("y")),
+            json!({"type":"extension_ui_response","id":"c","confirmed":true})
+        );
+        assert_eq!(
+            confirm.response(Some("no")),
+            json!({"type":"extension_ui_response","id":"c","confirmed":false})
+        );
         let refused = json!({"type":"response","success":false,"error":"busy"});
         assert_eq!(event(&refused), Some(Event::Error("busy".into())));
         assert_eq!(event(&json!({"type":"response","success":true})), None);
@@ -925,9 +1091,12 @@ mod tests {
         s.apply(Event::Delta("Hel".into()));
         s.apply(Event::Delta("lo".into()));
         assert_eq!(s.entries, vec![Entry::Agent("Hello".into())]);
-        s.apply(Event::Done(Some("rate limited".into())));
-        assert!(!s.busy);
+        // A failed run Pi will retry keeps the turn open; only agent_settled ends it.
+        s.apply(Event::Problem("rate limited".into()));
+        assert!(s.busy);
         assert_eq!(s.entries.last(), Some(&Entry::Error("rate limited".into())));
+        s.apply(Event::Done(None));
+        assert!(!s.busy);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -936,7 +1105,7 @@ mod tests {
         let script = dir.path().join("fake-pi.sh");
         std::fs::write(
             &script,
-            "#!/bin/sh\nwhile read line; do\n  printf '%s\\n' '{\"type\":\"response\",\"success\":true}'\n  printf '%s\\n' '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"pong\"}}'\n  printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[]}'\ndone\n",
+            "#!/bin/sh\nwhile read line; do\n  printf '%s\\n' '{\"type\":\"response\",\"success\":true}'\n  printf '%s\\n' '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"pong\"}}'\n  printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[]}'\n  printf '%s\\n' '{\"type\":\"agent_settled\",\"aborted\":false}'\ndone\n",
         )
         .unwrap();
         #[cfg(unix)]
@@ -971,6 +1140,62 @@ mod tests {
             s.entries.contains(&Entry::Agent("pong".into())),
             "{:?}",
             s.entries
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_extension_dialog_is_answered_from_the_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-pi.sh");
+        let answer = dir.path().join("answer.json");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nread prompt\nprintf '%s\\n' '{{\"type\":\"extension_ui_request\",\"id\":\"q1\",\"method\":\"confirm\",\"title\":\"Run it?\"}}'\nread reply\nprintf '%s' \"$reply\" > {}\nprintf '%s\\n' '{{\"type\":\"agent_settled\",\"aborted\":false}}'\nwhile read line; do :; done\n",
+                answer.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = Sidebar {
+            launch_override: Some(Launch {
+                program: script,
+                args: vec![],
+                env: [("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())].into(),
+                removed: vec![],
+            }),
+            ..Sidebar::default()
+        };
+        s.input = "go".into();
+        s.submit(dir.path());
+        let wake = s.waker();
+        for _ in 0..50 {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(100), wake.notified()).await;
+            s.drain();
+            if s.dialog.is_some() {
+                break;
+            }
+        }
+        assert!(s.dialog.is_some(), "{:?}", s.entries);
+        assert!(s.busy, "the turn stays open while the extension waits");
+        s.input = "y".into();
+        s.submit(dir.path());
+        for _ in 0..50 {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(100), wake.notified()).await;
+            s.drain();
+            if !s.busy {
+                break;
+            }
+        }
+        assert!(!s.busy);
+        let sent: Value = serde_json::from_str(&std::fs::read_to_string(&answer).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            json!({"type":"extension_ui_response","id":"q1","confirmed":true})
         );
     }
 

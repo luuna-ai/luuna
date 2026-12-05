@@ -300,6 +300,55 @@ impl Wrote {
 
 /// Writes `text` to `path` unless it is already there; never follows a link.
 pub fn write_file(path: &Path, text: &str, force: bool, dry_run: bool) -> std::io::Result<Wrote> {
+    write_file_under(path, None, text, force, dry_run)
+}
+
+/// Refuses a link at any folder between `base` and `path`: a `.pi/prompts` that links to a
+/// private folder must never be written through. Folders above `base` are the developer's own.
+fn no_links_below(base: &Path, path: &Path) -> std::io::Result<()> {
+    let relative = path.strip_prefix(base).map_err(|_| {
+        std::io::Error::other(format!("{} is outside {}", path.display(), base.display()))
+    })?;
+    let mut at = base.to_path_buf();
+    let parts: Vec<_> = relative.components().collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(std::io::Error::other(format!(
+                    "{} is a link or not a folder; Luuna does not write through links",
+                    at.display()
+                )))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// [`write_file`], also refusing links in the folders between `base` and `path`.
+pub fn write_file_under(
+    path: &Path,
+    base: Option<&Path>,
+    text: &str,
+    force: bool,
+    dry_run: bool,
+) -> std::io::Result<Wrote> {
+    if let Some(base) = base {
+        no_links_below(base, path)?;
+    }
+    write_file_checked(path, text, force, dry_run, base)
+}
+
+fn write_file_checked(
+    path: &Path,
+    text: &str,
+    force: bool,
+    dry_run: bool,
+    base: Option<&Path>,
+) -> std::io::Result<Wrote> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
             Err(std::io::Error::other(format!(
@@ -328,7 +377,11 @@ pub fn write_file(path: &Path, text: &str, force: bool, dry_run: bool) -> std::i
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, text)?;
+            // The folders just made, checked again before the file goes in.
+            if let Some(base) = base {
+                no_links_below(base, path)?;
+            }
+            replace(path, text)?;
             Ok(Wrote::Created)
         }
         Err(e) => Err(e),
@@ -834,8 +887,12 @@ pub async fn run_in(cwd: &Path, args: &[String], env: &Env) -> Outcome {
             let mut rows = Vec::new();
             for p in &prompts {
                 let path = folder.join(format!("{}.md", p.name));
-                match write_file(
+                // A project folder comes from the repository, so a link inside it is refused;
+                // the developer's own harness folders (--user) may be links they made.
+                let base = folder.starts_with(cwd).then_some(cwd);
+                match write_file_under(
                     &path,
+                    base,
                     &render(Some(harness), p),
                     flag("--force"),
                     flag("--dry-run"),
@@ -887,7 +944,7 @@ pub async fn run_in(cwd: &Path, args: &[String], env: &Env) -> Outcome {
                     .join("prompts")
                     .join(sub)
                     .join(format!("{}.md", p.name));
-                match write_file(&path, &render(None, p), flag("--force"), dry) {
+                match write_file_under(&path, Some(&root), &render(None, p), flag("--force"), dry) {
                     Ok(w) => rows.push((path.display().to_string(), w)),
                     Err(e) => return Outcome::fail(e.to_string()),
                 }
@@ -1123,6 +1180,32 @@ mod tests {
         std::os::unix::fs::symlink(&secret, &link).unwrap();
         assert!(write_file(&link, "x", true, false).is_err());
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_project_prompt_folder_that_links_elsewhere_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let private = dir.path().join("private-prompts");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(private.join("review-diff.md"), "mine").unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".pi")).unwrap();
+        std::os::unix::fs::symlink(&private, repo.join(".pi/prompts")).unwrap();
+        let out = run_in(&repo, &args("install pi review-diff --force"), &e).await;
+        assert_eq!(out.code, 1, "{}", out.stdout);
+        assert!(out.stderr.contains("link"), "{}", out.stderr);
+        assert_eq!(
+            std::fs::read_to_string(private.join("review-diff.md")).unwrap(),
+            "mine"
+        );
+        // The developer's own folder (--user) may be a link they made.
+        std::fs::create_dir_all(dir.path().join(".pi")).unwrap();
+        std::os::unix::fs::symlink(&private, dir.path().join(".pi/agent")).unwrap();
+        let user = run_in(&repo, &args("install pi write-tests --user"), &e).await;
+        assert_eq!(user.code, 0, "{}", user.stderr);
+        assert!(private.join("prompts/write-tests.md").is_file());
     }
 
     #[tokio::test]
