@@ -1287,6 +1287,7 @@ dependencies = [
  "crossterm",
  "getrandom 0.3.4",
  "libc",
+ "luuna-agent",
  "luuna-boards",
  "luuna-components",
  "luuna-engine-pi",
