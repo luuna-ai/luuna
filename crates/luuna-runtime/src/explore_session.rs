@@ -690,6 +690,7 @@ async fn explore(
             "repository_id": record.repository_id,
             "area": record.area,
             "pid": process.pid(),
+            "process_group": crate::pi_process_group(&process),
             "pi_version": process.version(),
             "tools": process.tools().declared,
             "omitted_tools": process.tools().omitted_json(),

@@ -971,16 +971,18 @@ pub async fn repair(
         .invalidate_reviewed_candidate(&id, &hash, &reason, false, false)
         .map_err(storage_error)?;
     let now = luuna_git_now();
-    record.superseded_by_repair = true;
-    record.superseded_reason = Some(reason.clone());
-    record.superseded_at = Some(now.clone());
-    state
+    // Only the superseded fields change, on the record as it stands now, so
+    // a poll that saved since this repair read it keeps what it saw.
+    record = state
         .store
         .lock()
         .map_err(internal)?
-        .update_publication(
-            &mut record,
-            Some((
+        .mark_publication_superseded(
+            &id,
+            &hash,
+            &reason,
+            &now,
+            (
                 "publication.repair_requested",
                 json!({
                     "candidate_hash": hash,
@@ -989,7 +991,7 @@ pub async fn repair(
                     "ci_failure": summary,
                     "reason": reason,
                 }),
-            )),
+            ),
         )
         .map_err(storage_error)?;
     let ci_failure = json!({
@@ -1867,6 +1869,10 @@ fn url_encode(text: &str) -> String {
 /// Refresh the CI and merge observations of every pull request. Observation
 /// never changes candidate evidence; a merge observed on every pull request
 /// makes the record `integrated` once.
+/// Refresh a publication's CI and merge observations from GitHub under the
+/// bounded timeouts, then apply them to the stored record as it stands after
+/// the calls (`Store::record_publication_observation`). `record` becomes that
+/// stored record.
 async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(), ApiError> {
     let settings = state.publication.clone();
     let now = luuna_git_now();
@@ -1875,8 +1881,9 @@ async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(),
         .as_deref()
         .map(|token| GitHub::new(&settings, token, settings.observe_timeout));
     let ids: Vec<String> = record.repositories.keys().cloned().collect();
+    let mut observed = BTreeMap::new();
     for repository_id in ids {
-        let mut repository = record.repositories[&repository_id].clone();
+        let repository = &record.repositories[&repository_id];
         let Some(pr) = repository.pull_request.clone() else {
             continue;
         };
@@ -1914,40 +1921,18 @@ async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(),
                     ..repository.merge.clone()
                 },
             ),
-            Some(Ok(github)) => observe_pull_request(github, &repository, &pr, &now).await,
+            Some(Ok(github)) => observe_pull_request(github, repository, &pr, &now).await,
         };
-        repository.ci = ci;
-        // A merge is final on GitHub; an observation failure never unsets it.
-        if repository.merge.merged && !merge.merged {
-            repository.merge.observed_at = merge.observed_at;
-            repository.merge.reason = merge.reason;
-        } else {
-            repository.merge = merge;
-        }
-        record.repositories.insert(repository_id, repository);
+        observed.insert(repository_id, (ci, merge));
     }
-    record.observed_at = Some(now.clone());
-    let integrated_now =
-        record.all_merged() && record.publication_state != PublicationState::Integrated;
-    if integrated_now {
-        record.publication_state = PublicationState::Integrated;
-        record.reason = None;
-    }
-    let event = integrated_now.then(|| {
-        (
-            "publication.integrated",
-            json!({
-                "observed_at": now,
-                "pull_requests": record.repositories.iter().map(|(id, r)| json!({"repository_id": id, "pull_request": r.pull_request, "merged_at": r.merge.merged_at, "merged_by": r.merge.merged_by})).collect::<Vec<_>>(),
-                "reason": "every pull request was observed merged on GitHub by a person; Luuna performed no merge",
-            }),
-        )
-    });
-    state
+    // The GitHub calls took seconds; another poll or a CI repair may have
+    // saved the record meanwhile. Storage re-reads it under its write lock and
+    // applies only what this poll observed.
+    *record = state
         .store
         .lock()
         .map_err(internal)?
-        .update_publication(record, event)
+        .record_publication_observation(&record.run_id, &record.candidate_hash, &observed, &now)
         .map_err(internal)?;
     Ok(())
 }

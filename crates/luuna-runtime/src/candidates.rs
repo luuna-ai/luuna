@@ -1228,7 +1228,7 @@ async fn pipeline(
         .event(
             id,
             "review.started",
-            json!({"reviewer_session":session,"candidate_hash":hash,"generation":evidence.validation_generation,"provider":provider,"model":model,"pid":process.pid(),"tools":process.tools().declared,"omitted_tools":process.tools().omitted_json(),"sandbox":sandbox_status}),
+            json!({"reviewer_session":session,"candidate_hash":hash,"generation":evidence.validation_generation,"provider":provider,"model":model,"pid":process.pid(),"process_group":crate::pi_process_group(&process),"tools":process.tools().declared,"omitted_tools":process.tools().omitted_json(),"sandbox":sandbox_status}),
         )
         .is_err()
     {

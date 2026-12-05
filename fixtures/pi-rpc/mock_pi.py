@@ -27,6 +27,14 @@ if "--fail-startup" in sys.argv:
 if "--stall-stdin" in sys.argv:
     time.sleep(60)
 
+if "--spawn-helper" in sys.argv:
+    # A long-running tool process (as `rg` or `fd` during a search), whose PID
+    # is written to the named file: stopping Pi must stop it too.
+    import subprocess
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    with open(sys.argv[sys.argv.index("--spawn-helper") + 1], "w") as pid_file:
+        pid_file.write(str(helper.pid))
+
 
 def send(value):
     print(json.dumps(value), flush=True)

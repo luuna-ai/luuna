@@ -1487,6 +1487,23 @@ async fn stream(
     Ok(Sse::new(records).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
 }
 
+/// The process tree a Pi session leads, as recorded in the event that starts
+/// it (`pi.spawned`, `review.started`, `explorer.started`), so startup
+/// recovery can stop the tools a hard-killed runtime left running, as it does
+/// for checks (`baselines::reap_orphaned_checks`).
+pub(crate) fn pi_process_group(process: &PiProcess) -> serde_json::Value {
+    process
+        .process_group()
+        .map(|group| {
+            json!(luuna_executor::ProcessGroup::capture(
+                group.pid,
+                group.marker.clone(),
+                group.contained_on_exit,
+            ))
+        })
+        .unwrap_or(serde_json::Value::Null)
+}
+
 async fn cancel(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1520,7 +1537,10 @@ async fn cancel(
     if run.state.is_terminal() {
         return Ok((StatusCode::OK, Json(run)));
     }
-    if run.state.cancellable_without_worker() {
+    // A `validating` run with no worker waits for the developer to start its
+    // checks; storage settles it when its candidate is still pending and
+    // refuses otherwise.
+    if run.state.cancellable_without_worker() || run.state == RunState::Validating {
         return store
             .cancel_idle_run(&id)
             .map(|run| (StatusCode::OK, Json(run)))
@@ -1632,7 +1652,7 @@ async fn run_worker(
         .event(
             &id,
             "pi.spawned",
-            json!({"pid":process.pid(),"pi_version":process.version(),"provider_credentials":crate::doctor::provider_keys().configured}),
+            json!({"pid":process.pid(),"process_group":pi_process_group(&process),"pi_version":process.version(),"provider_credentials":crate::doctor::provider_keys().configured}),
         )
         .is_err()
     {
