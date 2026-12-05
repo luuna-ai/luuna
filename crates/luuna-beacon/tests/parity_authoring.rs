@@ -1377,28 +1377,15 @@ fn emit_errors_match_go() {
 
 #[test]
 #[ignore = "requires Go 1.27 and the luuna-beacon reference clone; run with LUUNA_BEACON_REFERENCE=<clone> LUUNA_BEACON_GO=<go> cargo test -p luuna-beacon --locked --test parity_authoring -- --ignored"]
-fn emit_escapes_the_root_like_go() {
-    // GD27-GD31: committed content steers emit outside the project root;
+fn emit_overwrites_files_inside_the_root_like_go() {
     // GD34: an existing file inside the root but outside .luuna/ is
     // overwritten. Copied, so both sides write the same files; each side's
-    // whole temporary folder is compared.
+    // whole temporary folder is compared. GD27-GD32 (store fields, config
+    // targets or committed links that lead outside the root) are refused
+    // since RD100 and pinned without Go by authoring_api's rd100_* tests.
     let mut pair = Pair::nested();
     pair.step(Step::Init);
     pair.raw(write_file("notes.txt", b"the user's own notes\n"));
-    pair.step(create_with(CreatePrompt {
-        name: "dir-up".into(),
-        emit_dir: "../escaped-dir".into(),
-        ..Default::default()
-    }));
-    pair.step(create_with(CreatePrompt {
-        name: "as-up".into(),
-        emit_as: "../../escaped-as.md".into(),
-        ..Default::default()
-    }));
-    pair.step(create_with(CreatePrompt {
-        name: "../../escaped-name".into(),
-        ..Default::default()
-    }));
     pair.step(create_with(CreatePrompt {
         name: "inside".into(),
         emit_dir: ".".into(),
@@ -1407,70 +1394,9 @@ fn emit_escapes_the_root_like_go() {
         ..Default::default()
     }));
     pair.step(emit(emit_all()));
-    pair.compare_outside("prompt fields that leave the root");
+    pair.compare_outside("a prompt that names a file inside the root");
     let notes = fs::read_to_string(pair.lib_root.join("notes.txt")).expect("notes.txt");
     assert!(notes.contains("replaces the notes"), "GD34: {notes:?}");
-
-    let mut pair = Pair::nested();
-    pair.step(Step::Init);
-    pair.raw(write_file(
-        CONFIG,
-        b"project: luuna-beacon\nversion: \"1\"\ntargets:\n  out:\n    dir: ../escaped-target\n    tags: [esc]\n  main:\n    dir: agents\n    default: true\n",
-    ));
-    pair.step(create_with(CreatePrompt {
-        name: "tagged".into(),
-        tags: strings(&["esc"]),
-        ..Default::default()
-    }));
-    pair.step(emit(emit_all()));
-    pair.compare_outside("a config target that leaves the root");
-
-    let mut pair = Pair::nested();
-    pair.step(Step::Init);
-    pair.raw(write_file(
-        CONFIG,
-        b"emitDir: ../legacy-up\nemitDirByTag:\n  t: ../legacy-tag\n",
-    ));
-    pair.step(create("plain", &[("Task", "x")]));
-    pair.step(create_with(CreatePrompt {
-        name: "tagged".into(),
-        tags: strings(&["t"]),
-        ..Default::default()
-    }));
-    pair.step(emit(emit_all()));
-    pair.compare_outside("legacy keys that leave the root");
-}
-
-#[test]
-#[ignore = "requires Go 1.27 and the luuna-beacon reference clone; run with LUUNA_BEACON_REFERENCE=<clone> LUUNA_BEACON_GO=<go> cargo test -p luuna-beacon --locked --test parity_authoring -- --ignored"]
-fn emit_follows_committed_symlinks_like_go() {
-    // GD32: emit writes through a linked folder and a linked file, and
-    // --check reads through them.
-    let mut pair = Pair::nested();
-    pair.step(Step::Init);
-    pair.raw(mkdir("../linked-dir"));
-    pair.raw(symlink_step("agents", "../linked-dir"));
-    pair.raw(write_file("../linked-file.md", b"before\n"));
-    pair.raw(mkdir("out"));
-    pair.raw(symlink_step("out/b.md", "../../linked-file.md"));
-    pair.step(create("a", &[("Task", "through a linked folder")]));
-    pair.step(create_with(CreatePrompt {
-        name: "b".into(),
-        emit_dir: "out".into(),
-        sections: vec![sec("Task", "through a linked file")],
-        ..Default::default()
-    }));
-    let mut check = emit_all();
-    check.check = true;
-    pair.step(emit(check));
-    pair.step(emit(emit_all()));
-    pair.compare_outside("emit through committed links");
-    let mut check = emit_all();
-    check.check = true;
-    let seen = pair.step(emit(check));
-    assert_eq!(seen.code, 0, "--check reads through the links");
-    pair.step(emit(emit_all()));
-    pair.compare_outside("a second emit through the links");
 }
 
 // ---- import -------------------------------------------------------------------

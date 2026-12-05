@@ -641,6 +641,8 @@ fn variant_name(error: &luuna_beacon::AuthoringError) -> &'static str {
         E::ImportFrontmatterNameDiffers(_) => "ImportFrontmatterNameDiffers",
         E::ImportReadBack(_) => "ImportReadBack",
         E::EmitIntoStore(_) => "EmitIntoStore",
+        E::EmitOutsideProject(_) => "EmitOutsideProject",
+        E::EmitThroughSymlink(_, _) => "EmitThroughSymlink",
         E::PinRecordKeyUnknown(_, _) => "PinRecordKeyUnknown",
         E::PinRecordKeyRepeated(_, _) => "PinRecordKeyRepeated",
     }
@@ -724,6 +726,14 @@ fn authoring_errors_display_go_messages() {
             "refused: emit would overwrite /project/.luuna/beacon/prompts.jsonl inside .luuna/ with a rendered prompt; nothing was written",
         ),
         (
+            E::EmitOutsideProject("/escaped.md".into()),
+            "refused: emit would write /escaped.md outside the project root; a prompt's name, emitAs or emitDir and a config target must stay inside it; nothing was written",
+        ),
+        (
+            E::EmitThroughSymlink("/project/agents/a.md".into(), "/project/agents".into()),
+            "refused: emit would write /project/agents/a.md through the symbolic link /project/agents; nothing was written",
+        ),
+        (
             E::PinRecordKeyUnknown("p1".into(), "sections.0.extra".into()),
             "refused: the current record of \"p1\" holds the key \"sections.0.extra\" that the Go tool does not read, and the new version would drop it; prompts.jsonl was not changed",
         ),
@@ -740,7 +750,7 @@ fn authoring_errors_display_go_messages() {
         assert!(matches!(wrapped, BeaconError::Authoring(_)));
         assert_eq!(wrapped.to_string(), expected, "through BeaconError");
     }
-    assert_eq!(seen.len(), 25, "every one of the 25 variants");
+    assert_eq!(seen.len(), 27, "every one of the 27 variants");
 }
 
 #[test]
@@ -1687,6 +1697,193 @@ fn symlink_into(root: &Path, target: &str, link: &str) {
 
 #[cfg(not(unix))]
 fn symlink_into(_root: &Path, _target: &str, _link: &str) {}
+
+// ---- RD100: emit stays inside the project -------------------------------------
+
+/// A project at `<tempdir>/project`, so a write that escapes the root would
+/// land in the test's own temporary folder, where the test can see it.
+fn nested_project() -> (TempDir, PathBuf, PathBuf, Beacon) {
+    let dir = tempfile::tempdir().expect("create a temporary folder");
+    let top = dir.path().canonicalize().expect("canonical folder");
+    let root = top.join("project");
+    fs::create_dir(&root).expect("create the project root");
+    let beacon = fixed_beacon(&root);
+    beacon.init().expect("init");
+    (dir, top, root, beacon)
+}
+
+fn outside(path: &str) -> String {
+    format!(
+        "refused: emit would write {path} outside the project root; a prompt's name, emitAs or emitDir and a config target must stay inside it; nothing was written"
+    )
+}
+
+/// Every mode of emit refuses the call, and the whole temporary folder
+/// (inside and outside the root) is unchanged.
+fn refused_in_every_mode(top: &Path, beacon: &Beacon, name: &str, expected: &str) {
+    let mut check = emit_one(name);
+    check.check = true;
+    let mut dry = emit_one(name);
+    dry.dry_run = true;
+    let mut forced = emit_one(name);
+    forced.force = true;
+    for (mode, options) in [
+        ("by name", emit_one(name)),
+        ("--all", emit_all()),
+        ("--force", forced),
+        ("--check", check),
+        ("--dry-run", dry),
+    ] {
+        assert_refused(top, &format!("{name} {mode}"), expected, || {
+            beacon.emit(&options)
+        });
+    }
+}
+
+#[test]
+fn rd100_emit_refuses_prompt_fields_that_leave_the_root() {
+    // GD27-GD29: emitDir, emitAs and a prompt name with '..' come from the
+    // committed store, so they must not steer a write outside the project.
+    for (label, input, escaped) in [
+        (
+            "emitDir",
+            luuna_beacon::CreatePrompt {
+                emit_dir: "../escaped-dir".into(),
+                ..named("dir-up")
+            },
+            "../escaped-dir/dir-up.md",
+        ),
+        (
+            "emitAs",
+            luuna_beacon::CreatePrompt {
+                emit_as: "../../escaped-as.md".into(),
+                ..named("as-up")
+            },
+            "agents/../../escaped-as.md",
+        ),
+        (
+            "name",
+            named("../../escaped-name"),
+            "agents/../../escaped-name.md",
+        ),
+        (
+            "emitDir hidden in a subfolder",
+            luuna_beacon::CreatePrompt {
+                emit_dir: "agents/../../escaped-deep".into(),
+                ..named("deep-up")
+            },
+            "../escaped-deep/deep-up.md",
+        ),
+    ] {
+        let (_dir, top, root, beacon) = nested_project();
+        let name = input.name.clone();
+        create(&beacon, input);
+        let shown = gopath_like(&root, escaped);
+        refused_in_every_mode(&top, &beacon, &name, &outside(&shown));
+        assert!(!top.join("escaped-dir").exists(), "{label}");
+    }
+}
+
+/// The path emit reports for `relative`, taken from the root and cleaned.
+fn gopath_like(root: &Path, relative: &str) -> String {
+    let mut path = root.to_path_buf();
+    for part in relative.split('/') {
+        if part == ".." {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn rd100_emit_refuses_config_targets_that_leave_the_root() {
+    // GD30, GD31: a config target's dir and the legacy keys are repo content.
+    for config in [
+        &b"project: luuna-beacon\nversion: \"1\"\ntargets:\n  out:\n    dir: ../escaped-target\n    tags: [esc]\n  main:\n    dir: agents\n    default: true\n"[..],
+        &b"emitDir: ../escaped-target\nemitDirByTag:\n  esc: ../escaped-target\n"[..],
+    ] {
+        let (_dir, top, root, beacon) = nested_project();
+        write_config(&root, config);
+        create(
+            &beacon,
+            luuna_beacon::CreatePrompt {
+                tags: vec!["esc".into()],
+                ..named("tagged")
+            },
+        );
+        let shown = gopath_like(&root, "../escaped-target/tagged.md");
+        refused_in_every_mode(&top, &beacon, "tagged", &outside(&shown));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rd100_emit_refuses_to_write_or_read_through_committed_links() {
+    // GD32: a linked folder or a linked file on the emit path.
+    let (_dir, top, root, beacon) = nested_project();
+    fs::create_dir(top.join("linked-dir")).unwrap();
+    std::os::unix::fs::symlink(top.join("linked-dir"), root.join("agents")).unwrap();
+    create(&beacon, named("a"));
+    let shown = root.join("agents/a.md").to_string_lossy().into_owned();
+    let link = root.join("agents").to_string_lossy().into_owned();
+    refused_in_every_mode(
+        &top,
+        &beacon,
+        "a",
+        &format!("refused: emit would write {shown} through the symbolic link {link}; nothing was written"),
+    );
+
+    let (_dir, top, root, beacon) = nested_project();
+    fs::write(top.join("linked-file.md"), b"before\n").unwrap();
+    fs::create_dir(root.join("out")).unwrap();
+    std::os::unix::fs::symlink(top.join("linked-file.md"), root.join("out/b.md")).unwrap();
+    create(
+        &beacon,
+        luuna_beacon::CreatePrompt {
+            emit_dir: "out".into(),
+            ..named("b")
+        },
+    );
+    let shown = root.join("out/b.md").to_string_lossy().into_owned();
+    refused_in_every_mode(
+        &top,
+        &beacon,
+        "b",
+        &format!("refused: emit would write {shown} through the symbolic link {shown}; nothing was written"),
+    );
+    assert_eq!(fs::read(top.join("linked-file.md")).unwrap(), b"before\n");
+}
+
+#[test]
+fn rd100_emit_keeps_ordinary_targets_and_the_users_own_paths() {
+    // Subfolders, '.', and a '..' that stays inside are still written; --out
+    // and --out-dir are the user's own choice and are not limited.
+    let (_dir, top, root, beacon) = nested_project();
+    create(
+        &beacon,
+        luuna_beacon::CreatePrompt {
+            emit_dir: "agents/../docs".into(),
+            emit_as: "sub/p.md".into(),
+            ..named("p")
+        },
+    );
+    create(
+        &beacon,
+        luuna_beacon::CreatePrompt {
+            emit_dir: ".".into(),
+            ..named("q")
+        },
+    );
+    emitted(beacon.emit(&emit_all()).expect("inside the root"));
+    assert!(root.join("docs/sub/p.md").is_file());
+    assert!(root.join("q.md").is_file());
+    let mut options = emit_one("q");
+    options.out = Some(top.join("chosen.md").to_string_lossy().into_owned());
+    beacon.emit(&options).expect("--out outside the root");
+    assert!(top.join("chosen.md").is_file());
+}
 
 // ---- A8: pin and unpin --------------------------------------------------------
 

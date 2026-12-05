@@ -1558,7 +1558,7 @@ async fn keep_tail(mut stream: impl AsyncRead + Unpin, window: Arc<Mutex<Vec<u8>
 /// The end of a diagnostic stream as one line: redacted as a whole, control
 /// characters removed, then cut to its last `STDERR_TAIL_BYTES`.
 pub fn diagnostic_tail(window: &[u8], known: &[String]) -> String {
-    let text = redact_diagnostics(&String::from_utf8_lossy(window), known);
+    let text = luuna_secrets::redact(&String::from_utf8_lossy(window), known);
     let line: String = text
         .lines()
         .map(str::trim)
@@ -1576,86 +1576,6 @@ pub fn diagnostic_tail(window: &[u8], known: &[String]) -> String {
         start += 1;
     }
     format!("…{}", &line[start..])
-}
-
-/// Best-effort removal of credentials from diagnostic text before it becomes
-/// part of a durable failure reason: the configured provider key values
-/// (longest first), URL userinfo, bearer and well-known API token shapes, and
-/// the values of secret-named assignments (`api_key=…`, `"token": "…"`).
-pub fn redact_diagnostics(text: &str, known: &[String]) -> String {
-    let mut values: Vec<&str> = known
-        .iter()
-        .map(String::as_str)
-        .filter(|value| !value.is_empty())
-        .collect();
-    values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    values.dedup();
-    let mut text = text.to_owned();
-    for value in values {
-        text = text.replace(value, "[redacted credential]");
-    }
-    let mut output = String::with_capacity(text.len());
-    let mut after_bearer = false;
-    for piece in text.split_inclusive(char::is_whitespace) {
-        let word = piece.trim_end_matches(char::is_whitespace);
-        output.push_str(&redact_word(word, after_bearer));
-        output.push_str(&piece[word.len()..]);
-        if !word.is_empty() {
-            after_bearer = word.eq_ignore_ascii_case("bearer");
-        }
-    }
-    output
-}
-
-fn redact_word(word: &str, after_bearer: bool) -> String {
-    const TOKEN_PREFIXES: [&str; 10] = [
-        "sk-",
-        "AKIA",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "AIza",
-    ];
-    const SECRET_NAMES: [&str; 6] = ["key", "secret", "password", "passwd", "token", "credential"];
-    let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
-    if after_bearer && core.len() >= 8 {
-        return word.replacen(core, "[redacted token]", 1);
-    }
-    if let Some(scheme) = word.find("://") {
-        let rest = &word[scheme + 3..];
-        let host = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        if let Some(at) = rest[..host].rfind('@') {
-            return format!("{}[redacted userinfo]{}", &word[..scheme + 3], &rest[at..]);
-        }
-        return word.to_owned();
-    }
-    let token_like = |text: &str| {
-        TOKEN_PREFIXES.iter().any(|prefix| {
-            text.strip_prefix(prefix).is_some_and(|rest| {
-                rest.len() >= 16
-                    && rest
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            })
-        })
-    };
-    if token_like(core) {
-        return word.replacen(core, "[redacted token]", 1);
-    }
-    if let Some(separator) = word.find(['=', ':']) {
-        let name = word[..separator]
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-            .to_ascii_lowercase();
-        let value = word[separator + 1..].trim_matches(|c: char| c == '"' || c == '\'' || c == ',');
-        if value.len() >= 8 && SECRET_NAMES.iter().any(|secret| name.ends_with(secret)) {
-            return format!("{}[redacted]", &word[..=separator]);
-        }
-    }
-    word.to_owned()
 }
 
 fn private_directory(path: &std::path::Path) -> Result<(), std::io::Error> {
@@ -1852,7 +1772,7 @@ mod tests {
         let selected = openai_oauth_at(&path).unwrap();
         assert_eq!(selected, grant);
         let known = ["access", "refresh"].map(|name| selected[name].as_str().unwrap().to_owned());
-        let redacted = redact_diagnostics("fixture-access-value fixture-refresh-value", &known);
+        let redacted = luuna_secrets::redact("fixture-access-value fixture-refresh-value", &known);
         assert!(!redacted.contains("fixture-access-value"));
         assert!(!redacted.contains("fixture-refresh-value"));
         std::fs::write(&path, r#"{"openai":{"type":"api_key","key":"unrelated"}}"#).unwrap();
