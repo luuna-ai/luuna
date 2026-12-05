@@ -4,6 +4,7 @@
 
 - [Current architecture](CURRENT-ARCHITECTURE.md): the technical baseline that governs new work.
 - [Decision records](decisions/): every accepted architecture decision (ADR). A later ADR wins over an earlier one.
+- [App agent protocol](APP-AGENT-PROTOCOL.md): the Unix-socket protocol local apps use to reach the runtime's app agent host (ADR 0102).
 - [Components](COMPONENTS.md): Missions, Atlas, Beacon and Intent behind `lu tickets`, `lu memory`, `lu prompts` and `lu intent`.
 
 ## Install and package
