@@ -282,6 +282,18 @@ fn assigned_value(value: &str) -> bool {
     value.len() >= 8 && !value.chars().any(char::is_whitespace) && !looks_like_placeholder(value)
 }
 
+/// `Bearer <value>` with any literal of 8 or more characters, whatever its
+/// mix of characters: the looser bearer rule [`redact`] adds, as Pi's old
+/// diagnostic redactor had (`Bearer abcdefghijklmnop`).
+fn bearer_value(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.match_indices("bearer ").any(|(at, _)| {
+        let boundary = at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric();
+        let value = literal_value(line[at + "bearer ".len()..].trim_start());
+        boundary && value.len() >= 8 && !looks_like_placeholder(value)
+    })
+}
+
 /// The rule one line violates, if any. `known` holds exact credential
 /// values this runtime was configured with; their presence is reported by
 /// rule only.
@@ -381,7 +393,10 @@ pub fn redact(text: &str, known: &[String]) -> String {
     let output = output
         .split('\n')
         .map(|line| {
-            if line_finding(line, &[]).is_some() || secret_assignment(line, assigned_value) {
+            if line_finding(line, &[]).is_some()
+                || secret_assignment(line, assigned_value)
+                || bearer_value(line)
+            {
                 "[redacted token-like line]"
             } else {
                 line
@@ -571,6 +586,7 @@ mod tests {
             "password=hunter22",
             "client_secret=abcdefgh123",
             "password=CorrectHorseBatteryStaple",
+            "request failed: Bearer abcdefghijklmnop rejected",
             "Error: login failed with {\"token\": \"abcdefgh\"}",
         ] {
             assert_eq!(
