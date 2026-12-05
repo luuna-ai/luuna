@@ -1163,3 +1163,25 @@ async fn a_reopen_applies_its_limits_to_the_next_model_call() {
         seen[1].body
     );
 }
+
+/// A connection superseded by a later `open` of the same conversation can't commit work that
+/// no driver would run: its submit is `busy` until it opens the conversation again.
+#[tokio::test]
+async fn a_superseded_connection_cannot_start_work_until_it_reopens() {
+    let fixture = Fixture::new("test-app");
+    let engine = FakeEngine::new(vec![Script::Body(text_reply("done"))]);
+    let host = fixture.host(engine.clone());
+    let (mut first, mut first_events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut first, None, &[]));
+    let (mut second, _second_events) = hello(&host, &fixture.token, &KEY);
+    open(&host, &mut second, Some(&id), &[]);
+    let error = host
+        .submit(&first, &id, "r1", &content("q"))
+        .expect_err("the superseded connection is refused");
+    assert_eq!(error.code.as_str(), "busy");
+    assert!(query(&fixture.paths, "SELECT id FROM turns").is_empty());
+    open(&host, &mut first, Some(&id), &[]);
+    submit(&host, &first, &id, "r1", "q");
+    until(&mut first_events, "turn_finished").await;
+    assert_eq!(engine.calls(), 1);
+}

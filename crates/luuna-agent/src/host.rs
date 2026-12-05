@@ -692,6 +692,25 @@ impl Host {
             .ok_or_else(|| AgentError::not_found("open the conversation on this connection first"))
     }
 
+    /// Like `opened`, for requests that start work: the conversation's events must go to this
+    /// connection. When another connection opened it since, the request is refused with `busy`
+    /// before anything is committed, so no accepted work waits on a connection that will never
+    /// drive it. Opening the conversation again binds it back.
+    fn bound_here(
+        &self,
+        session: &Session,
+        conversation_id: &str,
+    ) -> Result<Arc<Params>, AgentError> {
+        let params = self.opened(session, conversation_id)?;
+        if !self.inner.bound_to(conversation_id, session.id) {
+            return Err(AgentError::new(
+                Code::Busy,
+                "another connection opened this conversation; open it again on this one",
+            ));
+        }
+        Ok(params)
+    }
+
     /// `submit`: commits the turn and the user entry, then answers `accepted`.
     pub fn submit(
         &self,
@@ -700,7 +719,7 @@ impl Host {
         request_id: &str,
         content: &RawValue,
     ) -> Result<(String, Option<Start>), AgentError> {
-        let params = self.opened(session, conversation_id)?;
+        let params = self.bound_here(session, conversation_id)?;
         if request_id.trim().is_empty() || request_id.len() > 200 {
             return Err(AgentError::bad_request(
                 "request_id must be 1 to 200 characters",
@@ -738,7 +757,7 @@ impl Host {
         content: &RawValue,
         is_error: bool,
     ) -> Result<(String, Option<Start>), AgentError> {
-        let params = self.opened(session, conversation_id)?;
+        let params = self.bound_here(session, conversation_id)?;
         check_content(content, TOOL_RESULT_BLOCK_TYPES, false)?;
         let mut journal = self.journal();
         let step = journal

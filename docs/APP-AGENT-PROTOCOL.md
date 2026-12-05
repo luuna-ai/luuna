@@ -122,7 +122,7 @@ Phase 1: Anthropic Messages API, non-streaming (`POST https://api.anthropic.com/
 
 ## Error codes
 
-`unauthorized`, `protocol_unsupported`, `unknown_type`, `bad_request`, `not_found`, `tool_not_allowed`, `profile_invalid`, `seal_key_mismatch`, `context_changed`, `busy` (a turn is already running in that conversation), `model_retry_exhausted`, `provider_error`, `tool_limit` (A2), `stopped` (A3), `internal`.
+`unauthorized`, `protocol_unsupported`, `unknown_type`, `bad_request`, `not_found`, `tool_not_allowed`, `profile_invalid`, `seal_key_mismatch`, `context_changed`, `busy` (a turn is already running in that conversation, or, for `submit` and `tool_result`, another connection opened the conversation since this one did; opening it again binds it back), `model_retry_exhausted`, `provider_error`, `tool_limit` (A2), `stopped` (A3), `internal`.
 
 Codes a `turn_failed` event can carry: `model_retry_exhausted`, `provider_error`, `tool_limit`, `stopped` and `internal`.
 
