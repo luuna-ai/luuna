@@ -127,7 +127,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
     }
     let shortcut = match key.code {
         KeyCode::Char('9') => Some(Screen::Config),
-        KeyCode::F(12) => Some(Screen::Intent),
+        KeyCode::Char('8') => Some(Screen::Intent),
         KeyCode::F(1) => Some(Screen::Help),
         KeyCode::F(2) => Some(Screen::Commands),
         KeyCode::F(3) => Some(Screen::Project),

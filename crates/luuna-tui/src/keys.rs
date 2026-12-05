@@ -44,12 +44,7 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("memory", "f6", &["f6", "5"], "Expert memory"),
     ("prompts", "f7", &["f7", "6"], "Prompts"),
     ("runs", "f8", &["f8", "7"], "Runs"),
-    (
-        "intent",
-        "f12",
-        &["f12", "8"],
-        "Intent: why the project exists",
-    ),
+    ("intent", "8", &["8"], "Intent: why the project exists"),
     (
         "config",
         "9",
