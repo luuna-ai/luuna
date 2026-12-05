@@ -1216,10 +1216,12 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "axum",
+ "base64",
  "chrono",
  "constant_time_eq",
  "fs2",
  "libc",
+ "luuna-agent",
  "luuna-beacon",
  "luuna-components",
  "luuna-discovery",

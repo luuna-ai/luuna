@@ -266,6 +266,7 @@ fn restrict_to_owner(directory: &std::path::Path) -> Result<(), Box<dyn std::err
 
 mod agent_files;
 mod agent_sandbox;
+pub mod app_agent;
 mod audit;
 mod baselines;
 mod candidates;
