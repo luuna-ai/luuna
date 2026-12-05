@@ -37,7 +37,7 @@ pub(super) fn plan_rewrite(store: &Store) -> Result<()> {
             }
         }
         if let Some(first) = ids.insert(plan.id.clone(), n) {
-            return Err(refusal(format!("Refusing to rewrite {}: line {n} repeats the id \"{}\" of line {first}, and rewriting the file would drop the earlier record. Nothing was written.",path.display(),plan.id)));
+            return Err(refusal(format!("Refusing to rewrite {}: line {n} repeats the id \"{}\" of line {first}, and rewriting the file would drop the earlier record. Nothing was written. Run `lu tickets doctor --fix` to keep the newest copy.",path.display(),plan.id)));
         }
     }
     Ok(())

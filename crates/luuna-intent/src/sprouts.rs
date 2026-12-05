@@ -406,6 +406,7 @@ pub fn file_sprout(paths: &RootsPaths, input: SproutInput<'_>) -> RootsResult<Sp
             decided_at: None,
             decision_reason: None,
             endorses: None,
+            extra: Default::default(),
         };
         let file = canonical_node_dir(paths, &node).join(prose_file_name(NodeKind::Sprout));
         agent_write_exclusive(paths, &file, text.as_bytes())?;

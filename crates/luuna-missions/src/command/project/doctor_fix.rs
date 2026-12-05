@@ -17,9 +17,11 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+/// One object per id, at the position of the id's first line, holding the
+/// record with the newest `updatedAt` (see [`doctor::replaces`]).
 fn dedup(lines: &[Line]) -> (Vec<Object>, usize) {
-    let mut result = Vec::new();
-    let mut positions = HashMap::new();
+    let mut result: Vec<Object> = Vec::new();
+    let mut positions: HashMap<&str, usize> = HashMap::new();
     let mut parsed = 0;
     for line in lines {
         if line.error.is_some() {
@@ -33,7 +35,12 @@ fn dedup(lines: &[Line]) -> (Vec<Object>, usize) {
             continue;
         };
         if let Some(&i) = positions.get(id) {
-            result[i] = object.clone();
+            if doctor::replaces(
+                string(object.get("updatedAt")),
+                string(result[i].get("updatedAt")),
+            ) {
+                result[i] = object.clone();
+            }
         } else {
             positions.insert(id, result.len());
             result.push(object.clone());
@@ -345,18 +352,13 @@ fn raw_problem(raw: &[u8]) -> Option<String> {
 }
 fn guard(path: &Path, bytes: &[u8], loss_hints: &[(String, String)]) -> Result<(), Failure> {
     let rows = doctor::lines(bytes);
-    let mut last = HashMap::new();
-    for line in &rows {
-        if let Some(id) = doctor::text(doctor::field(line.parsed.as_ref(), "id")) {
-            last.insert(id.to_owned(), line.number);
-        }
-    }
+    let kept = doctor::winners(&rows);
     for line in rows {
         if line.error.is_some() {
             continue;
         }
         if let Some(id) = doctor::text(doctor::field(line.parsed.as_ref(), "id")) {
-            if last[id] != line.number {
+            if kept[id] != line.number {
                 continue;
             }
         }
@@ -377,6 +379,41 @@ fn guard(path: &Path, bytes: &[u8], loss_hints: &[(String, String)]) -> Result<(
         }
     }
     Ok(())
+}
+/// Deduplicate plans.jsonl by keeping, for each id, the line with the newest
+/// `updatedAt`. Lines are kept byte for byte (never re-encoded), and lines
+/// without a readable id are left in place, so nothing but the stale copies a
+/// union merge left behind is removed.
+fn plan_dedup(store: &Store) -> Result<Operation, Failure> {
+    let before = doctor::read_optional(&store.path(DataFile::Plans))?;
+    let rows = doctor::lines(before.as_deref().unwrap_or_default());
+    let kept = doctor::winners(&rows);
+    let mut bytes = Vec::new();
+    let mut dropped = 0;
+    for row in &rows {
+        let id = row
+            .error
+            .is_none()
+            .then(|| doctor::text(doctor::field(row.parsed.as_ref(), "id")))
+            .flatten();
+        if id.is_some_and(|id| kept[id] != row.number) {
+            dropped += 1;
+            continue;
+        }
+        bytes.extend_from_slice(&row.raw);
+        bytes.push(b'\n');
+    }
+    let (after, fixed) = if dropped == 0 {
+        (None, None)
+    } else {
+        (Some(bytes), Some("Deduplicated plans.jsonl".to_owned()))
+    };
+    Ok(Operation::File {
+        kind: DataFile::Plans,
+        before,
+        after,
+        fixed,
+    })
 }
 fn plan(store: &Store, checks: &[Check]) -> Result<Vec<Operation>, Failure> {
     let kinds = [DataFile::Issues, DataFile::Templates];
@@ -451,6 +488,7 @@ fn plan(store: &Store, checks: &[Check]) -> Result<Vec<Operation>, Failure> {
                         work[i] = Some(bytes);
                     }
                 }
+                ops.push(plan_dedup(store)?);
             }
             "referential-integrity"
             | "bidirectional-consistency"
@@ -833,5 +871,73 @@ mod tests {
                 assert_eq!(run(t.path(), true).0, 0);
             }
         }
+    }
+    #[test]
+    fn fix_keeps_the_newest_issue_so_a_stale_open_copy_cannot_reopen_it() {
+        let t = fixture();
+        let path = t.path().join(".luuna/missions/issues.jsonl");
+        let closed = br#"{"id":"t","title":"T","status":"closed","type":"task","priority":2,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-03T00:00:00.000Z","closedAt":"2026-01-03T00:00:00.000Z"}
+"#;
+        let stale = br#"{"id":"t","title":"T","status":"open","type":"task","priority":2,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-02T00:00:00.000Z"}
+"#;
+        fs::write(&path, [closed.as_slice(), stale].concat()).unwrap();
+        let (code, payload) = run(t.path(), true);
+        assert_eq!(code, 0);
+        assert_eq!(
+            payload["fixed"],
+            serde_json::json!(["Deduplicated issues.jsonl"])
+        );
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after.lines().count(), 1);
+        assert!(after.contains(r#""status":"closed""#));
+    }
+    #[test]
+    fn fix_deduplicates_plans_by_newest_update_and_keeps_bytes() {
+        let t = fixture();
+        let path = t.path().join(".luuna/missions/plans.jsonl");
+        let other = b"{\"id\":\"pl-b\",\"zz\":1,\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}\n";
+        let newer = b"{\"id\":\"pl-a\",\"children\":[\"x\",\"y\"],\"updatedAt\":\"2026-01-02T00:00:00.000Z\"}\n";
+        let older =
+            b"{\"id\":\"pl-a\",\"children\":[\"x\"],\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}\n";
+        fs::write(&path, [other.as_slice(), newer, older].concat()).unwrap();
+        let (code, report) = run(t.path(), false);
+        assert_eq!(code, 0);
+        assert_eq!(
+            super::super::doctor::tests::status(&report, "duplicate-ids"),
+            "warn"
+        );
+        let (code, payload) = run(t.path(), true);
+        assert_eq!(code, 0);
+        assert_eq!(
+            payload["fixed"],
+            serde_json::json!(["Deduplicated plans.jsonl"])
+        );
+        assert_eq!(fs::read(&path).unwrap(), [other.as_slice(), newer].concat());
+        assert_eq!(
+            super::super::doctor::tests::status(&payload, "duplicate-ids"),
+            "pass"
+        );
+    }
+    #[test]
+    fn newest_stamp_wins_and_ties_keep_the_later_line() {
+        use super::super::doctor::replaces;
+        assert!(replaces(
+            "2026-01-02T00:00:00.000Z",
+            "2026-01-01T00:00:00.000Z"
+        ));
+        assert!(!replaces(
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-02T00:00:00.000Z"
+        ));
+        assert!(replaces(
+            "2026-01-01T01:00:00+00:00",
+            "2026-01-01T00:30:00.000Z"
+        ));
+        assert!(!replaces(
+            "2026-01-01T01:00:00+02:00",
+            "2026-01-01T00:30:00.000Z"
+        ));
+        assert!(replaces("u", "u"));
+        assert!(replaces("", ""));
     }
 }

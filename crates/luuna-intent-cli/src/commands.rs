@@ -451,6 +451,7 @@ fn add_edge(
             proposed_by: None,
             proposal: None,
             created_at: iso_now(),
+            extra: Default::default(),
         };
         graph.edges.push(edge.clone());
         let composted = if rel == EdgeRel::Replaces {

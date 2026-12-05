@@ -2599,22 +2599,54 @@ pub fn check_retained_ids<'a>(
     }
     Ok(())
 }
-/// Resolve a Go-style ID without the foundation helper's recursive Text call.
-/// Truthy non-string IDs remain readable; only Go's mx-prefixed lookup matches.
+/// Resolve a Go-style ID to the one line that holds it, for commands that
+/// change a record in place. After a union merge the same id can sit on two
+/// lines; changing only one of them would leave the other steering agents, so
+/// this refuses and names the way out.
 pub fn resolve_record_id(records: &[Record], id: &str) -> crate::Result<usize> {
+    let all = resolve_record_indices(records, id)?;
+    if let [index] = all.as_slice() {
+        return Ok(*index);
+    }
+    let full = text(records[all[0]].get("id"));
+    let tick = char::from(96);
+    Err(crate::AtlasError::Message(format!(
+        "Record \"{full}\" appears {} times in this domain, usually after a Git merge, so it is unclear which copy to change. Nothing was written. Run {tick}lu memory doctor{tick} to see repeated ids; {tick}lu memory delete {full}{tick} removes every copy.",
+        all.len()
+    )))
+}
+/// Every line holding the record that a Go-style ID resolves to, in file
+/// order. Delete, archive and compact act on all of them, so a copy left by a
+/// union merge cannot survive. Truthy non-string IDs remain readable; only
+/// Go's mx-prefixed lookup matches, without the foundation helper's recursive
+/// Text call.
+pub fn resolve_record_indices(records: &[Record], id: &str) -> crate::Result<Vec<usize>> {
     let hash = id.strip_prefix("mx-").unwrap_or(id);
     let wanted = format!("mx-{hash}");
-    if let Some(index) = records.iter().position(|r| text(r.get("id")) == wanted) {
-        return Ok(index);
+    let same = |full: &str| -> Vec<usize> {
+        records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| text(r.get("id")) == full)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let exact = same(&wanted);
+    if !exact.is_empty() {
+        return Ok(exact);
     }
-    let matches: Vec<_> = records
+    let mut matches: Vec<_> = records
         .iter()
         .enumerate()
         .map(|(index, r)| (index, text(r.get("id"))))
         .filter(|(_, value)| value.starts_with(&wanted))
         .collect();
+    let mut distinct = std::collections::HashSet::new();
+    matches.retain(|(_, value)| distinct.insert(value.clone()));
+    if let [(_, full)] = matches.as_slice() {
+        return Ok(same(full));
+    }
     match matches.as_slice() {
-        [(index,_)]=>Ok(*index),
         []=>Err(crate::AtlasError::Message(format!(
             "Record \"{id}\" not found. Run {}lu memory query{} to see record IDs.",
             char::from(96),char::from(96)

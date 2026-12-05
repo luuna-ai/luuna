@@ -220,7 +220,7 @@ pub(crate) fn archive(
         let rows = store::read_records(&live, &a.registry, a.ctx.globals.allow_unknown_types)?;
         let mut indices = Vec::new();
         for id in &ids {
-            indices.push(records::resolve_record_id(&rows, id)?);
+            indices.extend(records::resolve_record_indices(&rows, id)?);
         }
         let selected = rows
             .iter()
@@ -304,7 +304,12 @@ pub(crate) fn restore(a: &mut Action<'_>, args: &[String]) -> Result<()> {
     for domain in domain_names(&cfg) {
         let archive = path(a, &domain)?;
         let rows = store::read_archive(&archive, &a.registry)?;
-        if let Ok(index) = records::resolve_record_id(&rows, id) {
+        // An archive may legitimately hold one id more than once; restore
+        // keeps its original first-match behaviour.
+        if let Some(index) = records::resolve_record_indices(&rows, id)
+            .ok()
+            .and_then(|all| all.first().copied())
+        {
             matches.push((domain, rows[index].clone()));
         }
     }

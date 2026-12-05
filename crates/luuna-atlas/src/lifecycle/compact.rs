@@ -710,7 +710,7 @@ fn apply(a: &mut Action<'_>, domain: &str, flags: &[(String, String)]) -> Result
         let before = store::read_records(&path, &a.registry, a.ctx.globals.allow_unknown_types)?;
         let mut indices = Vec::new();
         for id in records::split_csv(&get(flags, "records")) {
-            indices.push(records::resolve_record_id(&before, &id)?);
+            indices.extend(records::resolve_record_indices(&before, &id)?);
         }
         if indices.len() < 2 {
             return Err(message("Compaction requires at least 2 records."));

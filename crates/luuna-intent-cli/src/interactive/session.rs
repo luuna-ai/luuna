@@ -428,6 +428,7 @@ mod tests {
             findings: None,
             snoozed_until: None,
             session: None,
+            extra: Default::default(),
         }
     }
 

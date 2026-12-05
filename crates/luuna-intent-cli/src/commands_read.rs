@@ -379,6 +379,7 @@ fn format_show_edge(colors: Colors, neighbor: &ShowNeighbor) -> String {
                 decided_at: None,
                 decision_reason: None,
                 endorses: None,
+                extra: Default::default(),
             };
             format_node_ref(colors, &value)
         },
