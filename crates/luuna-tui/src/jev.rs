@@ -96,18 +96,32 @@ fn json_line(line: &str) -> Option<(Option<Level>, String)> {
             },
             _ => None,
         });
-    let message = ["msg", "message", "event", "error", "err"]
-        .iter()
-        .find_map(|key| match object.get(*key) {
-            Some(Value::String(text)) => Some(text.clone()),
+    let message = json_message(&value).unwrap_or_else(|| trimmed.to_string());
+    Some((level, message))
+}
+
+/// A JSON log record's message: a top-level `msg`, `message`, `event`, `error` or `err`, an
+/// error object's `message`, or the same keys one level down in `fields` (tracing-subscriber),
+/// `data`, `attributes`, `attrs`, `payload` or `log`.
+fn json_message(value: &Value) -> Option<String> {
+    const KEYS: [&str; 5] = ["msg", "message", "event", "error", "err"];
+    let direct = |object: &serde_json::Map<String, Value>| {
+        KEYS.iter().find_map(|key| match object.get(*key) {
+            Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
             Some(Value::Object(error)) => error
                 .get("message")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             _ => None,
         })
-        .unwrap_or_else(|| trimmed.to_string());
-    Some((level, message))
+    };
+    let object = value.as_object()?;
+    direct(object).or_else(|| {
+        ["fields", "data", "attributes", "attrs", "payload", "log"]
+            .iter()
+            .filter_map(|key| object.get(*key).and_then(Value::as_object))
+            .find_map(direct)
+    })
 }
 
 fn word_boundary_find(haystack: &str, needle: &str) -> bool {
@@ -342,6 +356,27 @@ pub struct Triage {
     /// Known secret values: every kept line is redacted whole before it is bounded, so no
     /// prefix of a credential survives a cut.
     known: Vec<String>,
+    /// Inside a private key block: its lines are withheld whatever they look like.
+    in_key_block: bool,
+}
+
+/// Whether `line` opens or closes a PEM private key block.
+fn key_marker(line: &str) -> Option<bool> {
+    let upper = line.to_ascii_uppercase();
+    if !upper.contains("PRIVATE KEY") {
+        return None;
+    }
+    if upper.contains("-----BEGIN")
+        || upper.contains("BEGIN ") && upper.contains("PRIVATE KEY-----")
+    {
+        Some(true)
+    } else if upper.contains("-----END")
+        || upper.contains("END ") && upper.contains("PRIVATE KEY-----")
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 impl Triage {
@@ -359,8 +394,21 @@ impl Triage {
     pub fn feed(&mut self, raw: &str) {
         self.lines += 1;
         let line = strip_ansi(raw.trim_end_matches(['\r', '\n']));
-        // Levels are read from the line as logged; everything kept is the redacted line.
-        let kept = redact(&line, &self.known);
+        // Levels are read from the line as logged; everything kept is the redacted line. A
+        // private key block spans lines, so its state is kept across calls and every line
+        // from its BEGIN to its END marker is withheld.
+        let kept = match key_marker(&line) {
+            Some(true) => {
+                self.in_key_block = true;
+                "[redacted private key line]".to_string()
+            }
+            Some(false) => {
+                self.in_key_block = false;
+                "[redacted private key line]".to_string()
+            }
+            None if self.in_key_block => "[redacted private key line]".to_string(),
+            None => redact(&line, &self.known),
+        };
         self.tail.push(one_line_keep_indent(&kept));
         if self.tail.len() > TAIL_LINES {
             self.tail.remove(0);
@@ -794,6 +842,9 @@ impl Filing<'_> {
                     "first_seen": now,
                     "last_seen": now,
                 });
+                // Saved at once: a watch that is killed after filing must not file the same
+                // incident again when it restarts.
+                let _ = self.store.save_state(&self.state);
                 Filed::Ticket(id)
             }
             Err(message) => Filed::Failed(message),
@@ -1020,6 +1071,29 @@ mod tests {
         let incidents = triage.take();
         let kept = incidents[0].lines.join("\n") + &incidents[0].message;
         assert!(!kept.contains(&secret[..6]), "{kept}");
+    }
+
+    #[test]
+    fn an_indented_private_key_never_reaches_an_incident() {
+        let incidents = triage(
+            "ERROR bad key\n    -----BEGIN RSA PRIVATE KEY-----\n    MIIEowIBAAKCAQEAqbase64material\n    moreKEYmaterialAAAA\n    -----END RSA PRIVATE KEY-----\n",
+        );
+        let kept = incidents[0].lines.join("\n");
+        assert!(
+            !kept.contains("MIIEow") && !kept.contains("moreKEY"),
+            "{kept}"
+        );
+        assert_eq!(incidents[0].lines.len(), 5);
+    }
+
+    #[test]
+    fn nested_json_messages_give_distinct_fingerprints() {
+        let a = r#"{"level":"ERROR","fields":{"message":"database connection refused"}}"#;
+        let b = r#"{"level":"ERROR","fields":{"message":"payment processing failed"}}"#;
+        assert_eq!(message(a), "database connection refused");
+        let incidents = triage(&format!("{a}\n{b}\n"));
+        assert_eq!(incidents.len(), 2);
+        assert_ne!(incidents[0].fingerprint, incidents[1].fingerprint);
     }
 
     #[test]

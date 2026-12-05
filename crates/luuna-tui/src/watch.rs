@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub struct Report {
     pub code: i32,
@@ -352,24 +352,25 @@ pub async fn watch(args: &[String], program: &str) -> Report {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
     let mut last_line = std::time::Instant::now();
     let mut interrupted = false;
+    // Output reaches the terminal as soon as it is read, prompts without a newline included;
+    // complete lines are logged and triaged from one buffer per stream.
+    let mut pending: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
     loop {
         tokio::select! {
-            line = rx.recv() => match line {
+            chunk = rx.recv() => match chunk {
                 Some((is_err, bytes)) => {
-                    // Output passes through as the bytes the app wrote; triage reads a
-                    // tolerant decoding, so invalid UTF-8 never stops the capture.
                     if is_err {
                         let mut e = std::io::stderr().lock();
-                        let _ = e.write_all(&bytes).and_then(|_| e.write_all(b"\n"));
+                        let _ = e.write_all(&bytes).and_then(|_| e.flush());
                     } else {
                         let mut o = std::io::stdout().lock();
-                        let _ = o.write_all(&bytes).and_then(|_| o.write_all(b"\n")).and_then(|_| o.flush());
+                        let _ = o.write_all(&bytes).and_then(|_| o.flush());
                     }
-                    let _ = log
-                        .write_all(if is_err { b"E| " } else { b"O| " })
-                        .and_then(|_| log.write_all(&bytes))
-                        .and_then(|_| log.write_all(b"\n"));
-                    triage.feed(&String::from_utf8_lossy(&bytes));
+                    let buffer = &mut pending[usize::from(is_err)];
+                    buffer.extend_from_slice(&bytes);
+                    for line in complete_lines(buffer) {
+                        record_line(&mut log, &mut triage, is_err, &line);
+                    }
                     last_line = std::time::Instant::now();
                 }
                 None => break,
@@ -386,6 +387,11 @@ pub async fn watch(args: &[String], program: &str) -> Report {
                 eprintln!("jev: stopping the app…");
                 let _ = child.start_kill();
             }
+        }
+    }
+    for (index, buffer) in pending.iter().enumerate() {
+        if !buffer.is_empty() {
+            record_line(&mut log, &mut triage, index == 1, buffer);
         }
     }
     for handle in [out, err].into_iter().flatten() {
@@ -438,28 +444,53 @@ pub async fn watch(args: &[String], program: &str) -> Report {
     }
 }
 
-/// Sends each line of `stream` as raw bytes (without its line ending) until it closes or fails.
+/// Sends what `stream` writes, chunk by chunk as raw bytes, until it closes or fails.
 async fn drain(
-    stream: impl AsyncRead + Unpin,
+    mut stream: impl AsyncRead + Unpin,
     is_err: bool,
     tx: tokio::sync::mpsc::UnboundedSender<(bool, Vec<u8>)>,
 ) {
-    let mut reader = BufReader::new(stream);
-    let mut line = Vec::new();
+    let mut buffer = vec![0u8; 8192];
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
+        match stream.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
-            Ok(_) => {
-                while matches!(line.last(), Some(b'\n' | b'\r')) {
-                    line.pop();
-                }
-                if tx.send((is_err, line.clone())).is_err() {
+            Ok(n) => {
+                if tx.send((is_err, buffer[..n].to_vec())).is_err() {
                     break;
                 }
             }
         }
     }
+}
+
+/// A buffer longer than this without a newline (a progress bar, a binary blob) is cut into a
+/// line of its own, so a stream with no newlines cannot grow without bound.
+const MAX_PENDING: usize = 64 * 1024;
+
+/// Takes every complete line out of `buffer`, without line endings; a carriage return alone
+/// (progress output) ends a line too.
+fn complete_lines(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
+    let mut lines = Vec::new();
+    while let Some(end) = buffer.iter().position(|b| *b == b'\n' || *b == b'\r') {
+        let mut line: Vec<u8> = buffer.drain(..=end).collect();
+        line.pop();
+        if line.is_empty() && end == 0 {
+            continue;
+        }
+        lines.push(line);
+    }
+    if buffer.len() > MAX_PENDING {
+        lines.push(std::mem::take(buffer));
+    }
+    lines
+}
+
+fn record_line(log: &mut std::fs::File, triage: &mut Triage, is_err: bool, line: &[u8]) {
+    let _ = log
+        .write_all(if is_err { b"E| " } else { b"O| " })
+        .and_then(|_| log.write_all(line))
+        .and_then(|_| log.write_all(b"\n"));
+    triage.feed(&String::from_utf8_lossy(line));
 }
 
 fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
@@ -815,6 +846,20 @@ mod tests {
         let o = parse(&strings(&["on", "--min-level", "error"]), false).unwrap();
         assert_eq!(o.rest, strings(&["on"]));
         assert_eq!(o.min_level, Some(Level::Error));
+    }
+
+    #[test]
+    fn lines_are_cut_at_newlines_and_carriage_returns_and_partials_wait() {
+        let mut buffer = b"one\r\ntwo\rthree\npartial".to_vec();
+        let lines = complete_lines(&mut buffer);
+        assert_eq!(
+            lines,
+            vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
+        assert_eq!(buffer, b"partial");
+        let mut long = vec![b'x'; MAX_PENDING + 1];
+        assert_eq!(complete_lines(&mut long).len(), 1);
+        assert!(long.is_empty());
     }
 
     #[test]
