@@ -327,63 +327,28 @@ pub fn is_secret_or_reserved(name: &str) -> bool {
     upper.starts_with("LUUNA_") || upper.starts_with("GIT_") || is_credential_name(name)
 }
 
-/// Whether a line of check output looks like it carries a credential: an
-/// authorization header, a secret-key or registry-token assignment, or a
-/// well-known token prefix at a word boundary followed by at least as many
-/// token characters as that format has. Best effort (ADR 0009): the
-/// developer-confirmed manifest bounds what a check may read.
-pub fn line_carries_token(line: &str) -> bool {
-    // Each prefix with the shortest token run its real format can have.
-    const PREFIXES: [(&str, usize); 21] = [
-        ("sk-", 20),
-        ("sk_live_", 20),
-        ("rk_live_", 20),
-        ("AKIA", 16),
-        ("ASIA", 16),
-        ("ghp_", 20),
-        ("gho_", 20),
-        ("ghu_", 20),
-        ("ghs_", 20),
-        ("ghr_", 20),
-        ("github_pat_", 20),
-        ("glpat-", 20),
-        ("xoxb-", 20),
-        ("xoxp-", 20),
-        ("xoxa-", 20),
-        ("xoxs-", 20),
-        ("xapp-", 20),
-        ("npm_", 30),
-        ("hf_", 30),
-        ("AIza", 30),
-        ("pypi-", 30),
-    ];
-    let lowered = line.to_ascii_lowercase();
-    if [
-        "authorization: bearer ",
-        "authorization: basic ",
-        "authorization: token ",
-        "private_key",
-        "aws_secret_access_key",
-        "_authtoken=",
-    ]
-    .iter()
-    .any(|marker| lowered.contains(marker))
-    {
-        return true;
-    }
-    PREFIXES.iter().any(|(prefix, minimum)| {
-        line.match_indices(prefix).any(|(at, _)| {
-            let boundary = line[..at]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_ascii_alphanumeric());
-            let run = line[at + prefix.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                .count();
-            boundary && run >= *minimum
-        })
-    })
+/// Values the executor's own environment holds under credential names (the
+/// runtime's token, provider keys, the GitHub token): checks never receive
+/// them, but one can read them from elsewhere, so check output shown or
+/// stored is redacted of them as exact values (ADR 0090).
+fn credential_values() -> Vec<String> {
+    std::env::vars_os()
+        .filter(|(name, _)| is_credential_name(&name.to_string_lossy()))
+        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .filter(|value| value.len() >= 8)
+        .collect()
+}
+
+/// A trailing excerpt as it is stored and sent: when earlier output was cut
+/// off, the partial first line goes (a credential straddling the cut cannot
+/// survive in part), then [`luuna_secrets::redact`] removes the rest.
+fn redacted_excerpt(tail: &[u8], cut: bool, known: &[String]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    let text = match text.find('\n') {
+        Some(newline) if cut => &text[newline + 1..],
+        _ => &text[..],
+    };
+    luuna_secrets::redact(text, known)
 }
 
 /// Every process the executor starts, probes included, sees a cleared
@@ -1651,6 +1616,7 @@ async fn capture(
     let mut tail: Vec<u8> = Vec::new();
     let mut scan = OutputScan::default();
     let mut emitted = 0;
+    let known = credential_values();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let read = pipe.read(&mut buffer).await.map_err(|e| e.to_string())?;
@@ -1682,10 +1648,11 @@ async fn capture(
             .as_ref()
             .filter(|sender| emitted < 100 && sender.capacity() > PROGRESS_RESERVED)
         {
-            let text = String::from_utf8_lossy(chunk)
+            let text: String = String::from_utf8_lossy(chunk)
                 .chars()
                 .take(EXCERPT_BYTES)
                 .collect();
+            let text = luuna_secrets::redact(&text, &known);
             if sender
                 .try_send(Progress::Output {
                     stream,
@@ -1704,7 +1671,7 @@ async fn capture(
         bytes: total,
         retained_bytes: written,
         truncated,
-        excerpt: String::from_utf8_lossy(&tail).into_owned(),
+        excerpt: redacted_excerpt(&tail, total > tail.len() as u64, &known),
         scan,
     })
 }
@@ -1819,7 +1786,7 @@ fn name_like(name: &str) -> bool {
 /// prompts without the redaction artifact tails get, so a credential-shaped
 /// name (a token a script tried to run as a command) is withheld.
 fn shown(name: &str) -> String {
-    if line_carries_token(name) {
+    if luuna_secrets::line_finding(name, &[]).is_some() {
         "(name withheld: it looks like a credential)".to_owned()
     } else {
         format!("`{name}`")
@@ -2614,36 +2581,16 @@ mod tests {
     }
 
     #[test]
-    fn token_shapes_cover_real_formats_and_lengths() {
-        for line in [
-            // A real-format AWS access key ID is AKIA plus 16 characters.
-            "aws key AKIAIOSFODNN7EXAMPLE",
-            "ASIAIOSFODNN7EXAMPLE",
-            "token=ghs_16C7e42F292c6912E7710c838347Ae178B4a",
-            "ghu_16C7e42F292c6912E7710c838347Ae178B4a",
-            "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
-            "sk_live_4eC39HqLyjWDarjtT1zdp7dc",
-            "rk_live_4eC39HqLyjWDarjtT1zdp7dc",
-            "npm_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3fG5",
-            "hf_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dE3f",
-            "xapp-1-A0123456789-0123456789012-abc",
-            "Authorization: Basic dXNlcjpwYXNz",
-            "authorization: token abc",
-            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG",
-            "//registry.npmjs.org/:_authToken=abc",
-        ] {
-            assert!(line_carries_token(line), "{line}");
-        }
-        for line in [
-            "sk-1 is a label",
-            "task-abcdefghijklmnopqrstuvwxyz",
-            "AKIA is a prefix",
-            "ASIAN market data",
-            "the npm_config_cache setting",
-            "test result: ok. 3 passed",
-        ] {
-            assert!(!line_carries_token(line), "{line}");
-        }
+    fn excerpts_are_redacted_and_lose_a_line_cut_by_the_tail() {
+        let known = vec!["configured-value-1".to_owned()];
+        let text = b"tail of ghp_0123456789abcdefghijklmnopqrstuvwxyz0123\nok 1\nAuthorization: Bearer ghp_0123456789abcdefghijklmnopqrstuvwxyz0123\nkey configured-value-1\nok 2";
+        let out = redacted_excerpt(text, true, &known);
+        assert_eq!(
+            out,
+            "ok 1\n[redacted token-like line]\nkey [redacted credential]\nok 2"
+        );
+        let whole = redacted_excerpt(b"first\nsecond", false, &[]);
+        assert_eq!(whole, "first\nsecond");
     }
 
     #[test]
