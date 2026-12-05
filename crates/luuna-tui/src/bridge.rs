@@ -25,6 +25,10 @@ const MUTATIONS: usize = 1;
 const DISPLAY: usize = 256 * 1024;
 const HEALTH: Duration = Duration::from_millis(2000);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(2000);
+/// The connection probe: a token-checked route that reads at most one run.
+const PROBE: &str = "/runs?limit=1";
+/// The connection state shown when the runtime answers the probe with 401.
+pub const TOKEN_REJECTED: &str = "token rejected";
 
 struct Pending {
     id: String,
@@ -178,7 +182,9 @@ impl Service {
         let (controller, signal) = Controller::new();
         let result = match self.client() {
             Ok(client) => {
-                match tokio::time::timeout(HEALTH_TIMEOUT, client.get("/health", &signal)).await {
+                // `/health` needs no token, so it stays green after the runtime restarts with a
+                // different one. One run from the paged list is cheap and checks the token.
+                match tokio::time::timeout(HEALTH_TIMEOUT, client.get(PROBE, &signal)).await {
                     Ok(result) => result.map(|_| ()),
                     Err(_) => {
                         controller.abort();
@@ -199,6 +205,13 @@ impl Service {
                     drop(state);
                     self.emit("connection", EventKind::Connection, json!({"state": "connected", "message": "Runtime connected. Reload authoritative views."}));
                     self.state.lock().unwrap().connection = Some("connected");
+                }
+            }
+            Err(Failure::Api { status: 401, .. }) => {
+                if state.connection != Some(TOKEN_REJECTED) {
+                    drop(state);
+                    self.emit("connection", EventKind::Connection, json!({"state": TOKEN_REJECTED, "message": "Token rejected: the runtime no longer accepts this terminal's token. Quit and reopen lu to use the runtime's current token."}));
+                    self.state.lock().unwrap().connection = Some(TOKEN_REJECTED);
                 }
             }
             Err(failure) => {

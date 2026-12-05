@@ -476,7 +476,13 @@ impl AppState {
                 self.connection = event.text("state").to_string();
                 self.status = safe_text(event.text("message"));
                 if self.connection == "connected"
-                    && ["offline", "reconnecting", "disconnected"].contains(&previous.as_str())
+                    && [
+                        "offline",
+                        "reconnecting",
+                        "disconnected",
+                        crate::bridge::TOKEN_REJECTED,
+                    ]
+                    .contains(&previous.as_str())
                 {
                     self.refresh();
                 }

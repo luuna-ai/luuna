@@ -14,13 +14,13 @@ export interface RunSnapshot {
   candidate: CandidateView;
 }
 
+/** The ticket list as listed (no usage) and each ticket's plans; details come from `readTicketDetail`. */
 export interface TicketState {
   list: Ticket[];
-  sources: Record<string, TicketSourceStatus>;
   plans: Record<string, PlanRevision[]>;
 }
 
-export const NO_TICKETS: TicketState = { list: [], sources: {}, plans: {} };
+export const NO_TICKETS: TicketState = { list: [], plans: {} };
 
 /**
  * One read of a project's workflows. A poll re-reads only workflows that are active; when any
@@ -29,7 +29,7 @@ export const NO_TICKETS: TicketState = { list: [], sources: {}, plans: {} };
  * are always read after each workflow's last cursor, never replayed from the start.
  */
 export async function readWorkflows(client: LuunaClient, projectId: string, known: Map<string, RunSnapshot>, full: boolean, signal: AbortSignal): Promise<{ runs: RunRecord[]; snapshots: Map<string, RunSnapshot>; tickets: TicketState | null } | null> {
-  const all = await client.listRuns(signal);
+  const all = await readProjectRuns(client, projectId, signal);
   if (signal.aborted) return null;
   const runs = all.filter((run) => run.metadata.kind === "workflow" && run.project_id === projectId);
   const moved = (run: RunRecord) => { const seen = known.get(run.id); return !seen || seen.revision !== run.revision || seen.updated !== run.updated_at; };
@@ -82,19 +82,47 @@ export async function boundedMap<T, R>(items: T[], task: (item: T) => Promise<R>
   return results;
 }
 
-/** Every ticket of the project with its plans and, for a Missions ticket, its source status. */
+/** The runtime's run page size (ADR 0015); a shorter page is the last one. */
+const RUN_PAGE = 200;
+
+/** Every run of one project, newest first, read as bounded keyset pages filtered by the runtime. */
+export async function readProjectRuns(client: Pick<LuunaClient, "runsPage">, projectId: string, signal: AbortSignal): Promise<RunRecord[]> {
+  const runs: RunRecord[] = [];
+  for (let before: string | undefined; ;) {
+    signal.throwIfAborted();
+    const page = await client.runsPage(before, projectId, signal);
+    runs.push(...page);
+    if (page.length < RUN_PAGE) return runs;
+    const last = page[page.length - 1].id;
+    if (last === before) throw new Error("Run history page did not advance its cursor.");
+    before = last;
+  }
+}
+
+/**
+ * Every ticket of the project with its plans: the list rows show each ticket's latest plan. Usage
+ * and the Missions source status cost a scan each, so only the selected ticket reads them
+ * (`readTicketDetail`).
+ */
 export async function readTickets(client: LuunaClient, projectId: string, signal: AbortSignal): Promise<TicketState> {
   const list = await client.listTickets(projectId, signal);
-  const details = await boundedMap(list, (ticket) => Promise.all([
-    client.listPlans(ticket.id, signal),
-    client.ticket(ticket.id, signal),
-    ticket.source === "missions" ? client.ticketSource(ticket.id, signal) : Promise.resolve(null),
-  ]));
-  const planLists = details.map(([plans]) => plans);
-  const sources = details.map(([, , source]) => source);
+  const planLists = await boundedMap(list, (ticket) => client.listPlans(ticket.id, signal));
   return {
-    list: details.map(([, ticket]) => ticket),
-    sources: Object.fromEntries(list.flatMap((ticket, index) => sources[index] ? [[ticket.id, sources[index]!]] : [])),
+    list,
     plans: Object.fromEntries(list.map((ticket, index) => [ticket.id, planLists[index]])),
   };
+}
+
+/** The selected ticket with its usage and, for a Missions ticket, its source status. */
+export interface TicketDetail {
+  ticket: Ticket;
+  source: TicketSourceStatus | null;
+}
+
+export async function readTicketDetail(client: Pick<LuunaClient, "ticket" | "ticketSource">, listed: Ticket, signal: AbortSignal): Promise<TicketDetail> {
+  const [ticket, source] = await Promise.all([
+    client.ticket(listed.id, signal),
+    listed.source === "missions" ? client.ticketSource(listed.id, signal) : Promise.resolve(null),
+  ]);
+  return { ticket, source };
 }
