@@ -707,8 +707,14 @@ impl GitInspector {
                 run(with_paths(&["restore", "--staged"], &paths)).await?
             }
             // Before the first commit there is no HEAD to restore the index from.
+            // `--force` skips the up-to-date check, so a path edited after staging
+            // still leaves the index; `--cached` keeps the working file.
             GitAction::Unstage { paths } => {
-                run(with_paths(&["rm", "--cached", "-r", "--quiet"], paths)).await?
+                run(with_paths(
+                    &["rm", "--cached", "--force", "-r", "--quiet"],
+                    paths,
+                ))
+                .await?
             }
             GitAction::Commit { message } => {
                 run(vec!["commit".into(), "--message".into(), message.clone()]).await?

@@ -23,6 +23,18 @@ export function gitSummary(view: GitView): string {
 }
 
 /**
+ * Keeps only the newest request's answer: `start` returns a check that holds until the next
+ * `start` or `drop`, so a diff asked for before a repository change never fills the pane.
+ */
+export function latestOnly() {
+  let latest = 0;
+  return {
+    start() { const id = ++latest; return () => id === latest; },
+    drop() { latest += 1; },
+  };
+}
+
+/**
  * The Git tab under Repositories (ADR 0096): a lazygit-style view of one registered checkout.
  * Changed paths with their staged and unstaged state, the selected path's diff, branches,
  * recent commits and stashes; buttons stage, commit, branch, fetch, pull (fast-forward only),
@@ -39,6 +51,8 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
   const operation = useRef<AbortController | null>(null);
+  // Bumped whenever the shown diff stops applying, so an older answer is dropped.
+  const diffRequest = useRef(latestOnly());
 
   // The project and runtime an answer belongs to: an answer for another one is never shown or acted on.
   const scope = useRef({ client, projectId });
@@ -84,6 +98,7 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
     sent.then((next) => {
       if (controller.signal.aborted || !current(asked)) return;
       setView(next);
+      diffRequest.current.drop();
       setDiff(null);
       after?.();
     }).catch((failure) => { if (!controller.signal.aborted) setError(describeFailure(failure)); })
@@ -94,9 +109,11 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
     if (!client || !view) return;
     const asked = { client, projectId };
     const repositoryId = view.repository_id;
+    const latest = diffRequest.current.start();
+    const fresh = () => current(asked) && latest();
     client.orbitGitDiff(projectId, repositoryId, file.path, !hasUnstaged(file)).then(
-      (next) => { if (current(asked) && next.repository_id === repositoryId) setDiff(next); },
-      (failure) => { if (current(asked)) setError(describeFailure(failure)); });
+      (next) => { if (fresh() && next.repository_id === repositoryId) setDiff(next); },
+      (failure) => { if (fresh()) setError(describeFailure(failure)); });
   };
 
   if (!client) return <EmptyState boxed>Connect to the runtime to use Git here.</EmptyState>;
@@ -106,7 +123,7 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
   return <Box className="git-tab">
     <Box className="git-toolbar">
       {view.repositories.length > 1 && <SelectField label="Repository" value={view.repository_id} options={options(view.repositories)} disabled={busy}
-        onChange={(event) => { setRepository(event.target.value); setDiff(null); }} />}
+        onChange={(event) => { diffRequest.current.drop(); setRepository(event.target.value); setDiff(null); }} />}
       <Button variant="text" disabled={busy} data-capability="orbit.git" onClick={() => setTick((n) => n + 1)}>Refresh</Button>
       <Button disabled={busy || !panel} data-capability="orbit.git.act" onClick={() => act({ action: "fetch" })}>Fetch</Button>
       <Button disabled={busy || !panel} onClick={() => act({ action: "pull" })}>Pull</Button>

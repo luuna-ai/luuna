@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { GitFile, GitView } from "@luuna/api-client";
-import { gitSummary, hasStaged, hasUnstaged } from "./GitTab";
+import { gitSummary, hasStaged, hasUnstaged, latestOnly } from "./GitTab";
 
 const file = (index: string, worktree: string, kind: GitFile["kind"] = "changed"): GitFile => ({ path: "a", index, worktree, kind });
 
@@ -18,4 +18,16 @@ test("the summary names the branch, upstream and what is staged", () => {
     panel: { branch: "main", head: "abc", upstream: { name: "origin/main", ahead: 1, behind: 0 }, files: [file("M", "."), file(".", "M")], files_omitted: 0, branches: [], log: [], stashes: [], in_progress: null } };
   expect(gitSummary(view)).toBe("On main · origin/main ↑1 ↓0 · 2 changed, 1 staged");
   expect(gitSummary({ ...view, panel: null, error: "missing" })).toBe("missing");
+});
+
+test("a diff asked for before the repository changed is dropped", () => {
+  const diffs = latestOnly();
+  const first = diffs.start();
+  expect(first()).toBe(true);
+  diffs.drop();
+  expect(first()).toBe(false);
+  const second = diffs.start();
+  const third = diffs.start();
+  expect(second()).toBe(false);
+  expect(third()).toBe(true);
 });
