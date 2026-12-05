@@ -103,6 +103,7 @@ prompts (also prompt)
   prompts init             -> beacon init
   prompts config           -> beacon config
   prompts onboard          -> beacon onboard
+  prompts library          -> library library
 intent
   intent show             -> runtime intent-show
   intent proposals        -> runtime intent-proposals
@@ -169,6 +170,7 @@ run
   run list             -> runtime runs
   run show             -> runtime run
   run events           -> runtime events
+  run audit            -> runtime audit
   run follow           -> runtime follow
   run implement        -> runtime implement
   run candidate        -> runtime candidate

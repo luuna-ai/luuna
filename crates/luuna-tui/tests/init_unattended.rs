@@ -250,7 +250,7 @@ fn answers_parse_and_refuse_bad_flags() {
             "--suite",
             "enable",
             "--agents",
-            "claude, codex",
+            "claude, codex, pi,OpenCode",
             "--ticket",
             "skip",
         ])
@@ -265,6 +265,8 @@ fn answers_parse_and_refuse_bad_flags() {
             suite: true,
             claude: true,
             codex: true,
+            pi: true,
+            opencode: true,
         }
     );
     assert_eq!(
@@ -272,7 +274,9 @@ fn answers_parse_and_refuse_bad_flags() {
         Answers::default()
     );
     let codex = answers(&["--agents", "codex"]).unwrap();
-    assert!(codex.codex && !codex.claude);
+    assert!(codex.codex && !codex.claude && !codex.pi && !codex.opencode);
+    let pi = answers(&["--agents", "pi"]).unwrap();
+    assert!(pi.pi && pi.any_agent() && !pi.claude && !pi.opencode);
     for (args, named) in [
         (vec!["--baseline", "maybe"], "--baseline"),
         (vec!["--suite", "on"], "--suite"),
@@ -424,7 +428,7 @@ async fn unattended_answers_run_each_requested_step() {
         "manifest r1",
         "baseline demo passed",
         "suite enabled",
-        "CLAUDE.md in demo",
+        "AGENTS.md in demo",
         "Claude Code hooks",
         "Codex integration",
     ] {
@@ -486,7 +490,7 @@ async fn unattended_answers_run_each_requested_step() {
         "npm test is already a required check of demo.",
         "Manifest r1 confirmed",
         "demo baseline passed",
-        "Atlas Codex integration in AGENTS.md and .codex/config.toml",
+        "Memory Codex integration in AGENTS.md and .codex/config.toml",
     ] {
         assert!(lines.contains(expected), "missing {expected:?} in\n{lines}");
     }
@@ -606,13 +610,66 @@ async fn codex_alone_writes_agents_md_and_the_codex_hook() {
     }
     let codex = std::fs::read_to_string(root.join(".codex/config.toml")).unwrap();
     assert!(codex.contains("command = \"lu prime\""), "{codex}");
-    assert!(!root.join("CLAUDE.md").exists());
+    // CLAUDE.md is created as a pointer to AGENTS.md, not given a section (ADR 0094).
+    assert_eq!(
+        std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+        luuna_tui::harness::POINTER
+    );
     assert!(!root.join(".claude").exists());
+    assert!(!root.join(".pi").exists() && !root.join(".opencode").exists());
     for store in ["missions", "atlas", "beacon"] {
         assert!(root.join(".luuna").join(store).is_dir(), "{store}");
     }
     assert!(outcome.done.iter().any(|d| d == "AGENTS.md in demo"));
     assert!(outcome.done.iter().any(|d| d == "Codex integration"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pi_and_opencode_write_their_files_and_one_agents_md() {
+    let (_dir, root) = checkout();
+    let mock = runtime(&root, Refuse::default());
+    let runner = ComponentRunner::locate(Path::new(&root));
+    let ui = NoQuestions::default();
+    let outcome = unattended(&mock, &ui, &runner, &["--agents", "pi,opencode"], &root).await;
+    assert_eq!(outcome.code, 0, "{}", ui.lines());
+    assert!(outcome.problems.is_empty(), "{:?}", outcome.problems);
+    let root = PathBuf::from(&root);
+    // AGENTS.md holds the one Luuna section; CLAUDE.md only imports it (ADR 0094).
+    let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        agents.starts_with(luuna_tui::harness::AGENTS_HEAD),
+        "{agents}"
+    );
+    assert_eq!(
+        agents.matches("<!-- luuna:start -->").count(),
+        1,
+        "{agents}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+        luuna_tui::harness::POINTER
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(luuna_tui::harness::PI_EXTENSION)).unwrap(),
+        luuna_tui::harness::PI_SOURCE
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(luuna_tui::harness::OPENCODE_COMMAND)).unwrap(),
+        luuna_tui::harness::OPENCODE_SOURCE
+    );
+    // No Claude Code hooks or Codex block were asked for.
+    assert!(!root.join(".claude").exists() && !root.join(".codex").exists());
+    for done in [
+        "AGENTS.md in demo",
+        "Pi integration",
+        "OpenCode integration",
+    ] {
+        assert!(
+            outcome.done.iter().any(|d| d == done),
+            "{done} in {:?}",
+            outcome.done
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -672,7 +729,7 @@ async fn the_interactive_agents_step_offers_codex_last() {
                 Answer::Pick("Skip"),
                 Answer::Pick("Not now"),
                 Answer::Pick("Skip"),
-                Answer::Marks(vec![false, false, false, false, true]),
+                Answer::Marks(vec![false, false, false, false, true, false, false]),
                 Answer::Pick("Skip"),
             ]
             .into(),
@@ -702,7 +759,7 @@ async fn the_interactive_agents_step_offers_codex_last() {
         .cloned()
         .unwrap();
     let options = checklist["options"].as_array().unwrap();
-    assert_eq!(options.len(), 5, "{checklist}");
+    assert_eq!(options.len(), 7, "{checklist}");
     assert_eq!(options[4]["label"], "Set up Codex");
     assert_eq!(options[4]["checked"], false);
     assert_eq!(

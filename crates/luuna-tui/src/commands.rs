@@ -1160,6 +1160,11 @@ pub async fn run(
                 .get(&format!("/projects/{}/repo-config", e(0)), s)
                 .await
         }
+        "projects.agentfiles.show" => {
+            client
+                .get(&format!("/projects/{}/agent-files", e(0)), s)
+                .await
+        }
         "projects.repoconfig.trust" => {
             let repository = input
                 .flag("repository")
@@ -1961,6 +1966,14 @@ pub async fn run(
             let after = integer(input.flag("after"), "after", 0.0)?.unwrap_or(0.0);
             let limit = integer(input.flag("limit"), "limit", 1.0)?.unwrap_or(1000.0);
             read_event_pages(client, &format!("/runs/{}/events", e(0)), after, limit, s).await
+        }
+        "runs.audit" => {
+            let audit = client.get(&format!("/runs/{}/audit", e(0)), s).await?;
+            Ok(if input.truthy("mermaid") {
+                audit.with("view", J::str("mermaid"))
+            } else {
+                audit
+            })
         }
         "runs.stream" => {
             let start = integer(input.flag("after"), "after", 0.0)?.unwrap_or(0.0);
@@ -2802,7 +2815,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 94);
+        assert_eq!(table.commands.len(), 96);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

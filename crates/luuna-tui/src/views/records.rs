@@ -11,10 +11,9 @@ pub fn snapshot(app: &AppState, key: &str) -> Value {
         };
         let context = |name: &str| app.context.get(name).map(String::as_str).unwrap_or("");
         let matches = match key {
-            "project" | "memory" | "prompts" | "orbit" | "orbit-exec" | "orbit-run"
-            | "orbit-sync" | "orbit-tidy" | "sbx" | "git" | "git-diff" | "git-do" => {
-                arg(0) == context("project")
-            }
+            "project" | "memory" | "prompts" | "intent-show" | "agent-files" | "orbit"
+            | "orbit-exec" | "orbit-run" | "orbit-sync" | "orbit-tidy" | "sbx" | "git"
+            | "git-diff" | "git-do" => arg(0) == context("project"),
             "show-ticket" => arg(0) == context("ticket"),
             "show-plan" => arg(0) == context("plan"),
             "run" | "candidate" | "diff" | "tasks" | "worktrees" | "attempts" | "events"
@@ -80,8 +79,22 @@ pub fn rows(app: &AppState) -> Vec<Value> {
         Screen::Runs => array(snapshot(app, "runs")),
         Screen::Git => array(snapshot(app, "git")["panel"]["files"].clone()),
         Screen::Switch => git::switch_rows(app),
+        Screen::Intent => array(snapshot(app, "intent-show")["nodes"].clone()),
+        Screen::Config => agent_files(app),
         _ => Vec::new(),
     }
+}
+/// Every repository's agent instruction files as one list, each carrying its checkout.
+pub fn agent_files(app: &AppState) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for repository in array(snapshot(app, "agent-files")["repositories"].clone()) {
+        for mut file in array(repository["files"].clone()) {
+            file["repository"] = repository["repository"].clone();
+            file["local_path"] = repository["local_path"].clone();
+            rows.push(file);
+        }
+    }
+    rows
 }
 pub fn selected(app: &AppState) -> Value {
     let record = match app.workbench.screen {

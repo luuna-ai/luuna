@@ -96,6 +96,19 @@ fn a_locked_workbench_never_lists_opens_or_acts_on_another_project() {
     views::open(&mut app, Screen::Home);
     answer(&mut app, home());
     answer(&mut app, home());
+    // Home's overview reads (memory, prompts, intent, agent files) go one after another, and
+    // Home stays on screen while they run.
+    let mut overview = Vec::new();
+    while let Some(id) = app.active_request.clone() {
+        assert_eq!(app.mode, Mode::Workbench, "Home left the screen for a read");
+        let name = app.pending[&id].fields["name"].as_str().unwrap().to_owned();
+        overview.push(name);
+        answer(&mut app, json!([]));
+    }
+    assert_eq!(
+        overview,
+        ["memory", "prompts", "intent-show", "agent-files"]
+    );
     assert_eq!(
         app.scope.as_ref().unwrap().locked(),
         Some("daily-workspace")

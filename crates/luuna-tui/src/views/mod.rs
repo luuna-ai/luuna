@@ -32,6 +32,10 @@ pub enum Screen {
     MemoryDetail,
     Prompts,
     PromptDetail,
+    /// Intent (formerly Roots, ADR 0080): why the project exists.
+    Intent,
+    /// The files that instruct coding agents, audited (ADR 0098).
+    Config,
     Runs,
     RunDetail,
     Plan,
@@ -55,6 +59,8 @@ pub const NAV: &[(&str, Screen, &str)] = &[
     ("Expert memory", Screen::Memory, "memory"),
     ("Prompts", Screen::Prompts, "prompts"),
     ("Runs", Screen::Runs, "runs"),
+    ("Intent", Screen::Intent, "intent"),
+    ("Configuration", Screen::Config, "config"),
     ("Set up a project", Screen::Setup, ""),
     ("Commands", Screen::Commands, "commands"),
     ("Help", Screen::Help, "help"),
@@ -97,6 +103,8 @@ pub struct WorkbenchState {
     pub git_failure: Option<String>,
     /// The project a switch is waiting for y to open (ADR 0096).
     pub switch_target: Option<String>,
+    /// The reads Home still makes for its overview, in order (memory, prompts, intent, files).
+    pub glance: Vec<&'static str>,
 }
 /// Each screen's keys, as (keymap action, what it does). The footer shows them with the key
 /// the developer actually has bound, preferring one that works without Fn on a Mac.
@@ -150,6 +158,8 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("discover", "forget"),
         ],
         Screen::Prompts => &[("open", "preview"), ("new", "new"), ("search", "search")],
+        Screen::Intent => &[("reload", "refresh")],
+        Screen::Config => &[("edit", "edit in your editor"), ("reload", "re-audit")],
         Screen::PromptDetail => &[("select", "use in plan"), ("edit", "new version")],
         Screen::Runs => &[("open", "open"), ("reload", "refresh")],
         Screen::RunDetail => &[
@@ -211,4 +221,44 @@ pub fn orbit_tone(status: &str) -> &'static str {
         "failed" | "blocked" => "danger",
         _ => "neutral",
     }
+}
+
+/// What the workbench shows now, in one line for the agent sidebar (ADR 0097): the screen and
+/// the selected record's kind, id and title. Only ids and titles, never record bodies.
+pub fn agent_context(app: &AppState) -> String {
+    let w = &app.workbench;
+    let mut parts = vec![format!("screen={:?}", w.screen)];
+    if let Some(scope) = &app.scope {
+        parts.push(format!("folder={}", scope.dir.display()));
+    }
+    let kind = match w.screen {
+        Screen::Missions | Screen::Ticket | Screen::Plan => "ticket",
+        Screen::Memory | Screen::MemoryDetail => "memory",
+        Screen::Prompts | Screen::PromptDetail => "prompt",
+        Screen::Runs | Screen::RunDetail => "run",
+        Screen::Project => "project",
+        _ => "",
+    };
+    // The record the screen shows or highlights now (records::selected), never a stale one.
+    let record = selected(app);
+    let record = record.get("project").cloned().unwrap_or(record);
+    let field = if w.screen == Screen::Plan {
+        "ticket_id"
+    } else {
+        "id"
+    };
+    let id = [field, "name"]
+        .iter()
+        .find_map(|k| record[*k].as_str().map(str::to_owned));
+    if let (false, Some(id)) = (kind.is_empty(), id) {
+        parts.push(format!("{kind}={}", crate::protocol::safe_text(&id)));
+    }
+    if let Some(title) = record["title"].as_str() {
+        let title: String = crate::protocol::safe_text(title)
+            .chars()
+            .take(120)
+            .collect();
+        parts.push(format!("title={title:?}"));
+    }
+    parts.join(", ")
 }

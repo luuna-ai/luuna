@@ -421,6 +421,25 @@
       ]
     },
     {
+      "id": "projects.agentfiles.show",
+      "title": "Show and audit the files that instruct coding agents in each checkout (AGENTS.md, CLAUDE.md, settings)",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/agent-files",
+      "client_method": "agentFiles",
+      "desktop": "projects.agentfiles.show",
+      "tui": "agent-files",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "docs/decisions/0098-viewing-and-auditing-agent-instructions.md"
+      ]
+    },
+    {
       "id": "projects.repoconfig.trust",
       "title": "Trust the exact .luuna/config.toml a repository holds now, so settings that loosen a protection apply",
       "method": "POST",
@@ -486,7 +505,7 @@
     },
     {
       "id": "components.enable",
-      "title": "Enable Missions, Atlas and Beacon for a project",
+      "title": "Enable tickets, memory and prompts (Missions, Atlas, Beacon) for a project",
       "method": "POST",
       "route": "/api/v1/projects/{id}/components",
       "client_method": "enableComponents",
@@ -1510,6 +1529,26 @@
       "required_by": [
         "R15",
         "A20",
+        "A33"
+      ]
+    },
+    {
+      "id": "runs.audit",
+      "title": "Audit a run: its phases, gates, issues, record integrity and timeline diagrams",
+      "method": "GET",
+      "route": "/api/v1/runs/{id}/audit",
+      "client_method": "runAudit",
+      "desktop": "runs.audit",
+      "tui": "audit",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "R15",
         "A33"
       ]
     },

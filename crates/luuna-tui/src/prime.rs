@@ -550,6 +550,17 @@ pub struct Answers {
     pub claude: bool,
     /// Onboard agents with the Codex integration (`atlas setup codex`).
     pub codex: bool,
+    /// Onboard Pi with the Luuna extension in `.pi/extensions/` (ADR 0094).
+    pub pi: bool,
+    /// Onboard OpenCode with the `/luuna-prime` command in `.opencode/commands/` (ADR 0094).
+    pub opencode: bool,
+}
+
+impl Answers {
+    /// Whether `--agents` named any coding agent.
+    pub fn any_agent(&self) -> bool {
+        self.claude || self.codex || self.pi || self.opencode
+    }
 }
 
 impl Answers {
@@ -603,7 +614,7 @@ impl Answers {
         };
         let baseline = choice("baseline", "run", "skip")?;
         let suite = choice("suite", "enable", "skip")?;
-        let (mut claude, mut codex) = (false, false);
+        let (mut claude, mut codex, mut pi, mut opencode) = (false, false, false, false);
         if let Some(agents) = text("agents") {
             let words: Vec<String> = agents
                 .split(',')
@@ -614,7 +625,9 @@ impl Answers {
                     match word.as_str() {
                         "claude" => claude = true,
                         "codex" => codex = true,
-                        _ => return Err("--agents is claude, codex, claude,codex or none.".into()),
+                        "pi" => pi = true,
+                        "opencode" => opencode = true,
+                        _ => return Err("--agents is a comma-separated list of claude, codex, pi and opencode, or none.".into()),
                     }
                 }
             }
@@ -632,6 +645,8 @@ impl Answers {
             suite,
             claude,
             codex,
+            pi,
+            opencode,
         })
     }
 }
@@ -1978,11 +1993,18 @@ async fn run(
     }
 
     // ── 7 suite ────────────────────────────────────────────────────────────
-    g.begin(6, "The suite keeps the project's work in managed stores the runtime owns: Missions holds tickets and plans, Atlas holds memory with provenance, Beacon holds versioned prompts.");
+    g.begin(6, "The suite keeps the project's work in managed stores the runtime owns: Tickets (lu tickets) holds tickets and plans, Memory (lu memory) holds expertise with provenance, Prompts (lu prompts) holds versioned prompts, and Intent (lu intent) holds why the project exists.");
     let suite = [
-        ("Missions", "tickets and structured plans"),
-        ("Atlas", "expertise and project memory"),
-        ("Beacon", "composable, versioned prompts"),
+        (
+            "Tickets",
+            "tickets and structured plans · lu tickets (Missions)",
+        ),
+        ("Memory", "expertise and project memory · lu memory (Atlas)"),
+        (
+            "Prompts",
+            "composable, versioned prompts · lu prompts (Beacon)",
+        ),
+        ("Intent", "why the project exists · lu intent"),
     ];
     let show_suite = |g: &Guide<'_>, enabled: bool| {
         for (brand, what) in suite {
@@ -2024,7 +2046,7 @@ async fn run(
         }
         let options = [
             (
-                "Enable Missions, Atlas and Beacon".to_string(),
+                "Enable tickets, memory and prompts".to_string(),
                 String::new(),
                 true,
             ),
@@ -2161,11 +2183,12 @@ async fn run(
     }
 
     // ── 8 agents ───────────────────────────────────────────────────────────
-    g.begin(7, "Coding agents that open a repository directly (Claude Code, Codex, Pi) read CLAUDE.md or AGENTS.md at session start. Onboarding adds a section per component telling them to run its prime command; priming prints the tickets, expertise, prompts and intent they work from. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
+    g.begin(7, "Coding agents that open a repository directly (Claude Code, Codex, Pi, OpenCode) read AGENTS.md or CLAUDE.md at session start. Onboarding makes AGENTS.md the one instructions file, with a CLAUDE.md that imports it, and adds a Luuna section telling agents to run lu prime; priming prints the tickets, expertise, prompts and intent they work from. Each agent can also load that context itself: Claude Code and Codex through a session-start hook, Pi through an extension and OpenCode through a /luuna-prime command. These repo-local stores live in .luuna/ inside the checkout, separate from the runtime's managed stores.");
     let tools = runner.available();
-    let agents = g.answers.as_ref().map(|a| (a.claude, a.codex));
-    if agents == Some((false, false)) {
-        g.note(&format!("Skipped: no --agents given. Onboard them later with {} init --yes --project {project_id} --agents claude,codex.", g.name));
+    let agents = g.answers.clone();
+    let codex_wanted = agents.as_ref().is_some_and(|a| a.codex);
+    if agents.as_ref().is_some_and(|a| !a.any_agent()) {
+        g.note(&format!("Skipped: no --agents given. Onboard them later with {} init --yes --project {project_id} --agents claude,codex,pi,opencode.", g.name));
         g.finish(7, "skipped");
     } else if tools.is_empty() {
         g.warn("The Missions, Atlas and Beacon CLIs are not installed beside Luuna.");
@@ -2206,27 +2229,18 @@ async fn run(
         for registration in &targets {
             let root = registration.get("local_path").js();
             let root_path = PathBuf::from(&root);
-            // `--agents codex` alone: the components write the Luuna section to the files
-            // rule R86 picks, else CLAUDE.md, and Codex reads AGENTS.md (ADR 0085, 0086).
-            if agents == Some((false, true))
-                && !["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"]
-                    .iter()
-                    .any(|name| root_path.join(name).exists())
-            {
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(root_path.join("AGENTS.md"))
-                {
-                    Ok(_) => g.note(
-                        "Created an empty AGENTS.md, the file Codex reads, for the sections below.",
-                    ),
-                    Err(error) => g.trouble(&format!(
-                        "AGENTS.md could not be created in {root}: {error}"
-                    )),
-                }
-            }
-            let (instructions, created) = instructions_file(&root_path, &|p: &Path| p.exists());
+            // AGENTS.md is the one instructions file (ADR 0094): the label names the files the
+            // section will go to once it and a pointer CLAUDE.md exist. A path that is not a
+            // folder here keeps rule R86's answer for the files as they are.
+            let (mut instructions, created) = if root_path.is_dir() {
+                let plan = crate::harness::plan(&root_path);
+                (
+                    crate::harness::predicted_targets(&root_path),
+                    plan.agents && plan.pointer && plan.moved.is_none(),
+                )
+            } else {
+                instructions_file(&root_path, &|p: &Path| p.exists())
+            };
             g.face.print(&format!(
                 "    {}  {root}",
                 s::cyan(&registration.get("repository_id").js())
@@ -2243,7 +2257,7 @@ async fn run(
                 };
                 let _ = store_text;
                 g.face.print(&format!(
-                    "      {} {} {} {}",
+                    "      {} {} {} {} {}",
                     if *here {
                         s::green("●")
                     } else {
@@ -2251,6 +2265,7 @@ async fn run(
                     },
                     s::bold(&js::pad_end(tool.brand, 9)),
                     tool.what,
+                    s::dim(&format!("({})", tool.engine)),
                     s::dim(&if *here {
                         tool.store.to_string()
                     } else {
@@ -2312,9 +2327,28 @@ async fn run(
                     false,
                     "codex",
                 ));
-            } else if agents.is_some_and(|(_, codex)| codex) {
+            } else if codex_wanted {
                 g.trouble("--agents codex was not carried out: the Codex integration is Atlas's, and Atlas is not installed beside Luuna.");
             }
+            // Pi and OpenCode are written by lu itself and need no component CLI (ADR 0094).
+            options.push((
+                "Set up Pi".into(),
+                format!(
+                    "{} loads lu prime into each session",
+                    crate::harness::PI_EXTENSION
+                ),
+                false,
+                "pi",
+            ));
+            options.push((
+                "Set up OpenCode".into(),
+                format!(
+                    "{} adds a /luuna-prime command",
+                    crate::harness::OPENCODE_COMMAND
+                ),
+                false,
+                "opencode",
+            ));
             let list: Vec<(String, String, bool)> = options
                 .iter()
                 .map(|(l, h, c, _)| (l.clone(), h.clone(), *c))
@@ -2335,6 +2369,8 @@ async fn run(
                                 "init" | "onboard" => true,
                                 "hooks" => a.claude,
                                 "codex" => a.codex,
+                                "pi" => a.pi,
+                                "opencode" => a.opencode,
                                 _ => false,
                             })
                             .collect()
@@ -2412,6 +2448,23 @@ async fn run(
                 report(g, &outcomes, "store created");
             }
             if wanted.contains(&"onboard") {
+                match crate::harness::instructions(&root_path) {
+                    Ok(plan) => {
+                        if let Some(name) = plan.moved {
+                            g.ok(&format!("Moved the text of {name} into a new AGENTS.md, the file every agent reads, and made {name} import it"));
+                        } else if plan.agents {
+                            g.ok("Created AGENTS.md, the instructions file every agent reads");
+                        }
+                        if plan.pointer {
+                            g.ok("Created CLAUDE.md, which imports AGENTS.md for Claude Code");
+                        }
+                        instructions = instructions_file(&root_path, &|p: &Path| p.exists()).0;
+                    }
+                    Err(error) if root_path.is_dir() => g.trouble(&format!(
+                        "AGENTS.md and CLAUDE.md could not be created in {root}: {error}"
+                    )),
+                    Err(_) => {}
+                }
                 let previews = run_all(
                     "Preparing the instructions".into(),
                     tools.iter().filter(|t| t.onboard).cloned().collect(),
@@ -2505,6 +2558,36 @@ async fn run(
                     "Codex integration in AGENTS.md and .codex/config.toml",
                 ) {
                     g.push_done("Codex integration".into());
+                }
+            }
+            for (kind, name) in [("pi", "Pi"), ("opencode", "OpenCode")] {
+                if !wanted.contains(&kind) {
+                    continue;
+                }
+                let (path, result) = if kind == "pi" {
+                    (crate::harness::PI_EXTENSION, crate::harness::pi(&root_path))
+                } else {
+                    (
+                        crate::harness::OPENCODE_COMMAND,
+                        crate::harness::opencode(&root_path),
+                    )
+                };
+                match result {
+                    Ok(crate::harness::Wrote::Kept) => g.warn(&format!(
+                        "{path} exists and Luuna did not write it; it was left as it is."
+                    )),
+                    Ok(wrote) => {
+                        g.ok(&format!(
+                            "{name} {} {path}",
+                            match wrote {
+                                crate::harness::Wrote::Created => "set up in",
+                                crate::harness::Wrote::Updated => "updated in",
+                                _ => "already set up in",
+                            }
+                        ));
+                        g.push_done(format!("{name} integration"));
+                    }
+                    Err(error) => g.trouble(&format!("{name} was not set up in {root}: {error}")),
                 }
             }
             if wanted.contains(&"prime") {

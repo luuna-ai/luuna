@@ -333,7 +333,7 @@ async fn the_guide_runs_every_step_with_the_commands_bodies() {
     assert!(ui.panels().contains(&"Sections for CLAUDE.md".to_string()));
     assert!(ui
         .panels()
-        .contains(&"Missions primes an agent with".to_string()));
+        .contains(&"Tickets primes an agent with".to_string()));
     let finish = ui
         .frames
         .lock()

@@ -56,7 +56,20 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("memory", "f6", &["f6", "5"], "Expert memory"),
     ("prompts", "f7", &["f7", "6"], "Prompts"),
     ("runs", "f8", &["f8", "7"], "Runs"),
+    ("intent", "8", &["8"], "Intent: why the project exists"),
+    (
+        "config",
+        "9",
+        &["9"],
+        "Configuration: AGENTS.md, CLAUDE.md and settings",
+    ),
     ("menu", "f10", &["f10", "m"], "Toggle the section menu"),
+    (
+        "agent",
+        "f12",
+        &["f12", "ctrl+g"],
+        "Open, focus or close the agent sidebar",
+    ),
     ("up", "up", &["up", "k", "ctrl+p"], "Move up"),
     ("down", "down", &["down", "j", "ctrl+n"], "Move down"),
     (

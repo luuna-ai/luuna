@@ -68,6 +68,55 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
+/** A run audit (ADR 0099): derived from the run and every one of its events, stored nowhere. */
+export type AuditOutcome = "ok" | "passed" | "warning" | "failed";
+export interface RunAuditPhase {
+  name: string;
+  outcome: AuditOutcome;
+  started_at: string;
+  ended_at: string;
+  offset_ms: number | null;
+  duration_ms: number | null;
+  first_sequence: number;
+  last_sequence: number;
+  events: number;
+}
+export interface RunAuditGate {
+  gate: string;
+  status: "passed" | "failed" | "warning" | "stopped" | "recorded";
+  event: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAuditIssue {
+  severity: "error" | "warning";
+  event: string;
+  phase: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAudit {
+  schema_version: "luuna-run-audit/1";
+  run: { id: string; project_id: string; kind: string; state: RunState; revision: number; created_at: string; updated_at: string };
+  duration_ms: number | null;
+  event_count: number;
+  integrity: { ok: boolean; first_sequence: number | null; last_sequence: number | null; gaps: [number, number][]; duplicates: number; out_of_order: number; foreign_events: number; unparsable_timestamps: number; clock_regressions: number };
+  summary: { phases: number; gates: number; failed_gates: number; errors: number; warnings: number; agents: number };
+  phases: RunAuditPhase[];
+  phases_truncated: boolean;
+  gates: RunAuditGate[];
+  agents: { role: "writer" | "reviewer" | "explorer"; sequence: number; at: string; pid: number | null; provider: string | null; model: string | null; sandbox: string | null }[];
+  issues: RunAuditIssue[];
+  issues_truncated: boolean;
+  event_types: Record<string, number>;
+  /** Mermaid flowchart of the phases. */
+  flow: string;
+  /** Mermaid gantt of the phases on the run's own clock. */
+  gantt: string;
+}
+
 export type ExecutionProfile = "native" | "container";
 
 export interface ManifestCheck {
@@ -459,6 +508,26 @@ export interface RepoConfigStatus {
   path: string;
   repositories: RepoConfigRepository[];
   effective: { agents_sandbox: "on" | "off"; network: "open" | "none" };
+}
+
+/** One finding about an agent instruction file (ADR 0098). */
+export interface AgentFileFinding { level: "ok" | "info" | "warning"; text: string }
+/** One file that instructs coding agents, as the checkout holds it now; content is redacted. */
+export interface AgentFile {
+  path: string;
+  purpose: string;
+  present: boolean;
+  link: string | null;
+  bytes: number;
+  hash: string | null;
+  content: string | null;
+  findings: AgentFileFinding[];
+}
+/** Every repository's agent instruction files and what to fix in them. */
+export interface AgentFilesStatus {
+  project_id: string;
+  warnings: number;
+  repositories: { repository: string; local_path: string; checkout_found: boolean; files: AgentFile[] }[];
 }
 
 export type MemoryScope = "project" | "process" | "user";
@@ -1834,6 +1903,11 @@ export class LuunaClient {
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}${pageQuery(page, "&")}`, { signal });
   }
 
+  /** The run's audit: phases, gates, issues, record integrity and Mermaid diagrams (ADR 0099). */
+  runAudit(id: string, signal?: AbortSignal): Promise<RunAudit> {
+    return this.request(`/runs/${encodeURIComponent(id)}/audit`, { signal });
+  }
+
   eventPage(id: string, after = 0, before?: number, signal?: AbortSignal): Promise<EventEnvelope[]> {
     if (!Number.isSafeInteger(after) || after < 0 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new Error("Invalid event cursor.");
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}&limit=200${before === undefined ? "" : `&before=${before}`}`, { signal });
@@ -1976,6 +2050,11 @@ export class LuunaClient {
 
   repoConfig(projectId: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config`, { signal });
+  }
+
+  /** AGENTS.md, CLAUDE.md and the agent settings files of every checkout, with findings (ADR 0098). */
+  agentFiles(projectId: string, signal?: AbortSignal): Promise<AgentFilesStatus> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/agent-files`, { signal });
   }
 
   /** Trusts the file whose SHA-256 the developer reviewed; refused when it changed since. */

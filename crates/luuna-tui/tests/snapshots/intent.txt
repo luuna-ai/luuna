@@ -1,0 +1,35 @@
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
+ LUUNA  ▸ demo  connected
+╔ LUUNA ══════════════════════╗╔ > Intent ═════════════════════════════════════════════════════════════════════════════╗
+║   1 Home                    ║║Tier 1 · 2 ideas · 1 links                                                             ║
+║   2 Project                 ║║lu intent captures, links and decides them; this view reads.                           ║
+║   3 Repositories            ║║> anchor local-first             ║local-first                                          ║
+║   0 Git                     ║║  idea offline-sync              ║Kind: anchor                                         ║
+║   4 Tickets                 ║║                                 ║- committed                                          ║
+║   5 Expert memory           ║║                                 ║Written by: human:dev                                ║
+║   6 Prompts                 ║║                                 ║Since: 2026-11-01T00:00:00Z                          ║
+║   7 Runs                    ║║                                 ║                                                     ║
+║   8 Intent *                ║║                                 ║LINKS                                                ║
+║   9 Configuration           ║║                                 ║offline-sync serves local-first                      ║
+║     Set up a project        ║║                                 ║                                                     ║
+║   : Commands                ║║                                 ║                                                     ║
+║   ? Help                    ║║                                 ║                                                     ║
+║   w Switch project          ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║PROJECT                      ║║                                 ║                                                     ║
+║demo                         ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+║NEXT PLAN USES               ║║                                 ║                                                     ║
+║No memory                    ║║                                 ║                                                     ║
+║No prompt                    ║║                                 ║                                                     ║
+║                             ║║                                 ║                                                     ║
+╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
+Connecting to the local runtime…
+ r refresh  m menu  ? help

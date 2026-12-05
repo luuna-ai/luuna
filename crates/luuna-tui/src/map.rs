@@ -257,6 +257,7 @@ pub const GROUPS: &[Group] = &[
             beacon("init", &["init"], "", "Create .luuna/beacon/ in the current folder"),
             beacon("config", &["config"], " <subcommand>", "Read and write .luuna/beacon/config.yaml"),
             beacon("onboard", &["onboard"], "", "Add the prompts section to CLAUDE.md or AGENTS.md"),
+            component("library", "library", &["library"], " <list|show|add|install|export>", "Starter prompts: add them here, install them in claude, codex, pi or opencode, or export them to git"),
         ],
     },
     Group {
@@ -374,6 +375,7 @@ pub const GROUPS: &[Group] = &[
             rt("list", "runs"),
             rt("show", "run"),
             rt("events", "events"),
+            rt("audit", "audit"),
             rt("follow", "follow"),
             rt("implement", "implement"),
             rt("candidate", "candidate"),
@@ -473,11 +475,23 @@ pub fn component_call(
 /// Top-level local words beside the groups (ADR 0086): each runs in the client on the current
 /// folder, with no runtime and no saved credentials, like a component verb. Word, arguments as
 /// shown in help, summary.
-pub const LOCAL: &[(&str, &str, &str)] = &[(
-    "prime",
-    " [--budget <tokens>]",
-    "Print agent context: the tickets, memory and prompts of every Luuna store in the current folder",
-)];
+pub const LOCAL: &[(&str, &str, &str)] = &[
+    (
+        "prime",
+        " [--budget <tokens>]",
+        "Print agent context: the tickets, memory and prompts of every Luuna store in the current folder",
+    ),
+    (
+        "watch",
+        " [--name <n>] [--debug] [--dry-run] -- <command…>",
+        "Run your app with its logs captured; jev files a ticket per new warning, error or crash (ADR 0099)",
+    ),
+    (
+        "jev",
+        " status|scan|sweep|always|brief",
+        "Triage logs into tickets: scan a log, sweep Luuna's own log, always-on mode, an agent brief (ADR 0099)",
+    ),
+];
 
 /// The local word `word` is, if any.
 pub fn local(word: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {

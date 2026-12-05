@@ -1,4 +1,4 @@
- 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
@@ -9,12 +9,12 @@
 ║   5 Expert memory *         ║║                                   ║Provenance: Maintainer notes                       ║
 ║   6 Prompts                 ║║                                   ║Hash:                                              ║
 ║   7 Runs                    ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║     Set up a project        ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║   : Commands                ║║                                   ║                                                   ║
-║   ? Help                    ║║                                   ║CONTENT                                            ║
-║   w Switch project          ║║                                   ║Use structured errors                              ║
-║                             ║║                                   ║                                                   ║
-║                             ║║                                   ║                                                   ║
+║   8 Intent                  ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
+║   9 Configuration           ║║                                   ║                                                   ║
+║     Set up a project        ║║                                   ║CONTENT                                            ║
+║   : Commands                ║║                                   ║Use structured errors                              ║
+║   ? Help                    ║║                                   ║                                                   ║
+║   w Switch project          ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

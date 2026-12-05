@@ -77,6 +77,28 @@ pub(super) fn settle_scope(app: &mut AppState, home: &Value) -> bool {
         }
     }
 }
+/// The reads Home makes after its own, one at a time, for the project overview.
+pub const GLANCE: &[&str] = &["memory", "prompts", "intent-show", "agent-files"];
+/// Sends Home's next overview read, if Home is still showing and a project is chosen.
+pub(super) fn glance_next(app: &mut AppState) {
+    if app.workbench.screen != Screen::Home
+        || app.mode != Mode::Workbench
+        || app.active_request.is_some()
+    {
+        return;
+    }
+    let p = project(app);
+    if p.is_empty() || app.workbench.glance.is_empty() {
+        return;
+    }
+    let name = app.workbench.glance.remove(0);
+    let mut flags = Map::new();
+    if name == "memory" {
+        flags.insert("include-user".into(), json!(false));
+    }
+    // `read` puts the workbench back in front, so Home stays on screen while these run.
+    read(app, name, vec![p], flags);
+}
 pub fn open(app: &mut AppState, screen: Screen) {
     if screen == Screen::Setup {
         app.workbench.nav = false;
@@ -126,6 +148,7 @@ pub fn load(app: &mut AppState) {
             {
                 rescope(app);
             }
+            app.workbench.glance = GLANCE.to_vec();
             ("home", vec![])
         }
         Screen::Project => ("project", vec![p.clone()]),
@@ -148,6 +171,8 @@ pub fn load(app: &mut AppState) {
             ("memory", vec![p.clone()])
         }
         Screen::Prompts => ("prompts", vec![p.clone()]),
+        Screen::Intent => ("intent-show", vec![p.clone()]),
+        Screen::Config => ("agent-files", vec![p.clone()]),
         Screen::Runs => {
             if !p.is_empty() {
                 flags.insert("project".into(), json!(p));

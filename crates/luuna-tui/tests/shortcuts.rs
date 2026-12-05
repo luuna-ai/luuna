@@ -259,6 +259,57 @@ fn quit_and_interrupt() {
 }
 
 #[test]
+fn the_agent_key_opens_the_sidebar_from_every_screen_and_takes_the_letters() {
+    for spec in ["f12", "ctrl+g"] {
+        for screen in TOP {
+            let mut a = app(screen);
+            press(&mut a, spec);
+            assert!(a.agent.open && a.agent.focused, "{spec} on {screen:?}");
+            // While the pane has focus, q is a letter of the message, not quit.
+            press(&mut a, "q");
+            assert!(!a.quit, "{spec} on {screen:?}");
+            assert_eq!(a.agent.input, "q");
+            press(&mut a, "esc");
+            assert!(!a.agent.focused);
+            press(&mut a, spec);
+            press(&mut a, spec);
+            assert!(!a.agent.open, "{spec} closes it on {screen:?}");
+        }
+    }
+}
+
+#[test]
+fn keys_typed_in_the_sidebar_never_reach_an_open_form() {
+    let mut a = app(Screen::Missions);
+    press(&mut a, "n");
+    let opened = form(&a).map(str::to_owned);
+    assert!(opened.is_some(), "n opens the new-ticket form");
+    let fields: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    press(&mut a, "f12");
+    for spec in ["ctrl+s", "left", "right", "enter", "tab", "ctrl+u", "x"] {
+        press(&mut a, spec);
+    }
+    assert_eq!(form(&a).map(str::to_owned), opened);
+    assert!(a.pending.is_empty() && a.queue.iter().all(|c| c.op != "invoke"));
+    let after: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    assert_eq!(after, fields);
+}
+
+#[test]
 fn modified_letters_never_fire_single_letter_actions() {
     // Ctrl+S submits forms; on a screen it must not also start setup or change a selection.
     for spec in ["ctrl+s", "ctrl+enter"] {
@@ -567,6 +618,8 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "memory",
         "prompts",
         "runs",
+        "intent",
+        "config",
         "menu",
         "up",
         "down",
@@ -603,6 +656,7 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "clear-context",
         "git",
         "switch-project",
+        "agent",
     ];
     for (name, ..) in ACTIONS {
         assert!(covered.contains(name), "{name} has no shortcut test");

@@ -54,6 +54,8 @@ pub struct PendingPrompt {
 
 pub struct AppState {
     pub workbench: crate::views::WorkbenchState,
+    /// A file to open in the developer's editor on the next loop turn (ADR 0098).
+    pub file_editor: Option<String>,
     pub commands: Vec<CommandDef>,
     pub selected: usize,
     pub filter: String,
@@ -81,6 +83,8 @@ pub struct AppState {
     pub scope: Option<crate::scope::LaunchScope>,
     /// A confirmed switch (ADR 0096): the checkout the main loop reopens the workbench in.
     pub switch_to: Option<std::path::PathBuf>,
+    /// The agent sidebar beside the workbench (ADR 0097).
+    pub agent: crate::sidebar::Sidebar,
     next_id: u64,
 }
 
@@ -88,6 +92,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             workbench: crate::views::WorkbenchState::default(),
+            file_editor: None,
             commands: Vec::new(),
             selected: 0,
             filter: String::new(),
@@ -113,6 +118,7 @@ impl Default for AppState {
             guide: None,
             scope: None,
             switch_to: None,
+            agent: crate::sidebar::Sidebar::default(),
             next_id: 0,
         }
     }
@@ -122,6 +128,10 @@ impl AppState {
     /// Frame-clock hook: true while an eased scroll still needs frames at cadence.
     pub fn animating(&self) -> bool {
         self.scroll.animating() || self.guide.as_ref().is_some_and(|guide| guide.animating())
+    }
+    /// An agent instruction file the Configuration screen opens in the developer's editor.
+    pub fn take_file_editor(&mut self) -> Option<String> {
+        self.file_editor.take()
     }
     /// The editor a guide asked for, to run with the terminal suspended: (prompt id, path).
     pub fn take_editor(&mut self) -> Option<(String, String)> {
@@ -625,7 +635,8 @@ impl AppState {
     }
     /// True while keystrokes are typed text: a form, a prompt, a search, a guide question.
     pub fn text_entry(&self) -> bool {
-        self.mode == Mode::Form
+        self.agent.focused
+            || self.mode == Mode::Form
             || self.prompt.is_some()
             || self.workbench.searching
             || self.mode == Mode::Guide
@@ -640,6 +651,23 @@ impl AppState {
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        // F12 (or Ctrl+G) opens, focuses or closes the agent sidebar from anywhere (ADR 0097).
+        if key.code == KeyCode::F(12) && key.modifiers.is_empty() && self.mode != Mode::Guide {
+            self.agent.toggle();
+            return;
+        }
+        if self.agent.focused && self.mode != Mode::Guide {
+            self.agent.context = crate::views::agent_context(self);
+            let project = self
+                .scope
+                .as_ref()
+                .map(|scope| scope.dir.clone())
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            // Every other key belongs to the pane while it has focus: nothing typed there may
+            // change or submit the form, prompt or screen underneath (Ctrl+S, arrows, Enter).
+            self.agent.key(key, &project);
             return;
         }
         if self.mode == Mode::Guide {
@@ -853,6 +881,10 @@ impl AppState {
         }
     }
     pub fn paste(&mut self, text: &str) {
+        if self.agent.focused && self.mode != Mode::Guide {
+            self.agent.paste(text);
+            return;
+        }
         if self.mode == Mode::Guide {
             if let Some(guide) = self.guide.as_mut() {
                 guide.paste(text);
@@ -881,7 +913,7 @@ impl AppState {
     }
 }
 
-pub const HELP: &str = "LUUNA / TERMINAL WORKBENCH\n\nThe runtime owns projects, tickets, plans, execution and evidence.\nUse F2 (or :) to browse every catalog action. Tab filters its context.\nForms expose every argument and option. Empty options are omitted.\nTab/Up/Down change fields; Alt+Enter (or Ctrl+J) adds a line. Repeated flags use one value per line.\nLeft/Right pick from a field's choices (repositories, records, scopes, yes/no); typing still works.\nEnter advances; Ctrl+S submits. Boolean options take yes or no.\nDocument prompts: Enter adds a line, Ctrl+S submits.\n\nApproval displays the complete plan and hash; type approve (or its first 8 hash digits) to approve exactly that plan.\nTicket, plan, run and memory ids accept their short id: the first 4 or more characters lists show.\nEsc stops a LOCAL request or follower. It does not cancel runtime work.\nChoose the cancel action to request runtime cancellation.\nF5 (or Ctrl+R) refreshes the latest read. Reconnect never retries a mutation.\n\nSTATES\npassed/accepted: verified success\nrunning/implementing/validating: active\nfailed/rejected: failure\nblocked/pending: attention\ninterrupted/reconnecting: interrupted\ncompleted/cancelled: neutral\n\nHome and Board are read-only projections. Catalog actions expose durable evidence, artifacts, memory and publication status. Merging stays the developer's decision.\n\nPgUp/PgDn scroll; q or Ctrl+C exits and leaves the runtime running.";
+pub const HELP: &str = "LUUNA / TERMINAL WORKBENCH\n\nThe runtime owns projects, tickets, plans, execution and evidence.\nUse F2 (or :) to browse every catalog action. Tab filters its context.\nForms expose every argument and option. Empty options are omitted.\nTab/Up/Down change fields; Alt+Enter (or Ctrl+J) adds a line. Repeated flags use one value per line.\nLeft/Right pick from a field's choices (repositories, records, scopes, yes/no); typing still works.\nEnter advances; Ctrl+S submits. Boolean options take yes or no.\nDocument prompts: Enter adds a line, Ctrl+S submits.\n\nApproval displays the complete plan and hash; type approve (or its first 8 hash digits) to approve exactly that plan.\nTicket, plan, run and memory ids accept their short id: the first 4 or more characters lists show.\nEsc stops a LOCAL request or follower. It does not cancel runtime work.\nChoose the cancel action to request runtime cancellation.\nF5 (or Ctrl+R) refreshes the latest read. Reconnect never retries a mutation.\nF12 (or Ctrl+G) opens the agent sidebar: your own Pi beside the workbench, read-only in Ask mode, with your permissions in Act mode (Tab switches). It never approves plans.\n\nSTATES\npassed/accepted: verified success\nrunning/implementing/validating: active\nfailed/rejected: failure\nblocked/pending: attention\ninterrupted/reconnecting: interrupted\ncompleted/cancelled: neutral\n\nHome and Board are read-only projections. Catalog actions expose durable evidence, artifacts, memory and publication status. Merging stays the developer's decision.\n\nPgUp/PgDn scroll; q or Ctrl+C exits and leaves the runtime running.";
 
 #[cfg(test)]
 mod tests {
