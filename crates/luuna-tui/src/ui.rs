@@ -46,7 +46,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
             app.log.pop_front();
         }
     }
-    if crate::layout::installed().layout.style == crate::layout::Style::Panels {
+    if crate::layout::installed().layout.style != crate::layout::Style::Classic {
         return render_panels_chrome(frame, app, theme, area);
     }
     let [menu, header, body, status, footer] = Layout::vertical([
@@ -210,13 +210,51 @@ fn section_name(app: &AppState) -> &'static str {
 /// The panel layout's frame (ADR 0100): a powerline breadcrumb on top, the panels, a powerline
 /// status line with the mode, and LazyGit-style key hints at the bottom.
 fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, area: Rect) {
-    let [top, body, status, footer] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
+    // The tab layout (ADR 0100 amendment 2) frames the workbench in dashed lines with the
+    // section tabs on top; it needs room for its frame, so small terminals get the plain chrome.
+    let tabs = crate::layout::installed().layout.style == crate::layout::Style::Tabs
+        && area.width >= 60
+        && area.height >= 16;
+    let [top, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let (tab_row, body, status, footer) = if tabs {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(DASHED)
+            .border_style(theme.focused())
+            .title(Span::styled(
+                format!(" {} ", section_name(app)),
+                theme.tone("attention").add_modifier(Modifier::BOLD),
+            ))
+            .style(theme.panel());
+        let inner = block.inner(rest);
+        frame.render_widget(block, rest);
+        let [tab_row, rule_top, body, status, rule_bottom, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
+        for row in [rule_top, rule_bottom] {
+            rule(frame, row, theme);
+        }
+        let pad = |r: Rect| Rect {
+            x: r.x + 1,
+            width: r.width.saturating_sub(2),
+            ..r
+        };
+        (Some(pad(tab_row)), body, pad(status), pad(footer))
+    } else {
+        let [body, status, footer] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(rest);
+        (None, body, status, footer)
+    };
     let lavender = theme.selected();
     let mint = theme.chrome();
     let clear = theme.panel();
@@ -235,10 +273,12 @@ fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, are
     let mut spans = Vec::new();
     segment(&mut spans, " luuna ".into(), lavender, mint, theme);
     segment(&mut spans, format!(" {project} "), mint, clear, theme);
-    spans.push(Span::styled(
-        format!(" {}", section_name(app)),
-        theme.accent(),
-    ));
+    if !tabs {
+        spans.push(Span::styled(
+            format!(" {}", section_name(app)),
+            theme.accent(),
+        ));
+    }
     let connection = safe_text(&app.connection);
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     let pad = usize::from(top.width).saturating_sub(used + connection.chars().count() + 1);
@@ -248,6 +288,12 @@ fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, are
         theme.tone(state_tone(&app.connection)),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)).style(theme.base()), top);
+    if let Some(row) = tab_row {
+        frame.render_widget(
+            Paragraph::new(crate::views::render::tab_bar(app, row.width, theme)),
+            row,
+        );
+    }
     render_body(frame, app, theme, body);
     // Status line: mode block, section, then what the workbench last said.
     let mode = if app.workbench.searching {
@@ -313,6 +359,32 @@ fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, are
         ]))
         .style(theme.base()),
         footer,
+    );
+}
+
+/// Dashed frame lines for the tab layout, after the owner's oh-my-posh settings screen.
+const DASHED: ratatui::symbols::border::Set = ratatui::symbols::border::Set {
+    top_left: "╭",
+    top_right: "╮",
+    bottom_left: "╰",
+    bottom_right: "╯",
+    vertical_left: "╎",
+    vertical_right: "╎",
+    horizontal_top: "╌",
+    horizontal_bottom: "╌",
+};
+
+/// A dashed rule across a framed row, joined to the frame's sides.
+fn rule(frame: &mut Frame, row: Rect, theme: Theme) {
+    let row = Rect {
+        x: row.x.saturating_sub(1),
+        width: row.width + 2,
+        ..row
+    };
+    let inner = usize::from(row.width.saturating_sub(2));
+    frame.render_widget(
+        Paragraph::new(format!("├{}┤", "╌".repeat(inner))).style(theme.focused()),
+        row,
     );
 }
 

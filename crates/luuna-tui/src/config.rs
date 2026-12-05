@@ -225,7 +225,7 @@ pub fn defaults_json() -> String {
         },
         "keys": keys,
         "layout": {
-            "style": "panels",
+            "style": "tabs",
             "panels": layout::DEFAULT_PANELS,
             "side_width": 33,
             "expand_focused": true,

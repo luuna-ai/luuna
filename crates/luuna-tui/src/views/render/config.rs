@@ -122,7 +122,7 @@ pub(super) fn render_records(frame: &mut Frame, app: &mut AppState, area: Rect, 
         } else {
             Borders::TOP
         })
-        .border_type(BorderType::Double)
+        .border_type(theme.border())
         .border_style(theme.muted());
     let inside = block.inner(preview_area);
     frame.render_widget(block, preview_area);

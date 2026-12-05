@@ -99,7 +99,7 @@ pub(super) fn render_collection(frame: &mut Frame, app: &AppState, area: Rect, t
     if let Some(preview_area) = preview_area {
         let block = Block::default()
             .borders(Borders::LEFT)
-            .border_type(BorderType::Double)
+            .border_type(theme.border())
             .border_style(theme.muted());
         let inside = block.inner(preview_area);
         frame.render_widget(block, preview_area);
