@@ -436,6 +436,7 @@ mod tests {
             findings: None,
             snoozed_until: None,
             session: None,
+            extra: Default::default(),
         }
     }
 
@@ -564,6 +565,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             dismissed_by: None,
             dismissed_at: None,
+            extra: Default::default(),
         }));
         assert_eq!(
             flow_key(shown, FlowKey::Dismiss).action,

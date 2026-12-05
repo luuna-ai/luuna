@@ -2298,6 +2298,7 @@ mod tests {
             findings: None,
             snoozed_until: None,
             session: None,
+            extra: Default::default(),
         }
     }
 
@@ -2312,6 +2313,7 @@ mod tests {
             proposed_by: None,
             proposal: None,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
+            extra: Default::default(),
         }
     }
 

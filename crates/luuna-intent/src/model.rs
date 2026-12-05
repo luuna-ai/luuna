@@ -140,6 +140,10 @@ pub struct NodeRecord {
     pub decision_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endorses: Option<Endorsement>,
+    /// Fields this build does not know, kept so that a rewrite after a merge
+    /// from a newer Luuna does not drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl NodeRecord {
@@ -166,6 +170,7 @@ impl NodeRecord {
             decided_at: None,
             decision_reason: None,
             endorses: None,
+            extra: Map::new(),
         }
     }
 }
@@ -185,6 +190,10 @@ pub struct EdgeRecord {
     pub proposal: Option<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    /// Fields this build does not know, kept so that a rewrite after a merge
+    /// from a newer Luuna does not drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl EdgeRecord {
@@ -311,6 +320,10 @@ pub struct HeadingRecord {
     pub dismissed_by: Option<Actor>,
     #[serde(rename = "dismissedAt", skip_serializing_if = "Option::is_none")]
     pub dismissed_at: Option<String>,
+    /// Fields this build does not know, kept so that a rewrite after a merge
+    /// from a newer Luuna does not drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -355,6 +368,10 @@ pub struct ProposalRecord {
     pub decided_at: Option<String>,
     #[serde(rename = "decisionReason", skip_serializing_if = "Option::is_none")]
     pub decision_reason: Option<String>,
+    /// Fields this build does not know, kept so that a rewrite after a merge
+    /// from a newer Luuna does not drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// Proposal JSONL has one intentional nullable field: an edge proposal may
@@ -395,6 +412,9 @@ impl Serialize for ProposalRecord {
         }
         if let Some(value) = &self.decision_reason {
             map.serialize_entry("decisionReason", value)?;
+        }
+        for (key, value) in &self.extra {
+            map.serialize_entry(key, value)?;
         }
         map.end()
     }
@@ -459,6 +479,10 @@ pub struct QuestionRecord {
     pub snoozed_until: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// Fields this build does not know, kept so that a rewrite after a merge
+    /// from a newer Luuna does not drop them.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 pub type EventType = String;
@@ -554,6 +578,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             decision_reason: None,
+            extra: Default::default(),
         };
         assert!(
             serde_json::to_string(&proposal)

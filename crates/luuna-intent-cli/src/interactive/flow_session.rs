@@ -800,6 +800,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             decision_reason: None,
+            extra: Default::default(),
         };
         write_jsonl_file(&paths.proposals, &[proposal]).unwrap();
         assert_eq!(read_proposals(&paths).unwrap().len(), 1);

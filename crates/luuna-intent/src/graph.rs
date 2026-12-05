@@ -3,7 +3,9 @@
 use crate::errors::RootsResult;
 use crate::model::{EdgeRecord, EdgeRel, Graph, GraphRecord, IdeaStatus, NodeRecord, NodeStatus};
 use crate::paths::RootsPaths;
-use crate::store::{LockOptions, dedup_by_id, read_jsonl_file, with_lock, write_jsonl_file};
+use crate::store::{
+    LockOptions, dedup_by_id, read_jsonl_file, read_jsonl_for_rewrite, with_lock, write_jsonl_file,
+};
 
 #[must_use]
 pub fn graph_from_records(records: Vec<GraphRecord>) -> Graph {
@@ -43,7 +45,7 @@ where
     with_lock(
         &paths.graph,
         || {
-            let mut graph = read_graph(paths)?;
+            let mut graph = graph_from_records(read_jsonl_for_rewrite(&paths.graph)?);
             let (write, result) = action(&mut graph)?;
             if write {
                 write_jsonl_file(&paths.graph, &graph_records(&graph))?;

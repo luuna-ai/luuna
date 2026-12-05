@@ -576,6 +576,7 @@ mod tests {
                 proposed_by: None,
                 proposal: None,
                 created_at: "now".to_owned(),
+                extra: Default::default(),
             }],
         };
         let mut config = default_config("test");
