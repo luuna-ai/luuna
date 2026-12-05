@@ -189,7 +189,12 @@ or a terminal, taking each answer from a flag and skipping any step left unanswe
 starts or follows an exploration ([ADR 0088](decisions/0088-lu-explore.md)) and walks the
 developer through the proposals: accepted checks reach one new manifest revision through the
 guide's confirm flow, memory is reviewed once the suite is enabled and tickets at the last step;
-lu init --yes --explore only reports the proposals.
+lu init --yes --explore only reports the proposals. The Agents step makes AGENTS.md the one
+instructions file, creating a CLAUDE.md that imports it (`@AGENTS.md`) when none exists, and
+offers Claude Code, Codex, Pi and OpenCode: Pi gets `.pi/extensions/luuna.ts`, which loads
+`lu prime` into each session, and OpenCode a `/luuna-prime` command in
+`.opencode/commands/`; `lu` writes both itself and never writes over a file it did not write
+([ADR 0094](decisions/0094-agents-md-pi-and-opencode-in-init.md)).
 
 ## Runtime ownership
 

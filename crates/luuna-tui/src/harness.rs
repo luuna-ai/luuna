@@ -1,0 +1,298 @@
+//! The coding-agent harness files `lu init` writes in a checkout (ADR 0094): AGENTS.md as the
+//! one instructions file with a CLAUDE.md that imports it, a Pi extension that loads `lu prime`
+//! into each Pi session, and an OpenCode command that does the same. Codex and Claude Code keep
+//! their component setups (`lu memory setup codex`, `lu tickets setup claude`).
+//!
+//! Every file here is written by `lu` itself, needs no component CLI and no runtime, and is never
+//! written over when someone else wrote it: a file Luuna wrote carries [`MARK`], and only such a
+//! file is updated in place.
+use crate::agent_onboarding::{join, AGENTS, CLAUDE, NESTED_CLAUDE};
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// The words every file Luuna writes here carries, so a re-run can tell its own file.
+pub const MARK: &str = "Written by lu init (Luuna)";
+
+/// The CLAUDE.md that points Claude Code at AGENTS.md. `@AGENTS.md` is Claude Code's import, and
+/// rule R86 (ADR 0086) reads it as a pointer, so onboarding writes the Luuna section to AGENTS.md.
+pub const POINTER: &str = "# CLAUDE.md\n\n\
+Claude Code reads this file. The instructions for every coding agent in this repository\n\
+(Claude Code, Codex, Pi, OpenCode) live in AGENTS.md, imported here:\n\n\
+@AGENTS.md\n";
+
+/// The head of a new AGENTS.md; onboarding appends the Luuna section after it.
+pub const AGENTS_HEAD: &str = "# AGENTS.md\n\n\
+Instructions for the coding agents that work in this repository (Claude Code, Codex, Pi,\n\
+OpenCode). CLAUDE.md imports this file, so write shared guidance here.\n";
+
+/// Where the Pi extension goes. Pi loads project extensions from `.pi/extensions/` once the
+/// project is trusted; Luuna's own supervised Pi runs with `--no-extensions` and never loads it.
+pub const PI_EXTENSION: &str = ".pi/extensions/luuna.ts";
+
+/// The Pi extension: the first prompt of each session gets `lu prime` as context.
+pub const PI_SOURCE: &str = r#"// Written by lu init (Luuna). Re-running `lu init` updates this file while this line stays.
+// Loads this repository's Luuna context (`lu prime`: open tickets, project memory, prompts)
+// into the first prompt of every Pi session. Pi loads project extensions once you trust the
+// project. Delete this file to stop it.
+export default function luuna(pi: any) {
+  let primed = false;
+  pi.on("session_start", async () => {
+    primed = false;
+  });
+  pi.on("before_agent_start", async () => {
+    if (primed) return;
+    primed = true;
+    try {
+      const result = await pi.exec("lu", ["prime"], { timeout: 30000 });
+      const text = String(result?.stdout ?? "").trim();
+      if (result?.code !== 0 || !text) return;
+      return {
+        message: {
+          customType: "luuna-prime",
+          content: `Luuna context for this repository (from \`lu prime\`):\n\n${text}`,
+          display: false,
+        },
+      };
+    } catch {
+      return;
+    }
+  });
+}
+"#;
+
+/// Where the OpenCode command goes: `/luuna-prime` in OpenCode. OpenCode reads AGENTS.md itself.
+pub const OPENCODE_COMMAND: &str = ".opencode/commands/luuna-prime.md";
+
+/// The OpenCode command: runs `lu prime` and hands its output to the agent.
+pub const OPENCODE_SOURCE: &str = "---\n\
+description: Load this repository's Luuna context (tickets, memory, prompts) with lu prime\n\
+---\n\
+<!-- Written by lu init (Luuna). Re-running `lu init` updates this file while this line stays. -->\n\
+This is this repository's Luuna context, printed by `lu prime`: open tickets, project memory\n\
+and the prompt workflow. Use it for the rest of the session, and run `lu prime` again after\n\
+the conversation is compacted.\n\n\
+!`lu prime`\n";
+
+/// What setting up the instruction files will do in a checkout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// AGENTS.md does not exist and will be created.
+    pub agents: bool,
+    /// Neither CLAUDE.md nor .claude/CLAUDE.md exists, so a pointer CLAUDE.md will be created.
+    pub pointer: bool,
+}
+
+/// The plan for `root`: what [`instructions`] would create there.
+pub fn plan(root: &Path) -> Plan {
+    let exists = |name: &str| fs::symlink_metadata(join(root, name)).is_ok();
+    Plan {
+        agents: !exists(AGENTS),
+        pointer: !exists(CLAUDE) && !exists(NESTED_CLAUDE),
+    }
+}
+
+/// The instruction files onboarding writes to once [`instructions`] has run in `root`, as the
+/// guide names them: AGENTS.md when CLAUDE.md is (or will be) a pointer, else rule R86's files.
+pub fn predicted_targets(root: &Path) -> String {
+    let plan = plan(root);
+    if plan.pointer {
+        return format!("{AGENTS} (CLAUDE.md imports it)");
+    }
+    let agents = join(root, AGENTS);
+    crate::components::instructions_file(root, &|p: &Path| p == agents || p.exists()).0
+}
+
+/// Makes AGENTS.md the one instructions file in `root`: creates AGENTS.md when it is missing
+/// and, when there is no CLAUDE.md, a CLAUDE.md that imports it. An existing CLAUDE.md is left
+/// as it is; rule R86 then writes the Luuna section to it and to AGENTS.md. Returns what it
+/// created. Nothing is written when `root` is not a folder.
+pub fn instructions(root: &Path) -> io::Result<Plan> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not a folder", root.display()),
+        ));
+    }
+    let plan = plan(root);
+    if plan.agents {
+        create_new(&join(root, AGENTS), AGENTS_HEAD)?;
+    }
+    if plan.pointer {
+        create_new(&join(root, CLAUDE), POINTER)?;
+    }
+    Ok(plan)
+}
+
+fn create_new(path: &Path, text: &str) -> io::Result<()> {
+    use io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(text.as_bytes())
+}
+
+/// What [`write_owned`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Created,
+    Updated,
+    Current,
+    /// The file exists and Luuna did not write it; it was left alone.
+    Kept,
+}
+
+/// Writes `text` to `rel` in `root` unless a file Luuna did not write is there. Refuses a path
+/// with a symbolic link in it, so a link cannot send the file outside the checkout.
+pub fn write_owned(root: &Path, rel: &str, text: &str) -> io::Result<Wrote> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is not a folder", root.display()),
+        ));
+    }
+    let mut at = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} is a symbolic link; not writing through it",
+                        at.display()
+                    ),
+                ))
+            }
+            Ok(meta) if i + 1 < parts.len() && !meta.is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is not a folder", at.display()),
+                ))
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if i + 1 < parts.len() {
+                    fs::create_dir(&at)?;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let path = join(root, rel);
+    let wrote = match fs::read(&path) {
+        Ok(old) if old == text.as_bytes() => return Ok(Wrote::Current),
+        Ok(old) if !String::from_utf8_lossy(&old).contains(MARK) => return Ok(Wrote::Kept),
+        Ok(_) => Wrote::Updated,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Wrote::Created,
+        Err(error) => return Err(error),
+    };
+    fs::write(&path, text)?;
+    Ok(wrote)
+}
+
+/// Sets up Pi in `root`.
+pub fn pi(root: &Path) -> io::Result<Wrote> {
+    write_owned(root, PI_EXTENSION, PI_SOURCE)
+}
+
+/// Sets up OpenCode in `root`.
+pub fn opencode(root: &Path) -> io::Result<Wrote> {
+    write_owned(root, OPENCODE_COMMAND, OPENCODE_SOURCE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_checkout_gets_agents_md_and_a_pointer_claude_md() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(predicted_targets(root), "AGENTS.md (CLAUDE.md imports it)");
+        assert_eq!(
+            instructions(root).unwrap(),
+            Plan {
+                agents: true,
+                pointer: true
+            }
+        );
+        assert_eq!(fs::read_to_string(root.join("CLAUDE.md")).unwrap(), POINTER);
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            AGENTS_HEAD
+        );
+        // Rule R86 reads the new CLAUDE.md as a pointer: the section goes to AGENTS.md only.
+        assert_eq!(
+            crate::components::instructions_file(root, &|p: &Path| p.exists()),
+            ("AGENTS.md".into(), false)
+        );
+        // A re-run creates nothing.
+        assert_eq!(instructions(root).unwrap(), Plan::default());
+    }
+
+    #[test]
+    fn an_existing_claude_md_is_kept_and_agents_md_is_added_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("CLAUDE.md"), "# Mine\n").unwrap();
+        assert_eq!(predicted_targets(root), "CLAUDE.md and AGENTS.md");
+        assert_eq!(
+            instructions(root).unwrap(),
+            Plan {
+                agents: true,
+                pointer: false
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "# Mine\n"
+        );
+        assert_eq!(
+            crate::components::instructions_file(root, &|p: &Path| p.exists()).0,
+            "CLAUDE.md and AGENTS.md"
+        );
+    }
+
+    #[test]
+    fn harness_files_are_created_updated_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(pi(root).unwrap(), Wrote::Created);
+        assert_eq!(pi(root).unwrap(), Wrote::Current);
+        let path = root.join(PI_EXTENSION);
+        fs::write(&path, format!("// {MARK}\nold\n")).unwrap();
+        assert_eq!(pi(root).unwrap(), Wrote::Updated);
+        assert_eq!(fs::read_to_string(&path).unwrap(), PI_SOURCE);
+        fs::write(&path, "// my own extension\n").unwrap();
+        assert_eq!(pi(root).unwrap(), Wrote::Kept);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "// my own extension\n");
+        assert_eq!(opencode(root).unwrap(), Wrote::Created);
+        let command = fs::read_to_string(root.join(OPENCODE_COMMAND)).unwrap();
+        assert!(command.contains("!`lu prime`"), "{command}");
+        assert!(PI_SOURCE.contains(MARK) && OPENCODE_SOURCE.contains(MARK));
+        // The Pi folder makes rule R86 treat AGENTS.md as read by an agent in use.
+        assert!(root.join(".pi").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_folder_cannot_redirect_a_harness_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".opencode")).unwrap();
+        assert!(opencode(dir.path()).is_err());
+        assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn nothing_is_written_outside_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent");
+        assert!(instructions(&missing).is_err());
+        assert!(pi(&missing).is_err());
+        assert!(!missing.exists());
+    }
+}
