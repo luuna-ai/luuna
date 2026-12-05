@@ -48,7 +48,8 @@ lu boards: this project's tickets as a kanban board, and its board file (ADR 010
 
 The board file is plain markdown: move a card under another heading, tick it, retitle it or
 add a \"- [ ] new card\" line, then lu boards sync (luuna.nvim runs it when you save). Deleting a
-line changes nothing. The file is git-ignored; the tickets are the record.
+line changes nothing. Other headings and text are not kept, and a copy older than the last 16
+writes is set aside, not applied. The file is git-ignored; the tickets are the record.
 ";
 
 struct Args {
@@ -338,12 +339,15 @@ fn boards(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result
             let report = project::sync(&project, env)?;
             if json_out {
                 return Ok(ok_json(
-                    json!({"changes": report.changes, "written": report.written, "file": report.file}),
+                    json!({"changes": report.changes, "warnings": report.warnings, "written": report.written, "file": report.file}),
                 ));
             }
             let mut out = String::new();
             for change in &report.changes {
                 let _ = writeln!(out, "{change}");
+            }
+            for warning in &report.warnings {
+                let _ = writeln!(out, "warning: {warning}");
             }
             let _ = writeln!(
                 out,

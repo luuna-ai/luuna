@@ -173,7 +173,11 @@ pub fn add(
     env: &BTreeMap<String, String>,
 ) -> Result<String> {
     let status = need_status(column)?;
-    let out = missions(project, &["create", "--title", title, "--json"], env)?;
+    let out = missions(
+        project,
+        &["create", &format!("--title={title}"), "--json"],
+        env,
+    )?;
     let id = serde_json::from_str::<serde_json::Value>(out.trim())
         .ok()
         .and_then(|v| v.get("id").and_then(|i| i.as_str()).map(str::to_string))
@@ -191,5 +195,6 @@ pub fn rename(
     title: &str,
     env: &BTreeMap<String, String>,
 ) -> Result<()> {
-    missions(project, &["update", id, "--title", title], env).map(|_| ())
+    // `--title=` keeps a title that starts with "--" from reading as a flag.
+    missions(project, &["update", id, &format!("--title={title}")], env).map(|_| ())
 }

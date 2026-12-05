@@ -241,6 +241,63 @@ fn an_old_board_never_undoes_a_newer_ticket_change() {
 }
 
 #[test]
+fn an_expired_copy_is_kept_aside_and_not_applied() {
+    let f = Fixture::new();
+    let a = f.add("Open", "Write the plan");
+    f.json("boards", &["sync"]);
+    let stale = read(&f.board_file());
+    // Seventeen later renders push render 1 out of the kept ones.
+    for n in 0..17 {
+        f.json("boards", &["rename", &a, &format!("Plan v{n}")]);
+    }
+    let moved = stale
+        .replace(&format!("- [ ] Write the plan <!-- lu:{a} -->\n"), "")
+        .replace(
+            "## In progress\n",
+            &format!("## In progress\n\n- [ ] Write the plan <!-- lu:{a} -->\n"),
+        );
+    fs::write(f.board_file(), &moved).unwrap();
+    let synced = f.json("boards", &["sync"]);
+    assert!(synced["changes"].as_array().unwrap().is_empty(), "{synced}");
+    assert_eq!(synced["warnings"].as_array().unwrap().len(), 1, "{synced}");
+    assert_eq!(f.column("Open"), [(a, "Plan v16".into())]);
+    assert_eq!(
+        read(&f.project.join(".luuna/board/board.rejected-1.md")),
+        moved
+    );
+}
+
+#[test]
+fn a_ticked_card_moved_honours_its_column_and_odd_lines_are_ignored() {
+    let f = Fixture::new();
+    let a = f.add("Closed", "Shipped");
+    f.json("boards", &["sync"]);
+    let text = read(&f.board_file());
+    // Drag the ticked card to In progress without unticking it: it reopens there.
+    let moved = text
+        .replace(&format!("- [x] Shipped <!-- lu:{a} -->\n"), "")
+        .replace(
+            "## In progress\n",
+            &format!("## In progress\n\n- [x] Shipped <!-- lu:{a} -->\n"),
+        );
+    fs::write(f.board_file(), moved).unwrap();
+    f.json("boards", &["sync"]);
+    assert_eq!(f.column("In progress"), [(a, "Shipped".into())]);
+    // Checklist lines under a heading of my own make no tickets, and titles may start "--".
+    let text = read(&f.board_file());
+    fs::write(
+        f.board_file(),
+        format!("{text}\n## Notes\n\n- [ ] Buy milk\n")
+            .replace("## Open\n", "## Open\n\n- [ ] --dry-run flag\n"),
+    )
+    .unwrap();
+    f.json("boards", &["sync"]);
+    let open = f.column("Open");
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].1, "--dry-run flag");
+}
+
+#[test]
 fn the_board_is_linked_into_the_notes_vault() {
     let f = Fixture::new();
     assert_eq!(f.lu("links", &["project"]).code, 1, "no vault yet");

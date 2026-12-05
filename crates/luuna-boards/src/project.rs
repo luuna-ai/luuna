@@ -126,13 +126,18 @@ struct Line {
     title: String,
 }
 
-/// The cards of a board file: by ticket id, and the new ones (no marker) in order.
-fn parse(text: &str) -> (BTreeMap<String, Line>, Vec<Line>) {
+/// The cards of a board file: by ticket id, and the new ones (no marker) in order, each
+/// with its line number in the file. Cards under a heading that is not a ticket status
+/// are left out.
+fn parse(text: &str) -> (BTreeMap<String, Line>, Vec<(usize, Line)>) {
     let lines = markdown::lines(text);
     let spans = markdown::board_spans(&lines);
     let mut known = BTreeMap::new();
     let mut new = Vec::new();
     for column in &spans.columns {
+        if tickets::status_of(&column.name).is_none() {
+            continue;
+        }
         for item in &column.items {
             let raw = item.title.as_str();
             let (title, id) = match raw.rfind(MARK_OPEN) {
@@ -158,7 +163,7 @@ fn parse(text: &str) -> (BTreeMap<String, Line>, Vec<Line>) {
                 Some(id) => {
                     known.entry(id).or_insert(line);
                 }
-                None => new.push(line),
+                None => new.push((item.start, line)),
             }
         }
     }
@@ -173,6 +178,8 @@ pub struct Report {
     /// Whether the board file was written.
     pub written: bool,
     pub file: PathBuf,
+    /// Edits that were not applied, and where the copy was kept.
+    pub warnings: Vec<String>,
 }
 
 /// Applies the board file's edits to the tickets, then writes the board again from the
@@ -203,7 +210,23 @@ pub fn sync(project: &Project, env: &BTreeMap<String, String>) -> Result<Report>
         ..Report::default()
     };
     if !current.trim().is_empty() && current != last {
-        apply(project, &current, &seen, env, &mut report)?;
+        match seen.base(&current) {
+            Base::Expired(number) => {
+                // Too old to tell its edits from changes made since: keep it aside, apply nothing.
+                let aside = dir.join(format!("board.rejected-{number}.md"));
+                luuna_fs::write_atomic(&aside, current.as_bytes())
+                    .map_err(|e| crate::Error(e.to_string()))?;
+                report.warnings.push(format!(
+                    "this copy of the board (render {number}) is too old to apply; \
+                     nothing was changed and it was kept at {}",
+                    aside.display()
+                ));
+            }
+            Base::Found(base) => {
+                let base = base.cloned();
+                apply(project, &file, &current, base.as_ref(), env, &mut report)?;
+            }
+        }
     }
     let number = seen.renders.last().map_or(0, |(n, _)| *n);
     let mut fresh = render(project, number)?;
@@ -260,28 +283,39 @@ impl Seen {
         }
     }
 
-    /// The render a saved board is a copy of: the one its `rendered:` names, else the latest.
-    fn base(&self, text: &str) -> Option<&BTreeMap<String, Line>> {
+    /// The render a saved board is a copy of, by its `rendered:` number. A file with no
+    /// number (written by hand) is compared with the tickets.
+    fn base(&self, text: &str) -> Base<'_> {
         let lines = markdown::lines(text);
-        let number = markdown::front_matter(&lines)
+        let Some(number) = markdown::front_matter(&lines)
             .get("rendered")
-            .and_then(|n| n.parse::<u64>().ok());
-        number
-            .and_then(|n| self.renders.iter().find(|(m, _)| *m == n))
-            .or(self.renders.last())
-            .map(|(_, cards)| cards)
+            .and_then(|n| n.parse::<u64>().ok())
+        else {
+            return Base::Found(None);
+        };
+        match self.renders.iter().find(|(m, _)| *m == number) {
+            Some((_, cards)) => Base::Found(Some(cards)),
+            None => Base::Expired(number),
+        }
     }
+}
+
+enum Base<'a> {
+    /// The cards the copy was made from (None: compare with the tickets).
+    Found(Option<&'a BTreeMap<String, Line>>),
+    /// The copy names a render that is no longer kept.
+    Expired(u64),
 }
 
 fn apply(
     project: &Project,
+    file: &Path,
     current: &str,
-    seen: &Seen,
+    base: Option<&BTreeMap<String, Line>>,
     env: &BTreeMap<String, String>,
     report: &mut Report,
 ) -> Result<()> {
     let (now, new) = parse(current);
-    let base = seen.base(current);
     let all = tickets::read(project)?;
     for (id, line) in &now {
         let Some(ticket) = all.iter().find(|t| &t.id == id) else {
@@ -301,8 +335,10 @@ fn apply(
                 title: ticket.title.clone(),
             });
         let status = if !same_name(&line.column, &was.column) {
+            // A box ticked in the same save closes the card wherever it went; a box that
+            // was already ticked follows the column.
             tickets::status_of(&line.column).map(|s| {
-                if line.done && s != "closed" {
+                if line.done && !was.done && s != "closed" {
                     "closed"
                 } else {
                     s
@@ -326,18 +362,22 @@ fn apply(
                 .push(format!("{id}: retitled \"{}\"", line.title));
         }
     }
-    for line in new {
+    let mut lines = markdown::lines(current);
+    for (at, line) in new {
         let column = if line.done {
             "Closed"
         } else {
             line.column.as_str()
         };
-        let column = if tickets::status_of(column).is_some() {
-            column
-        } else {
-            "Open"
-        };
         let id = tickets::add(project, column, &line.title, env)?;
+        // Mark the line with its ticket at once, so a sync that stops later does not file
+        // it again.
+        let text = &lines[at];
+        let body = markdown::bare(text);
+        let end = &text[body.len()..];
+        lines[at] = format!("{body} {MARK_OPEN}{id} {MARK_CLOSE}{end}");
+        luuna_fs::write_atomic(file, lines.concat().as_bytes())
+            .map_err(|e| crate::Error(e.to_string()))?;
         report
             .changes
             .push(format!("{id}: new \"{}\" in {column}", line.title));
@@ -364,11 +404,31 @@ mod tests {
         assert!(known["a-2"].done);
         assert_eq!(
             new,
-            [Line {
-                column: "Open".into(),
-                done: false,
-                title: "Brand new".into()
-            }]
+            [(
+                7,
+                Line {
+                    column: "Open".into(),
+                    done: false,
+                    title: "Brand new".into()
+                }
+            )]
         );
+    }
+
+    #[test]
+    fn cards_under_other_headings_are_left_out() {
+        let text = "## Notes
+
+- [ ] Remember milk
+- [ ] Old <!-- lu:a-1 -->
+
+## Open
+
+- [ ] Real
+";
+        let (known, new) = parse(text);
+        assert!(known.is_empty());
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].1.title, "Real");
     }
 }
