@@ -350,10 +350,7 @@ fn next_plan_summary(app: &AppState, theme: Theme) -> Vec<Line<'static>> {
     let could_pick_memory = picked == 0 && memory_known != Some(0);
     let could_pick_prompt = app.workbench.prompt_selection.is_none() && prompts_known != Some(0);
     if could_pick_memory || could_pick_prompt {
-        lines.push(Line::styled(
-            "Open one with Enter, then press s",
-            theme.muted(),
-        ));
+        lines.push(Line::styled("Open one, press s to add", theme.muted()));
     }
     lines
 }

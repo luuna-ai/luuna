@@ -29,7 +29,7 @@
 ║NEXT PLAN USES               ║║                                                                                       ║
 ║1 memory saved, none picked  ║║                                                                                       ║
 ║No prompt picked (1 saved)   ║║                                                                                       ║
-║Open one with Enter, then    ║║                                                                                       ║
+║Open one, press s to add     ║║                                                                                       ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
  Enter open  s set up a project  r refresh  m menu  ? help
