@@ -1514,6 +1514,26 @@
       ]
     },
     {
+      "id": "runs.audit",
+      "title": "Audit a run: its phases, gates, issues, record integrity and timeline diagrams",
+      "method": "GET",
+      "route": "/api/v1/runs/{id}/audit",
+      "client_method": "runAudit",
+      "desktop": "runs.audit",
+      "tui": "audit",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "R15",
+        "A33"
+      ]
+    },
+    {
       "id": "runs.stream",
       "title": "Follow a run's events live, resuming from the last sequence",
       "method": "GET",

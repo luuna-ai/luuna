@@ -4,6 +4,7 @@ import { canCancel } from "../workflow-state";
 import { runTone, Button, copyText, Disclosure, EmptyState, FieldRow, Form, FormFooter, HeadingRow, Id, Inline, ListGroup, ListRow, LiveOutput, Meta, Placeholder, ReasonNote, Section, StatusBadge, StreamingDots, Surface, submitted, Tag, TextArea, TextField, Toolbar, useNotify, ShortId } from "@luuna/ui";
 import { localTime, runTitle, sessionStatus } from "../shell/runtime";
 import { EventList } from "./EventList";
+import { RunAuditPanel } from "./RunAudit";
 
 /** The history rail: every recorded run as a selectable card, newest first, paged by 200. */
 export function History({ runs, selected, connected, newer, older, onSelect, onRefresh, onNewer, onOlder }: {
@@ -70,6 +71,7 @@ export function EventPanel({ client, active, events, output, live, candidateActi
       </Inline>
       {active.state === "failed" && <ReasonNote block tone="danger" reason="This session failed. Open the final events below for the runtime’s recorded reason." />}
       {output && <Surface level="raised" pad={3} className="assistant-output"><HeadingRow level={4} title="Pi response" /><LiveOutput key={active.id} label="Pi response" live={!isTerminal(active.state)} followKey={output.length}>{output}</LiveOutput></Surface>}
+      <RunAuditPanel client={client} runId={active.id} />
       <EventList key={active.id} events={events} client={client} runId={active.id} />
       {!events.length && <EmptyState>Waiting for the runtime’s event record…</EmptyState>}
       <Meta block className="event-caption">Events replay from the last received sequence after an interruption. A completed session is not a validation result.</Meta>

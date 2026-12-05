@@ -3,6 +3,8 @@ RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   luuna-tui run list                        List runs, newest first
   luuna-tui run show <run>                  Show one run's authoritative state
   luuna-tui run events <run>                Replay a run's durable events after a cursor
+  luuna-tui run audit <run>                 Audit a run: its phases, gates, issues, record integrity
+                                            and timeline diagrams
   luuna-tui run follow <run>                Follow a run's events live, resuming from the last
                                             sequence
   luuna-tui run implement <run>             Start the approved workflow's scoped writer
