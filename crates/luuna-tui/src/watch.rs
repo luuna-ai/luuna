@@ -342,7 +342,9 @@ pub async fn watch(args: &[String], program: &str) -> Report {
             };
         }
     };
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+    // Bounded: a reader waits when the queue is full, so a fast app is held back by its
+    // pipes instead of growing memory.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(bool, Vec<u8>)>(64);
     let out = child
         .stdout
         .take()
@@ -430,7 +432,11 @@ pub async fn watch(args: &[String], program: &str) -> Report {
             record_line(&mut log, &mut triage, index == 1, buffer);
         }
     }
+    // Readers still blocked on a pipe a descendant holds open are stopped, not awaited.
     for handle in [out, err].into_iter().flatten() {
+        if !handle.is_finished() {
+            handle.abort();
+        }
         let _ = handle.await;
     }
     let status = if done {
@@ -459,13 +465,6 @@ pub async fn watch(args: &[String], program: &str) -> Report {
         found.push((incident, filed));
     }
     let mut stderr = String::new();
-    if !filing.dry_run {
-        if let Err(error) = store.save_state(&filing.state) {
-            stderr.push_str(&format!(
-                "jev: could not save .luuna/jev/state.json: {error}\n"
-            ));
-        }
-    }
     stderr.push_str(&summary(
         &found,
         triage.line_count(),
@@ -488,14 +487,14 @@ pub async fn watch(args: &[String], program: &str) -> Report {
 async fn drain(
     mut stream: impl AsyncRead + Unpin,
     is_err: bool,
-    tx: tokio::sync::mpsc::UnboundedSender<(bool, Vec<u8>)>,
+    tx: tokio::sync::mpsc::Sender<(bool, Vec<u8>)>,
 ) {
     let mut buffer = vec![0u8; 8192];
     loop {
         match stream.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if tx.send((is_err, buffer[..n].to_vec())).is_err() {
+                if tx.send((is_err, buffer[..n].to_vec())).await.is_err() {
                     break;
                 }
             }
@@ -642,7 +641,7 @@ async fn sweep_runtime(store: &Store, dry_run: bool) -> String {
     let Ok(text) = std::fs::read(&path) else {
         return String::new();
     };
-    let mut state = store.state();
+    let state = store.state();
     let key = path.display().to_string();
     let mut offset = state["cursors"][key.as_str()].as_u64().unwrap_or(0) as usize;
     if offset > text.len() {
@@ -683,15 +682,13 @@ async fn sweep_runtime(store: &Store, dry_run: bool) -> String {
             Filed::Failed(_) | Filed::Skipped("ticket budget for this run is spent")
         )
     });
-    if !filing.dry_run {
-        state = filing.state;
-        if !state["cursors"].is_object() {
-            state["cursors"] = json!({});
-        }
-        if !unfiled {
+    if !filing.dry_run && !unfiled {
+        let _ = store.update(|state| {
+            if !state["cursors"].is_object() {
+                state["cursors"] = json!({});
+            }
             state["cursors"][key.as_str()] = json!(text.len());
-        }
-        let _ = store.save_state(&state);
+        });
     }
     if found.is_empty() {
         return format!(
@@ -889,11 +886,6 @@ pub async fn jev_main(args: &[String], program: &str) -> Report {
                     out.push('\n');
                 }
                 found.push((incident, filed));
-            }
-            if !dry_run {
-                if let Err(error) = store.save_state(&filing.state) {
-                    return fail(1, format!("jev: could not save state: {error}"));
-                }
             }
             out.push_str(&summary(&found, triage.line_count(), path));
             ok(out)

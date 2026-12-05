@@ -430,6 +430,15 @@ impl Triage {
                 self.close();
                 return;
             }
+            // A Rust panic's message is the unindented line after its header; it names the
+            // panic, so it is kept and fingerprinted with it.
+            let panic_header = current.lines.len() == 1 && current.lines[0].contains("panicked at");
+            if panic_header && classify(&line).is_none() && !line.trim().is_empty() {
+                current.lines.push(one_line_keep_indent(&kept));
+                current.message = format!("panic: {}", message(&kept));
+                current.fingerprint = fingerprint(current.level, &current.message);
+                return;
+            }
         }
         match classify(&line) {
             Some(level) => {
@@ -734,12 +743,24 @@ impl Store {
             &(serde_json::to_string_pretty(state)? + "\n"),
         )
     }
+    /// The lock every change to `state.json` holds from reading it to saving it, so two
+    /// watches or a watch and a scan never lose each other's updates (ADR 0093's protocol).
+    pub fn lock(&self) -> std::io::Result<luuna_fs::FileLock> {
+        self.ensure()?;
+        luuna_fs::acquire(&self.dir().join("state.json")).map_err(std::io::Error::other)
+    }
+    /// Applies `change` to the current state under the lock and saves it.
+    pub fn update(&self, change: impl FnOnce(&mut Value)) -> std::io::Result<Value> {
+        let _lock = self.lock()?;
+        let mut state = self.state();
+        change(&mut state);
+        self.save_state(&state)?;
+        Ok(state)
+    }
 }
 
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path)
+    luuna_fs::write_atomic(path, text.as_bytes()).map_err(std::io::Error::other)
 }
 
 /// What filing an incident did.
@@ -775,6 +796,19 @@ impl Filing<'_> {
             return Filed::Skipped("below the minimum level");
         }
         let now = chrono_now();
+        // From reading the state to saving it, nothing else changes it: the dedupe decision
+        // and the ticket it leads to are made against the current file, not a snapshot.
+        let _lock = if self.dry_run {
+            None
+        } else {
+            match self.store.lock() {
+                Ok(lock) => {
+                    self.state = self.store.state();
+                    Some(lock)
+                }
+                Err(error) => return Filed::Failed(format!("jev state is locked: {error}")),
+            }
+        };
         if !self.state["incidents"].is_object() {
             self.state["incidents"] = json!({});
         }
@@ -782,8 +816,11 @@ impl Filing<'_> {
             let count = known["count"].as_u64().unwrap_or(1) + incident.occurrences.max(1) as u64;
             known["count"] = json!(count);
             known["last_seen"] = json!(now);
-            if let Some(ticket) = known["ticket"].as_str() {
-                return Filed::Known(ticket.to_string());
+            if let Some(ticket) = known["ticket"].as_str().map(str::to_owned) {
+                if !self.dry_run {
+                    let _ = self.store.save_state(&self.state);
+                }
+                return Filed::Known(ticket);
             }
         }
         if self.dry_run {
@@ -843,8 +880,8 @@ impl Filing<'_> {
                     "first_seen": now,
                     "last_seen": now,
                 });
-                // Saved at once: a watch that is killed after filing must not file the same
-                // incident again when it restarts.
+                // Saved at once, under the lock: a watch that is killed after filing must not
+                // file the same incident again when it restarts.
                 let _ = self.store.save_state(&self.state);
                 Filed::Ticket(id)
             }
@@ -1002,7 +1039,12 @@ mod tests {
         let panic = triage(
             "thread 'main' panicked at src/lib.rs:10:5:\nindex out of bounds\nnote: run with `RUST_BACKTRACE=1`\n   0: std::panicking\nINFO ok\n",
         );
+        assert_eq!(panic.len(), 1, "{panic:?}");
         assert_eq!(panic[0].level, Level::Fatal);
+        assert_eq!(panic[0].message, "panic: index out of bounds");
+        assert_eq!(panic[0].lines.len(), 4);
+        let other = triage("thread 'main' panicked at src/lib.rs:10:5:\ncalled unwrap on None\n");
+        assert_ne!(panic[0].fingerprint, other[0].fingerprint);
         let node = triage("Error: ENOENT open '/tmp/x'\n    at Object.openSync (fs.js:1:1)\n    at main (/app/index.js:5:3)\n");
         assert_eq!(node.len(), 1);
         assert_eq!(node[0].lines.len(), 3);
