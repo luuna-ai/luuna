@@ -502,14 +502,44 @@ impl Store {
             )?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
-        for (id, revision, plan_revision) in superseded {
+        // A run that produced a candidate but never started its checks is idle
+        // too, and its approval is now stale: it could never validate, cancel
+        // or be dismissed (ADR 0083, amended). Settle it with the others.
+        let mut superseded: Vec<(String, u64, u64, String)> = superseded
+            .into_iter()
+            .map(|(id, revision, plan_revision)| {
+                let reason = format!("plan revision {plan_revision} was superseded by revision {} before implementation; approve the latest revision", plan.revision);
+                (id, revision, plan_revision, reason)
+            })
+            .collect();
+        let validating = {
+            let mut statement =
+                tx.prepare("SELECT id FROM runs WHERE plan_id=?1 AND state=?2 ORDER BY rowid")?;
+            let rows = statement.query_map(
+                params![plan.id, crate::state_json(RunState::Validating)?],
+                |r| r.get::<_, String>(0),
+            )?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for id in validating {
+            let run =
+                crate::get_run(&tx, &id)?.ok_or_else(|| StorageError::NotFound(id.clone()))?;
+            let Some(candidate) = crate::validation::idle_pending_candidate(&tx, &run)? else {
+                continue;
+            };
+            let plan_revision = run.metadata["plan_revision"].as_u64().unwrap_or_default();
+            let reason = format!("plan revision {plan_revision} was superseded by revision {} before the candidate's checks started; approve the latest revision", plan.revision);
+            crate::validation::cancel_pending_candidate(&tx, candidate, &reason)?;
+            superseded.push((id, run.revision, plan_revision, reason));
+        }
+        for (id, revision, plan_revision, reason) in superseded {
             transition(
                 &tx,
                 &id,
                 revision,
                 RunState::Cancelled,
                 "plan.superseded",
-                json!({"plan_revision": plan_revision, "superseded_by": plan.revision, "reason": format!("plan revision {plan_revision} was superseded by revision {} before implementation; approve the latest revision", plan.revision)}),
+                json!({"plan_revision": plan_revision, "superseded_by": plan.revision, "reason": reason}),
             )?;
         }
         let created_at = now();

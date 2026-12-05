@@ -1520,7 +1520,10 @@ async fn cancel(
     if run.state.is_terminal() {
         return Ok((StatusCode::OK, Json(run)));
     }
-    if run.state.cancellable_without_worker() {
+    // A `validating` run with no worker waits for the developer to start its
+    // checks; storage settles it when its candidate is still pending and
+    // refuses otherwise.
+    if run.state.cancellable_without_worker() || run.state == RunState::Validating {
         return store
             .cancel_idle_run(&id)
             .map(|run| (StatusCode::OK, Json(run)))

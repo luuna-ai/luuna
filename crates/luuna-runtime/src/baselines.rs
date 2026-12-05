@@ -844,7 +844,27 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
         );
         return;
     }
-    let tree = match state.git.commit_tree(&root, &observation.head_commit).await {
+    // The commit the baseline binds to. A plan binds to the base its manifest
+    // was confirmed at, and Luuna's own `.luuna/` store commits do not move
+    // that base (ADR 0077). A ticket, memory or prompt write after the
+    // confirmation moves HEAD by such a commit only, so the baseline records
+    // the confirmed base: the code it checks is the same, and the implement
+    // gate requires exactly that commit (ADR 0090).
+    let head = observation.head_commit.clone();
+    let commit = match job
+        .manifest
+        .base_commits
+        .get(&job.registration.repository_id)
+    {
+        Some(base)
+            if *base != head
+                && crate::stores::at_planned_base(&state, &root, base, &head).await =>
+        {
+            base.clone()
+        }
+        _ => head.clone(),
+    };
+    let tree = match state.git.commit_tree(&root, &commit).await {
         Ok(tree) => tree,
         Err(error) => {
             fail(&state, format!("cannot resolve commit tree: {error}"), None);
@@ -854,7 +874,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     let identity = BaselineIdentity {
         manifest_hash: job.manifest.hash.clone(),
         repository_id: job.registration.repository_id.clone(),
-        commit: observation.head_commit.clone(),
+        commit,
         tree,
     };
     let candidate_hash = match identity.hash() {
@@ -940,6 +960,16 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             "reason": "the checkout had no changes outside .luuna/, so the checks ran in it",
         }),
     };
+    let mut checkout = checkout;
+    if identity.commit != head {
+        checkout["store_commits"] = json!({
+            "head": head,
+            "reason": format!(
+                "HEAD {head} differs from the confirmed base {} only by commits to .luuna/, so the baseline is recorded against the base",
+                identity.commit
+            ),
+        });
+    }
 
     // Probe every recipe, but bind the aggregate to required checks only so
     // optional checks do not change scheduling's environment identity. It is fixed
@@ -1155,7 +1185,16 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
                 } else {
                     state.git.code_changes(&root).await
                 };
-                if after.head_commit != identity.commit {
+                // Store commits made while checks ran leave the code as it
+                // was too (ADR 0077).
+                if !crate::stores::at_planned_base(
+                    &state,
+                    &root,
+                    &identity.commit,
+                    &after.head_commit,
+                )
+                .await
+                {
                     drift = Some(format!(
                         "HEAD moved from {} to {} while checks ran",
                         identity.commit, after.head_commit

@@ -2047,9 +2047,23 @@ fn changed_remote_rebind_withdraws_confirmation_and_preserves_history() {
 
 #[test]
 fn pending_candidate_can_be_superseded_but_running_checks_cannot() {
-    let (mut store, first, _) = candidate_fixture();
+    let (mut store, first, candidate) = candidate_fixture();
     let next = super_plan(&first, 2);
     store.open_plan_workflow("workflow-2", &next).unwrap();
+    // The old run's approval is stale, so it can never validate: the new plan
+    // settles it and its pending candidate instead of leaving it validating.
+    let old = store.get_run("workflow-1").unwrap().unwrap();
+    assert_eq!(old.state, RunState::Cancelled);
+    let last = store.events_after("workflow-1", 0).unwrap();
+    let last = last.last().unwrap();
+    assert_eq!(last.event_type, "plan.superseded");
+    assert!(last.payload["reason"]
+        .as_str()
+        .unwrap()
+        .contains("before the candidate's checks started"));
+    let settled = store.current_candidate("workflow-1").unwrap().unwrap();
+    assert_eq!(settled.candidate.hash, candidate.hash);
+    assert_eq!(settled.status, luuna_domain::CandidateStatus::Cancelled);
     let (mut store, first, candidate) = candidate_fixture();
     let run = store.get_run("workflow-1").unwrap().unwrap();
     store
@@ -2060,4 +2074,34 @@ fn pending_candidate_can_be_superseded_but_running_checks_cannot() {
         .unwrap_err()
         .to_string()
         .contains("live workflow"));
+}
+
+#[test]
+fn cancel_settles_a_validating_run_only_while_its_candidate_is_pending() {
+    let (mut store, _, candidate) = candidate_fixture();
+    let cancelled = store.cancel_idle_run("workflow-1").unwrap();
+    assert_eq!(cancelled.state, RunState::Cancelled);
+    let events = store.events_after("workflow-1", 0).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.event_type, "run.cancelled");
+    assert_eq!(last.payload["previous_state"], "validating");
+    let settled = store.current_candidate("workflow-1").unwrap().unwrap();
+    assert_eq!(settled.candidate.hash, candidate.hash);
+    assert_eq!(settled.status, luuna_domain::CandidateStatus::Cancelled);
+
+    // Once checks have started, a worker owns the run and only it can stop it.
+    let (mut store, _, candidate) = candidate_fixture();
+    let run = store.get_run("workflow-1").unwrap().unwrap();
+    store
+        .begin_candidate_validation(&run.id, run.revision, &candidate.hash)
+        .unwrap();
+    assert!(store
+        .cancel_idle_run("workflow-1")
+        .unwrap_err()
+        .to_string()
+        .contains("only the worker that owns it can stop it"));
+    assert_eq!(
+        store.get_run("workflow-1").unwrap().unwrap().state,
+        RunState::Validating
+    );
 }

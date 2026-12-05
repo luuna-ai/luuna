@@ -990,6 +990,36 @@ fn current_candidate(connection: &Connection, run_id: &str) -> Result<Option<Can
         .transpose()
 }
 
+/// The candidate of a `validating` run that still waits for the developer to
+/// start its checks. No worker owns such a run, so it is idle like `approved`
+/// and can be cancelled directly (ADR 0083, amended): a re-plan supersedes it
+/// and a cancel settles it.
+pub(crate) fn idle_pending_candidate(
+    connection: &Connection,
+    run: &crate::RunRecord,
+) -> Result<Option<CandidateEvidence>> {
+    if run.state != RunState::Validating {
+        return Ok(None);
+    }
+    Ok(current_candidate(connection, &run.id)?
+        .filter(|candidate| candidate.status == CandidateStatus::Pending))
+}
+
+/// Settle an idle pending candidate as cancelled, in the transaction that
+/// cancels its run, so the candidate never outlives the run as pending.
+pub(crate) fn cancel_pending_candidate(
+    tx: &Transaction<'_>,
+    mut evidence: CandidateEvidence,
+    reason: &str,
+) -> Result<()> {
+    evidence.status = CandidateStatus::Cancelled;
+    evidence.reason = Some(reason.into());
+    evidence.finished_at = Some(now());
+    evidence.stage_started_at = None;
+    evidence.stage_checkpoint_at = None;
+    save_candidate(tx, &evidence)
+}
+
 fn require_candidate(
     connection: &Connection,
     run_id: &str,

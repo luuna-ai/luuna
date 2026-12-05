@@ -33,3 +33,11 @@ Beacon's plain-text output stays as the faithful port prints it (`list` and `que
 - `crates/luuna-tui/tests/command_groups.rs`: a short `lu memory forget` names `luuna-tui memory forget is missing <hash>` and the grouped usage, never the flat form. The outside-every-project message shows the grouped usage with the program name.
 - `crates/luuna-tui/src/map.rs` unit tests: `query` is a component verb and `list` a runtime verb in tickets, memory and prompts. Snapshots in `crates/luuna-tui/tests/snapshots/` updated.
 - Manual end-to-end run on a disposable runtime (listed in the pull request): every verb of every group, the installed hooks (`luuna-missions guard`, `luuna-atlas hook`, both `prime` commands) and the hidden names.
+
+## Amendment (2026-12-05): the baseline gate follows the same rule
+
+Decision 1 was applied where the writer and the task graph start, but not to the baseline. A baseline bound to the HEAD it observed, and the implement gate (`BaselineEvidence::authorizes`) requires the baseline's commit to equal the plan's base exactly. So in the default setup (confirm the manifest, create a ticket, which Luuna commits, then run the baseline, plan and approve) implement was refused with "baseline commit … is not the plan base".
+
+A baseline now binds to the confirmed manifest's base commit for its repository when HEAD differs from that base only by store commits (`stores::at_planned_base`, the same check). The checks run where they would have run: the checkout, whose code is the base's code, or the ADR 0084 worktree created at the base when the checkout has other changes. The `baseline.started` event's `checkout.store_commits` names the HEAD and says why. The check after the run accepts a HEAD that only gained store commits while checks ran. A developer commit after confirmation still binds the baseline to HEAD and implement is still refused. The gate itself is unchanged.
+
+Evidence: `crates/luuna-runtime/tests/writer.rs` `a_store_commit_before_the_baseline_does_not_block_implementation` (fails on the old code with the baseline bound to the store commit) and `a_code_commit_before_the_baseline_still_binds_it_to_head`.

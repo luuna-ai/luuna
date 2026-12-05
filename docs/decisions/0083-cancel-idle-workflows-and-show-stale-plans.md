@@ -32,3 +32,12 @@ Not changed: the desktop offers Cancel only for active work; cancelling a run in
 - `crates/luuna-storage/tests/cancel_idle.rs` `cancelling_an_idle_workflow_settles_it_once_and_refuses_working_runs`: `plan_ready`, `approved` and `paused` settle with the event payload, repeat writes nothing, a running run is refused, an unknown run is not found, and the state survives a reopen.
 - `crates/luuna-runtime/tests/withdraw.rs`: `an_approved_workflow_that_never_started_is_cancelled_and_the_ticket_can_be_planned_again`, `a_plan_ready_workflow_is_withdrawn_before_approval`, `a_ticket_edit_leaves_the_approved_plan_approved_but_stale_and_cancel_still_settles_it`.
 - `crates/luuna-tui/src/projections.rs` `stale_tests::a_plan_for_an_earlier_ticket_revision_is_stale_and_waits_for_a_new_plan`; `packages/api-client/test/board-stale.test.ts`; `apps/desktop/src/BoardStale.test.tsx`.
+
+## Amendment (2026-12-05): a validating run whose checks never started is idle
+
+After the writer finishes, a workflow waits in `validating` with a `pending` candidate until the developer starts its checks. No worker owns it. Decision 2 refused to cancel it, and opening a new plan revision superseded only `plan_ready` and `approved` runs, so after a ticket edit and re-plan the old run could not validate (its approval was stale), could not be cancelled (409) or dismissed, and project purge counted it as busy until a restart.
+
+- `Store::cancel_idle_run` also settles a `validating` run whose current candidate is `pending`. In the same transaction the candidate becomes `cancelled` with a reason. Once its checks have started (candidate `validating` or later) a worker owns the run and the refusal stands. `RunState::cancellable_without_worker()` is unchanged, because the state alone does not say whether checks started; the route sends `validating` runs with no worker to storage, which decides.
+- Opening a new plan revision cancels that plan's `validating` runs whose candidate is still `pending`, together with the `plan_ready` and `approved` ones, with a `plan.superseded` event that says the candidate's checks never started.
+
+Evidence: `crates/luuna-storage/tests/writer.rs` `pending_candidate_can_be_superseded_but_running_checks_cannot` and `cancel_settles_a_validating_run_only_while_its_candidate_is_pending`; `crates/luuna-runtime/tests/writer.rs` `a_validating_run_whose_checks_never_started_can_be_cancelled` (cancel answers 200, then dismiss works).
