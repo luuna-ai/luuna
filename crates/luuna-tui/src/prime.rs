@@ -18,6 +18,7 @@ use crate::text::{truncate, wrap};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+mod discovered;
 mod explore;
 
 pub const STEPS: [&str; 9] = [
@@ -922,12 +923,34 @@ async fn confirm_flow(
         .map(J::js)
         .collect();
     let policy = draft.get("policy");
+    let say = |key: &str, default: &str, plain: &[(&str, &str)]| {
+        let value = policy.get(key).or(&J::str(default)).js();
+        plain
+            .iter()
+            .find(|(v, _)| *v == value)
+            .map(|(_, words)| words.to_string())
+            .unwrap_or(value)
+    };
+    // v1 has one policy (plan approval, automatic PR, human merge); it is
+    // shown in words so a developer can tell what it means for them.
     g.face.print(&format!(
-        "    {}  approval {} · publish {} · merge {}",
-        s::dim("policy"),
-        policy.get("approval").or(&J::str("plan")).js(),
-        policy.get("publish").or(&J::str("automatic_pr")).js(),
-        s::bold(&policy.get("merge").or(&J::str("human")).js())
+        "    {}  {} · {} · {}",
+        s::dim("rules "),
+        say(
+            "approval",
+            "plan",
+            &[("plan", "you approve every plan before an agent writes")]
+        ),
+        say(
+            "publish",
+            "automatic_pr",
+            &[("automatic_pr", "finished work becomes a pull request")]
+        ),
+        s::bold(&say(
+            "merge",
+            "human",
+            &[("human", "you merge; Luuna never does")]
+        ))
     ));
     for repository in draft.get("repositories").items() {
         let remote = repository.get("remote");
@@ -939,7 +962,7 @@ async fn confirm_flow(
             .count();
         g.face.print(&truncate(
             &format!(
-                "    {}  {} · {} · {} · {} required check(s)",
+                "    {}  {} · base branch {} · {} · {}",
                 s::cyan(&repository.get("id").js()),
                 if remote.truthy() {
                     remote.js()
@@ -947,14 +970,22 @@ async fn confirm_flow(
                     s::yellow("no remote")
                 },
                 repository.get("default_branch").js(),
-                repository.get("execution").js(),
-                required
+                match repository.get("execution").js().as_str() {
+                    "native" => "runs on this machine".to_string(),
+                    "container" => "runs in a container".to_string(),
+                    other => other.to_string(),
+                },
+                if required == 0 {
+                    s::yellow("no required check yet")
+                } else {
+                    explore::count(required, "required check", "required checks")
+                }
             ),
             WIDTH - 1,
         ));
     }
     for problem in &problems {
-        g.warn(&format!("Needs an edit: {problem}"));
+        g.warn(&discovered::manifest_problem(problem));
     }
     let directory = std::env::temp_dir().join(format!(
         "luuna-prime-{}",
@@ -1008,7 +1039,10 @@ async fn confirm_flow(
             // `init --yes --confirm-manifest` confirms only the discovered manifest, never a
             // revision made from an exploration's accepted checks (ADR 0088).
             match g.pick(label, &options, initial, |a| if source == DraftSource::Discovery && a.confirm_manifest { "confirm" } else { "skip" }).await? {
-                "skip" => return Ok(false),
+                "skip" => {
+                    g.note(&format!("No manifest is confirmed yet, so nothing can be planned or baselined. Explorers can still read the code and propose checks. Come back with {} init --project {project_id}, or {} discover {project_id} then {} confirm {project_id} <file>.", g.name, g.name, g.name));
+                    return Ok(false);
+                }
                 "check" => {
                     let target = if missing.len() > 1 {
                         let choices: Vec<(String, String, usize)> = missing.iter().map(|i| (draft.get("repositories").at(*i).get("id").js(), String::new(), *i)).collect();
@@ -1665,86 +1699,7 @@ async fn run(
             .await?;
         discovery = found;
         if let Some(d) = &discovery {
-            for repository in d.get("repositories").items() {
-                let profiles = repository.get("profiles");
-                g.face.print(&format!(
-                    "    {}  {}",
-                    s::cyan(&repository.get("repository_id").js()),
-                    if profiles.items().is_empty() {
-                        s::dim("no stack profile recognized")
-                    } else {
-                        crate::js::J::Arr(profiles.items().to_vec())
-                            .items()
-                            .iter()
-                            .map(J::js)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                ));
-                for proposed in repository.get("proposed_checks").items() {
-                    let check = proposed.get("check");
-                    let mut parts = vec![check.get("executable").js_or_empty()];
-                    parts.extend(check.get("args").items().iter().map(J::js_or_empty));
-                    let required = check.get("required").truthy();
-                    let missing = proposed.get("missing_tools");
-                    g.face.print(&truncate(
-                        &format!(
-                            "      {} {} {}  {}{}",
-                            if required {
-                                s::green("■")
-                            } else {
-                                s::dim("□")
-                            },
-                            js::pad_end(&check.get("id").js(), 12),
-                            parts.join(" "),
-                            s::dim(&format!(
-                                "{} · {}",
-                                if required { "required" } else { "optional" },
-                                proposed.get("confidence").js()
-                            )),
-                            if proposed.get("capability").as_str() == Some("missing") {
-                                format!(
-                                    "  {}",
-                                    s::yellow(&format!(
-                                        "missing {}",
-                                        if missing.nullish() {
-                                            "tools".to_string()
-                                        } else {
-                                            missing
-                                                .items()
-                                                .iter()
-                                                .map(J::js_or_empty)
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
-                                        }
-                                    ))
-                                )
-                            } else {
-                                String::new()
-                            }
-                        ),
-                        WIDTH - 1,
-                    ));
-                }
-                if repository.get("proposed_checks").items().is_empty() {
-                    g.note(
-                        "No checks proposed: a baseline will offer the testing-setup prerequisite.",
-                    );
-                }
-            }
-            for asked in d.get("questions").items() {
-                let repository = asked.get("repository_id");
-                g.warn(&format!(
-                    "{}{}: {}",
-                    if repository.truthy() {
-                        format!("{} · ", repository.js())
-                    } else {
-                        String::new()
-                    },
-                    asked.get("topic").js(),
-                    asked.get("detail").js()
-                ));
-            }
+            discovered::show(g, d);
             g.finish(2, "done");
         } else {
             g.finish(2, "skipped");

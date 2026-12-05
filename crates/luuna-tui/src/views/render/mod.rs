@@ -222,19 +222,8 @@ fn render_navigation(frame: &mut Frame, app: &AppState, area: Rect, theme: Theme
             )),
             Line::raw(""),
             heading("NEXT PLAN USES", theme),
-            Line::raw(match app.workbench.memory_ids.len() {
-                0 => "No memory".to_string(),
-                1 => "1 memory".to_string(),
-                n => format!("{n} memories"),
-            }),
         ];
-        lines.push(Line::raw(
-            app.workbench
-                .prompt_selection
-                .as_deref()
-                .map(safe_text)
-                .unwrap_or_else(|| "No prompt".into()),
-        ));
+        lines.extend(next_plan_summary(app, theme));
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: false }),
             context_area,
@@ -317,22 +306,64 @@ fn cell_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     result
 }
 
+/// The memory and prompt the next plan carries, counted against what the project has saved,
+/// so "nothing picked" never reads as "nothing saved" (owner feedback: memories existed while
+/// the sidebar said "No memory"). Plans carry only what is picked (ADR 0059's explicit
+/// selection); the hint says how to pick.
+fn next_plan_summary(app: &AppState, theme: Theme) -> Vec<Line<'static>> {
+    // An unloaded list counts as unknown, never as "none saved".
+    let saved = |key: &str| {
+        let list = snapshot(app, key);
+        (!list.is_null()).then(|| {
+            super::records::array(list)
+                .into_iter()
+                .filter(|record| text(record, "scope") != "user")
+                .count()
+        })
+    };
+    let (memory_known, prompts_known) = (saved("memory"), saved("prompts"));
+    let saved_memory = memory_known.unwrap_or(0);
+    let saved_prompts = prompts_known.unwrap_or(0);
+    let picked = app.workbench.memory_ids.len();
+    let memory = match (picked, saved_memory) {
+        (0, 0) if memory_known.is_some() => "No memories saved yet".to_string(),
+        (0, 0) => "No memory picked".to_string(),
+        (0, 1) => "1 memory saved, none picked".to_string(),
+        (0, n) => format!("{n} memories saved, none picked"),
+        (1, 0) => "1 memory picked".to_string(),
+        (p, 0) => format!("{p} memories picked"),
+        (p, n) => format!("{p} of {n} memories picked"),
+    };
+    let prompt = match (&app.workbench.prompt_selection, saved_prompts) {
+        (Some(chosen), _) => format!(
+            "Prompt {}",
+            safe_text(chosen.split('#').next().unwrap_or(chosen))
+        ),
+        (None, 0) if prompts_known.is_some() => "No prompts saved yet".to_string(),
+        (None, 0) => "No prompt picked".to_string(),
+        (None, n) => format!("No prompt picked ({n} saved)"),
+    };
+    let mut lines = vec![Line::raw(memory), Line::raw(prompt)];
+    let could_pick_memory = picked == 0 && memory_known != Some(0);
+    let could_pick_prompt = app.workbench.prompt_selection.is_none() && prompts_known != Some(0);
+    if could_pick_memory || could_pick_prompt {
+        lines.push(Line::styled("Press s on one to add it", theme.muted()));
+    }
+    lines
+}
+
 fn append_context(lines: &mut Vec<Line<'static>>, app: &AppState, theme: Theme) {
     lines.push(Line::raw(""));
     lines.push(heading("YOUR NEXT PLAN WILL USE", theme));
-    if app.workbench.memory_ids.is_empty() {
-        lines.push(Line::raw("No memory"));
-    }
     for id in &app.workbench.memory_ids {
         lines.push(field("Memory", id, theme));
     }
-    lines.push(field(
-        "Prompt",
-        app.workbench.prompt_selection.as_deref().unwrap_or("none"),
-        theme,
-    ));
+    if let Some(prompt) = &app.workbench.prompt_selection {
+        lines.push(field("Prompt", prompt, theme));
+    }
+    lines.extend(next_plan_summary(app, theme));
     lines.push(Line::styled(
-        "Add memory or a prompt with s on Atlas or Beacon; z clears.",
+        "Add memory or a prompt with s on Expert memory or Prompts; z clears.",
         theme.muted(),
     ));
 }

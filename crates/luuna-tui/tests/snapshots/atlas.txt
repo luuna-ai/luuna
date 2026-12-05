@@ -3,17 +3,17 @@
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
-║   3 Repositories            ║║> [project] Use structured errors  ║mem-1                                              ║
-║   4 Tickets                 ║║  id: mem-1                        ║Full id: mem-1                                     ║
-║   5 Expert memory *         ║║                                   ║Scope: project                                     ║
-║   6 Prompts                 ║║                                   ║Provenance: Maintainer notes                       ║
-║   7 Runs                    ║║                                   ║Hash:                                              ║
-║     Set up a project        ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║   : Commands                ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║   ? Help                    ║║                                   ║                                                   ║
-║                             ║║                                   ║CONTENT                                            ║
-║                             ║║                                   ║Use structured errors                              ║
-║                             ║║                                   ║                                                   ║
+║   3 Repositories            ║║> Use structured errors            ║WHAT AGENTS ARE TOLD                               ║
+║   4 Tickets                 ║║  project: mem-1                   ║Use structured errors                              ║
+║   5 Expert memory *         ║║                                   ║                                                   ║
+║   6 Prompts                 ║║                                   ║Shared with: every agent working on this project   ║
+║   7 Runs                    ║║                                   ║Came from: Maintainer notes                        ║
+║     Set up a project        ║║                                   ║                                                   ║
+║   : Commands                ║║                                   ║Id: mem-1                                          ║
+║   ? Help                    ║║                                   ║Full id: mem-1                                     ║
+║                             ║║                                   ║Hash:                                              ║
+║                             ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
+║                             ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
@@ -27,9 +27,9 @@
 ║demo                         ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║NEXT PLAN USES               ║║                                   ║                                                   ║
-║No memory                    ║║                                   ║                                                   ║
-║No prompt                    ║║                                   ║                                                   ║
-║                             ║║                                   ║                                                   ║
+║1 memory saved, none picked  ║║                                   ║                                                   ║
+║No prompt picked (1 saved)   ║║                                   ║                                                   ║
+║Press s on one to add it     ║║                                   ║                                                   ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
  Enter open  n new  s starter set  / search  u user memory  m menu  ? help

@@ -27,9 +27,9 @@
 ║demo                         ║║                                                                                       ║
 ║                             ║║                                                                                       ║
 ║NEXT PLAN USES               ║║                                                                                       ║
-║No memory                    ║║                                                                                       ║
-║No prompt                    ║║                                                                                       ║
-║                             ║║                                                                                       ║
+║1 memory saved, none picked  ║║                                                                                       ║
+║No prompt picked (1 saved)   ║║                                                                                       ║
+║Press s on one to add it     ║║                                                                                       ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
  Enter open  s set up a project  r refresh  m menu  ? help

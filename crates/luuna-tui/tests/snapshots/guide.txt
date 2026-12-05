@@ -10,7 +10,7 @@
 ║ ●  Agents              ║║    demo  C:\work\demo                                                                      ║
 ║ ○  Ticket              ║║      ○ Missions  tickets and plans .luuna/missions not created                             ║
 ║                        ║║  ✔ Atlas store created                                                                     ║
-║ ████████████░░░░ 6/8   ║║    ╭─ Sections for CLAUDE.md ────────────────────────────────────────────────────────────  ║
+║ ██████░░░ 6 of 8 steps ║║    ╭─ Sections for CLAUDE.md ────────────────────────────────────────────────────────────  ║
 ║                        ║║    │ <!-- luuna-missions:start -->                                                         ║
 ║                        ║║    │ ## Missions                                                                           ║
 ║                        ║║    │ At the start of every session, run luuna-missions prime.                              ║

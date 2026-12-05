@@ -312,14 +312,21 @@ fn render_rail(frame: &mut Frame, guide: &GuideState, area: Rect, theme: Theme) 
         });
     }
     let (settled, total) = guide.progress();
-    let bar_width = inner.width.saturating_sub(8) as usize;
+    // Words, not a bare `0/9`: the rail says what the count counts.
+    let label = format!(" {settled} of {total} steps");
+    let label = if inner.width as usize >= label.chars().count() + 6 {
+        label
+    } else {
+        format!(" {settled}/{total}")
+    };
+    let bar_width = (inner.width as usize).saturating_sub(label.chars().count() + 2);
     let filled = bar_width * settled / total;
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
         Span::raw(" "),
         Span::styled("█".repeat(filled), theme.tone("success")),
         Span::styled("░".repeat(bar_width - filled), theme.base()),
-        Span::styled(format!(" {settled}/{total}"), theme.panel()),
+        Span::styled(label, theme.panel()),
     ]));
     let used = lines.len() as u16;
     frame.render_widget(Paragraph::new(lines).style(theme.panel()), inner);

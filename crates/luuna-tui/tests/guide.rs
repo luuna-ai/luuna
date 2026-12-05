@@ -126,7 +126,7 @@ fn the_guide_screen_shows_the_rail_the_log_a_preview_and_the_question() {
         "–  Discovery",
         "Agents",
         "○  Ticket",
-        "6/8",
+        "6 of 8 steps",
         "╭─ Sections for CLAUDE.md",
         "│ ## Missions",
         "? Set up the agents in demo",
@@ -197,7 +197,7 @@ fn a_finished_guide_shows_the_next_steps_and_opens_its_project_in_the_workbench(
         "Ready",
         "lu plan ticket-1",
         "Enter opens demo in the workbench",
-        "2/2",
+        "2 of 2 steps",
     ] {
         assert!(
             screen.contains(expected),

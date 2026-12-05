@@ -189,7 +189,11 @@ or a terminal, taking each answer from a flag and skipping any step left unanswe
 starts or follows an exploration ([ADR 0088](decisions/0088-lu-explore.md)) and walks the
 developer through the proposals: accepted checks reach one new manifest revision through the
 guide's confirm flow, memory is reviewed once the suite is enabled and tickets at the last step;
-lu init --yes --explore only reports the proposals.
+lu init --yes --explore only reports the proposals. The guide words what it shows for people,
+not for the runtime's field names: discovery as one card per repository and plain "worth a look"
+items, exploration progress as areas done and being read, manifest problems and the v1 policy
+in words, and the workbench's "next plan uses" counted against what the project has saved
+([ADR 0095](decisions/0095-readable-onboarding.md)).
 
 ## Runtime ownership
 

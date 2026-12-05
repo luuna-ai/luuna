@@ -535,8 +535,10 @@ async fn follow(g: &Guide<'_>, project_id: &str, mut run: J) -> Result<J, Exit> 
     let name = &g.name;
     g.note(&format!("Leaving the guide does not stop it: {name} explore cancel {project_id} {short} stops it, and {name} explore proposals {project_id} {short} lists what it proposed."));
     let mut reported: Vec<String> = Vec::new();
+    let began = std::time::Instant::now();
+    lineup(g, &run);
     settled(g, &run, &mut reported);
-    g.face.spin(&progress(project_id, &run));
+    g.face.spin(&progress(project_id, &run, 0));
     let polled: Result<(), Failure> = async {
         while !is_terminal(&run.get("state").js()) {
             g.io.signal.sleep(POLL_MS).await?;
@@ -548,7 +550,8 @@ async fn follow(g: &Guide<'_>, project_id: &str, mut run: J) -> Result<J, Exit> 
                 )
                 .await?;
             settled(g, &run, &mut reported);
-            g.face.spin_update(&progress(project_id, &run));
+            g.face
+                .spin_update(&progress(project_id, &run, began.elapsed().as_secs()));
         }
         Ok(())
     }
@@ -565,14 +568,92 @@ fn done(explorer: &J) -> bool {
     )
 }
 
-fn progress(project_id: &str, run: &J) -> String {
+/// `n` and its noun, singular or plural: "1 check", "2 checks", "no tickets".
+pub(super) fn count(n: usize, one: &str, many: &str) -> String {
+    match n {
+        0 => format!("no {many}"),
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
+/// Seconds as a short clock: `45s`, `3m 05s`, `1h 02m`.
+pub(super) fn clock(seconds: u64) -> String {
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3600, (seconds % 3600) / 60),
+    }
+}
+
+/// "repository · area", or just the area when the exploration covers one repository.
+fn who(run: &J, explorer: &J) -> String {
+    let repositories: std::collections::BTreeSet<String> = run
+        .get("explorers")
+        .items()
+        .iter()
+        .map(|e| e.get("repository_id").js_or_empty())
+        .collect();
+    let area = text(explorer.get("area"));
+    if repositories.len() > 1 {
+        format!("{} · {area}", text(explorer.get("repository_id")))
+    } else {
+        area
+    }
+}
+
+/// The spinner line while explorers work: how many areas are done, which ones are being read
+/// right now, how many wait for a free slot, and how long it has been going. Not a bare
+/// `0/4`: a developer can tell at a glance what is happening and that it is moving.
+fn progress(project_id: &str, run: &J, elapsed: u64) -> String {
     let explorers = run.get("explorers").items();
-    format!(
-        "Exploring {project_id} · {}/{} explorers · {}",
-        explorers.iter().filter(|e| done(e)).count(),
-        explorers.len(),
-        text(run.get("state"))
-    )
+    let total = explorers.len();
+    let finished = explorers.iter().filter(|e| done(e)).count();
+    let reading: Vec<String> = explorers
+        .iter()
+        .filter(|e| e.get("outcome").as_str() == Some("running"))
+        .map(|e| who(run, e))
+        .collect();
+    let waiting = total - finished - reading.len();
+    let mut parts = vec![format!(
+        "Exploring {project_id}: {finished} of {total} {} done",
+        if total == 1 { "area" } else { "areas" }
+    )];
+    if !reading.is_empty() {
+        parts.push(format!("reading {}", reading.join(", ")));
+    } else if finished < total {
+        parts.push("starting the explorers".into());
+    }
+    if waiting > 0 && !reading.is_empty() {
+        parts.push(format!("{waiting} waiting for a free slot"));
+    }
+    if elapsed > 0 {
+        parts.push(clock(elapsed));
+    }
+    parts.join(" · ")
+}
+
+/// Before following: what each explorer will look at, so the progress line's names mean
+/// something, and roughly how long it takes.
+fn lineup(g: &Guide<'_>, run: &J) {
+    let explorers = run.get("explorers").items();
+    if explorers.is_empty() {
+        return;
+    }
+    let names: Vec<String> = explorers.iter().map(|e| who(run, e)).collect();
+    let at_once = run
+        .get("budgets")
+        .get("max_explorers")
+        .as_f64()
+        .map(|n| n as usize)
+        .unwrap_or(explorers.len())
+        .clamp(1, explorers.len());
+    g.note(&format!(
+        "{} will each read one area of the code: {}. {} at a time; each usually takes a few minutes. Every area that finishes is listed below as it lands.",
+        count(explorers.len(), "explorer", "explorers"),
+        names.join(", "),
+        at_once
+    ));
 }
 
 /// Since the last look: a warning for each explorer the runtime recorded as running without
@@ -611,12 +692,15 @@ fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
             .unwrap_or_default();
         if explorer.get("outcome").as_str() == Some("valid") {
             let offered = explorer.get("offered");
-            let count = |k: &str| offered.get(k).as_f64().unwrap_or(0.0);
+            let n = |k: &str| offered.get(k).as_f64().unwrap_or(0.0) as usize;
+            let found = [
+                count(n("checks"), "check", "checks"),
+                count(n("memory"), "memory", "memories"),
+                count(n("tickets"), "ticket", "tickets"),
+            ];
             g.ok(&format!(
-                "{repository} · {area}: {} check(s), {} memory, {} ticket(s){label}",
-                count("checks"),
-                count("memory"),
-                count("tickets")
+                "{repository} · {area} done: proposes {}{label}",
+                found.join(", ")
             ));
         } else {
             let reason = explorer.get("reason");
@@ -629,7 +713,45 @@ fn settled(g: &Guide<'_>, run: &J, reported: &mut Vec<String>) {
                     String::new()
                 }
             ));
+            let project_id = text(run.get("project_id"));
+            if let Some(fix) = explorer_fix(&g.name, &project_id, explorer) {
+                g.note(&fix);
+            }
         }
+    }
+}
+
+/// What a developer can do about an explorer that did not finish, in plain words. The
+/// runtime's own reason stays on the line above; this only says what to try next.
+fn explorer_fix(name: &str, project_id: &str, explorer: &J) -> Option<String> {
+    let reason = explorer.get("reason").js_or_empty().to_lowercase();
+    let project = if project_id.is_empty() {
+        "<project>"
+    } else {
+        project_id
+    };
+    match explorer.get("outcome").as_str()? {
+        "budget_exceeded" => Some(match explorer.get("budget").as_str() {
+            Some("timeout_seconds") => format!("It ran out of time before it finished. {name} explore {project} --timeout <seconds> gives each explorer longer."),
+            Some("max_tokens") => format!("It used up its token budget before it finished. {name} explore {project} --max-tokens <n> gives each explorer more."),
+            _ => format!("The exploration's cost budget was spent. {name} explore {project} --cost <micro-dollars> raises it."),
+        }),
+        "failed" if reason.contains("pi ") || reason.contains("pi startup") || reason.contains("handshake") => Some(
+            "Luuna could not start the explorer agent (Pi). Check that Pi is installed and signed in to a model provider (run pi once in a terminal), then explore again.".into(),
+        ),
+        "failed" if reason.contains("prompt rejected") => Some(
+            "The model provider refused the explorer's prompt. Check the provider and model Pi is set to use, then explore again.".into(),
+        ),
+        "invalid" => Some(
+            "The agent answered, but not in the shape Luuna accepts, so nothing from it was used. Exploring again usually works; a stronger model helps.".into(),
+        ),
+        "failed" => Some(format!(
+            "This area could not be explored. The others are unaffected; {name} explore {project} tries again."
+        )),
+        "cancelled" | "interrupted" => Some(format!(
+            "It was stopped before it finished. {name} explore {project} starts a fresh exploration."
+        )),
+        _ => None,
     }
 }
 
@@ -684,46 +806,78 @@ fn report_sandbox(g: &Guide<'_>, found: &Exploration) {
     }
 }
 
-/// What the explorers proposed, one line each, and the counts.
+/// What the explorers proposed, grouped by what accepting each kind does, one line each,
+/// and the counts in words.
 fn show(g: &Guide<'_>, found: &Exploration) {
+    let of = |kind: &str| -> Vec<&J> {
+        found
+            .proposals
+            .iter()
+            .filter(|p| p.get("kind").as_str() == Some(kind))
+            .collect()
+    };
     if found.proposals.is_empty() {
         g.note("The explorers proposed nothing.");
     } else {
-        let rows: Vec<String> = found
+        let several = found
             .proposals
             .iter()
-            .map(|p| {
+            .map(|p| p.get("repository_id").js_or_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > 1;
+        let mut rows: Vec<String> = Vec::new();
+        for (kind, heading) in [
+            (
+                "check",
+                "CHECKS · commands that prove a change did not break anything",
+            ),
+            (
+                "memory",
+                "MEMORY · facts every agent is told before it plans",
+            ),
+            ("ticket", "TICKETS · follow-up work the explorers noticed"),
+        ] {
+            let group = of(kind);
+            if group.is_empty() {
+                continue;
+            }
+            if !rows.is_empty() {
+                rows.push(String::new());
+            }
+            rows.push(heading.to_string());
+            for p in group {
                 let status = status(p);
-                format!(
-                    "{}  {} · {}{}",
+                rows.push(format!(
+                    "  {}  {}{}{}",
                     text(p.get("id")),
-                    text(p.get("repository_id")),
+                    if several {
+                        format!("{} · ", text(p.get("repository_id")))
+                    } else {
+                        String::new()
+                    },
                     summary(p),
                     if status == "open" {
                         String::new()
                     } else {
                         format!(" [{status}]")
                     }
-                )
-            })
-            .collect();
+                ));
+            }
+        }
         g.face
             .panel("What the explorers proposed", &rows.join("\n"));
     }
-    let count = |kind: &str| {
-        found
-            .proposals
-            .iter()
-            .filter(|p| p.get("kind").as_str() == Some(kind))
-            .count()
-    };
     g.ok(&format!(
-        "Exploration {} proposed {} check(s), {} memory record(s) and {} ticket(s)",
+        "Exploration {} proposes {}, {} and {}",
         found.short,
-        count("check"),
-        count("memory"),
-        count("ticket")
+        count(of("check").len(), "check", "checks"),
+        count(of("memory").len(), "memory", "memories"),
+        count(of("ticket").len(), "ticket", "tickets")
     ));
+    if !found.proposals.is_empty() {
+        g.note("Nothing is recorded until you accept it. Checks are decided next; memory in the Suite step; tickets in the Ticket step.");
+    }
 }
 
 /// Rows under a dim label, the later rows lined up under the first.
@@ -985,6 +1139,23 @@ pub(super) async fn review_tickets(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn progress_says_what_is_happening_not_a_bare_fraction() {
+        let run = J::from_serde(&json!({"state": "running", "explorers": [
+            {"repository_id": "app", "area": "testing", "outcome": "valid"},
+            {"repository_id": "app", "area": "architecture", "outcome": "running"},
+            {"repository_id": "app", "area": "docs", "outcome": "pending"},
+        ]}));
+        assert_eq!(
+            progress("app", &run, 125),
+            "Exploring app: 1 of 3 areas done · reading architecture · 1 waiting for a free slot · 2m 05s"
+        );
+        assert_eq!(count(0, "ticket", "tickets"), "no tickets");
+        assert_eq!(count(1, "ticket", "tickets"), "1 ticket");
+        assert_eq!(clock(3725), "1h 02m");
+    }
+
     use super::*;
 
     #[test]
