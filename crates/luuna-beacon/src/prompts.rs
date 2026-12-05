@@ -168,6 +168,7 @@ impl Beacon {
             return Err(BeaconError::NameRequired);
         }
         let path = self.prompts_path()?;
+        let lock = store::acquire(&path)?;
         let records: Vec<Prompt> = store::read_jsonl(&path)?;
         let active = current(records);
         if active
@@ -219,7 +220,7 @@ impl Beacon {
         if prompt.status != "active" && prompt.status != "draft" {
             return Err(BeaconError::InvalidStatus(prompt.status));
         }
-        store::append_jsonl(&path, &prompt)?;
+        store::append_jsonl(&lock, &path, &prompt)?;
         Ok(prompt)
     }
 
@@ -228,6 +229,7 @@ impl Beacon {
     /// the current version). `createdAt` is carried over.
     pub fn update(&self, reference: &str, input: &UpdatePrompt) -> Result<Prompt, BeaconError> {
         let path = self.prompts_path()?;
+        let lock = store::acquire(&path)?;
         let records: Vec<Prompt> = store::read_jsonl(&path)?;
         let mut active = current(records);
         let index = find(&active, reference)?;
@@ -325,13 +327,14 @@ impl Beacon {
         for key in &input.remove_frontmatter {
             next.frontmatter.remove(key);
         }
-        store::append_jsonl(&path, &next)?;
+        store::append_jsonl(&lock, &path, &next)?;
         Ok(next)
     }
 
     /// Go's `archive`: appends the next version with status `archived`.
     pub fn archive(&self, reference: &str) -> Result<Prompt, BeaconError> {
         let path = self.prompts_path()?;
+        let lock = store::acquire(&path)?;
         let records: Vec<Prompt> = store::read_jsonl(&path)?;
         let mut active = current(records);
         let index = find(&active, reference)?;
@@ -343,7 +346,7 @@ impl Beacon {
         prompt.version = prompt.version.wrapping_add(1);
         prompt.status = "archived".to_owned();
         prompt.updated_at = self.now_text();
-        store::append_jsonl(&path, &prompt)?;
+        store::append_jsonl(&lock, &path, &prompt)?;
         Ok(prompt)
     }
 
@@ -652,5 +655,42 @@ mod tests {
             beacon.archive("h").unwrap_err().to_string(),
             r#"prompt "h" is already archived"#
         );
+    }
+
+    #[test]
+    fn concurrent_updates_each_get_their_own_version() {
+        // Finding 7: the current version is read under the lock, so no two
+        // updates derive the same next version and none is lost.
+        let (_dir, beacon) = ready();
+        beacon
+            .create(&CreatePrompt {
+                name: "review".into(),
+                ..CreatePrompt::default()
+            })
+            .unwrap();
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let beacon = beacon.clone();
+                std::thread::spawn(move || {
+                    beacon
+                        .update(
+                            "review",
+                            &UpdatePrompt {
+                                add_tags: vec![format!("t{n}")],
+                                ..UpdatePrompt::default()
+                            },
+                        )
+                        .unwrap()
+                        .version
+                })
+            })
+            .collect();
+        let mut versions: Vec<i64> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        versions.sort_unstable();
+        assert_eq!(versions, (2..=9).collect::<Vec<i64>>());
+        let latest = beacon.show("review").unwrap();
+        assert_eq!(latest.version, 9);
+        // Every update built on the one before it: all eight tags survive.
+        assert_eq!(latest.tags.len(), 8, "{:?}", latest.tags);
     }
 }

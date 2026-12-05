@@ -100,9 +100,17 @@ pub(crate) fn read_jsonl<T: Record>(path: &Path) -> Result<Vec<T>, BeaconError> 
     Ok(items)
 }
 
-/// Go's `store.AppendJSONL(path, item)`.
-pub(crate) fn append_jsonl<T: Record>(path: &Path, item: &T) -> Result<(), BeaconError> {
-    let _lock = acquire(path)?;
+/// Go's `store.AppendJSONL(path, item)`, under a lock the caller already
+/// holds. A command takes the lock with [`acquire`] before it reads the
+/// records the new one is derived from (its next version, a name that must
+/// be free), so two writers can never both derive from the same state and
+/// one of them be lost (review finding 7).
+pub(crate) fn append_jsonl<T: Record>(
+    lock: &Lock,
+    path: &Path,
+    item: &T,
+) -> Result<(), BeaconError> {
+    debug_assert_eq!(lock.path(), luuna_fs::lock_path(path));
     let encoded = item.to_go_json();
     let mut content = read_existing(path)?.unwrap_or_default();
     content.extend_from_slice(encoded.as_bytes());
@@ -117,6 +125,12 @@ mod tests {
     use std::path::PathBuf;
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
+
+    /// Takes the lock, then appends, as every command does.
+    fn append<T: Record>(path: &Path, item: &T) -> Result<(), BeaconError> {
+        let lock = acquire(path)?;
+        append_jsonl(&lock, path, item)
+    }
 
     fn store() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("temporary folder");
@@ -155,7 +169,7 @@ mod tests {
         let (_dir, dir) = store();
         let path = dir.join("schemas.jsonl");
         // A missing file is created with one line.
-        append_jsonl(&path, &schema("a")).unwrap();
+        append(&path, &schema("a")).unwrap();
         let first = format!("{}\n", schema("a").to_go_json());
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
 
@@ -165,7 +179,7 @@ mod tests {
         let mut existing = first.into_bytes();
         existing.extend_from_slice(odd);
         fs::write(&path, &existing).unwrap();
-        append_jsonl(&path, &schema("c")).unwrap();
+        append(&path, &schema("c")).unwrap();
         let mut expected = existing.clone();
         expected.extend_from_slice(schema("c").to_go_json().as_bytes());
         expected.push(b'\n');
@@ -188,7 +202,7 @@ mod tests {
         let line = schema("d").to_go_json();
         fs::write(&path, &line).unwrap();
         assert_eq!(read_jsonl::<Schema>(&path).unwrap(), vec![schema("d")]);
-        append_jsonl(&path, &schema("e")).unwrap();
+        append(&path, &schema("e")).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!("{line}{}\n", schema("e").to_go_json())
@@ -266,7 +280,7 @@ mod tests {
         fs::write(&lock, b"").unwrap();
         age(&lock, 60);
         let started = Instant::now();
-        append_jsonl(&path, &schema("a")).unwrap();
+        append(&path, &schema("a")).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(!lock.exists(), "the stale lock is gone");
         assert_eq!(read_jsonl::<Schema>(&path).unwrap(), vec![schema("a")]);
@@ -275,7 +289,7 @@ mod tests {
         age(&lock, 20);
         let waiter = {
             let path = path.clone();
-            thread::spawn(move || append_jsonl(&path, &schema("b")))
+            thread::spawn(move || append(&path, &schema("b")))
         };
         thread::sleep(Duration::from_millis(300));
         assert!(lock.exists(), "a fresh lock is respected");
@@ -288,13 +302,13 @@ mod tests {
     fn lock_is_removed_after_a_write() {
         let (_dir, dir) = store();
         let path = dir.join("prompts.jsonl");
-        append_jsonl(&path, &schema("a")).unwrap();
-        append_jsonl(&path, &schema("b")).unwrap();
+        append(&path, &schema("a")).unwrap();
+        append(&path, &schema("b")).unwrap();
         assert_eq!(names(&dir), vec!["prompts.jsonl"]);
         // Also when the rewrite fails (here: the target is a folder).
         let folder = dir.join("folder.jsonl");
         fs::create_dir(&folder).unwrap();
-        assert!(append_jsonl(&folder, &schema("c")).is_err());
+        assert!(append(&folder, &schema("c")).is_err());
         assert!(!dir.join("folder.jsonl.lock").exists());
         assert_eq!(names(&dir), vec!["folder.jsonl", "prompts.jsonl"]);
         // The lock is held while the rewrite happens, and only then.

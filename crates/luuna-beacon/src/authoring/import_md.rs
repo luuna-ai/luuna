@@ -146,6 +146,7 @@ impl Beacon {
             }
         }
         let path = self.prompts_path()?;
+        let lock = store::acquire(&path)?;
         let records: Vec<Prompt> = store::read_jsonl(&path)?;
         if prompts::current(records)
             .iter()
@@ -206,7 +207,7 @@ impl Beacon {
         if invalid_text {
             return Err(BeaconError::os("read",&input.path,std::io::Error::new(std::io::ErrorKind::InvalidData,"refused: Markdown contains invalid UTF-8 that JSON storage would replace; nothing was stored")));
         }
-        store::append_jsonl(&path, &prompt)?;
+        store::append_jsonl(&lock, &path, &prompt)?;
         Ok(Imported {
             prompt,
             sections: count,
