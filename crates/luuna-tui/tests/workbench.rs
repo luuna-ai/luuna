@@ -1330,3 +1330,19 @@ fn board_cards_name_the_next_step_and_act_without_leaving_the_board_first() {
 fn text_of(value: &serde_json::Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_string()
 }
+
+#[test]
+fn a_rejected_token_shows_and_reconnect_refreshes() {
+    let mut a = app();
+    a.workbench.screen = Screen::Memory;
+    a.apply(serde_json::from_value(json!({"v":1,"id":"connection","event":"connection","state":"token rejected","message":"Token rejected: quit and reopen lu."})).unwrap());
+    assert_eq!(a.connection, "token rejected");
+    assert!(a.status.starts_with("Token rejected"));
+    assert_eq!(luuna_tui::theme::state_tone(&a.connection), "danger");
+    let queued = a.queue.len();
+    a.apply(serde_json::from_value(json!({"v":1,"id":"connection","event":"connection","state":"connected","message":"restored"})).unwrap());
+    assert!(
+        a.queue.len() > queued,
+        "accepting the token again reloads the view"
+    );
+}

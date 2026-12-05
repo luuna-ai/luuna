@@ -4,7 +4,7 @@ import { retryIdentity } from "../ProjectComponents";
 import { Alert, Button, EmptyState, Inline, ListGroup, Section } from "@luuna/ui";
 import { advisoryTasksForTicket, rowsFromProposal, setupTicketDraft, ticketTextSizes, tooLong, triageFields } from "./model";
 import { DEFAULT_RUN_SETTINGS, emptyTicketForm, usePatchState } from "./settings";
-import { useWorkflowData } from "./useWorkflowData";
+import { useTicketDetail, useWorkflowData } from "./useWorkflowData";
 import { useWorkflowActions } from "./useWorkflowActions";
 import { PrerequisiteOffers, TicketForm } from "./TicketForm";
 import { RunSettings } from "./RunSettings";
@@ -112,7 +112,10 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
   const actions: TicketActions = { ...work.actions, derive };
   const runFor = (plan: PlanRevision) => data.runs.find((run) => run.metadata.plan_id === plan.id && run.metadata.plan_revision === plan.revision);
   const shownError = work.error || data.loadError;
-  const detail = data.tickets.list.find((ticket) => ticket.id === selected);
+  const listed = data.tickets.list.find((ticket) => ticket.id === selected);
+  const shownDetail = useTicketDetail(client, listed, data.tickets);
+  // A detail read before the latest edit never replaces the newer listed revision.
+  const detail = shownDetail && listed && shownDetail.ticket.revision >= listed.revision ? shownDetail.ticket : listed;
   const refresh = <Button variant="text" disabled={!client || work.busy} data-capability="tickets.list tickets.show tickets.source plans.list runs.candidate runs.worktrees" onClick={data.reload}>Refresh workflows</Button>;
   /** Every ticket of the project at once, after its Missions store was edited outside Luuna (ADR 0082); the list reloads when it settles. */
   function reconcileAll() {
@@ -136,7 +139,7 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
       ? <TicketList rows={data.tickets.list.map((ticket) => { const latest = data.tickets.plans[ticket.id]?.at(-1); return { ticket, run: latest && runFor(latest), planRevision: latest?.revision }; })} selected={selected} onSelect={setChosen} />
       : <EmptyState title="No tickets yet">Create the first one below.</EmptyState>}
     {detail && <ListGroup aria-label="Tickets" data-capability="tickets.list">
-      <TicketCard key={detail.id} ticket={detail} source={data.tickets.sources[detail.id]} revisions={(data.tickets.plans[detail.id] ?? []).map((plan) => ({ plan, run: runFor(plan) }))}
+      <TicketCard key={detail.id} ticket={detail} source={shownDetail?.source ?? undefined} revisions={(data.tickets.plans[detail.id] ?? []).map((plan) => ({ plan, run: runFor(plan) }))}
         snapshots={data.snapshots} diffs={work.inspections.diffs} attempts={work.inspections.attempts} publications={work.inspections.publications}
         tasks={work.inspections.tasks} logs={work.inspections.logs} busy={work.busy} connected={client !== null} actions={actions} repositoryIds={repositoryIds} />
     </ListGroup>}

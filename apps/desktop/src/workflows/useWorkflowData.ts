@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { LuunaClient, RunRecord } from "@luuna/api-client";
+import type { LuunaClient, RunRecord, Ticket } from "@luuna/api-client";
 import { workflowNeedsRefresh } from "../workflow-state";
 import { describeFailure } from "../failures";
-import { NO_TICKETS, readWorkflows } from "./read";
-import type { RunSnapshot, TicketState } from "./read";
+import { NO_TICKETS, readTicketDetail, readWorkflows } from "./read";
+import type { RunSnapshot, TicketDetail, TicketState } from "./read";
 
 /**
  * The project's tickets, workflow runs and per-run snapshots, polled while any workflow is active.
@@ -69,4 +69,25 @@ export function useWorkflowData(client: LuunaClient | null, projectId: string, c
   useEffect(() => { reload(); }, [componentEpoch]);
 
   return { tickets, runs, snapshots, loadError, clearLoadError: () => setLoadError(""), reload };
+}
+
+/**
+ * The shown ticket's usage and source status, read for that ticket alone: when the selection
+ * changes and whenever the ticket list was re-read (a workflow moved, a reload, a reconnect).
+ * Until it settles, the panel shows the listed ticket without usage.
+ */
+export function useTicketDetail(client: LuunaClient | null, listed: Ticket | undefined, tickets: TicketState) {
+  const [detail, setDetail] = useState<TicketDetail | null>(null);
+  const id = listed?.id;
+  useEffect(() => {
+    if (!client || !listed) { setDetail(null); return; }
+    const controller = new AbortController();
+    readTicketDetail(client, listed, controller.signal)
+      .then((read) => { if (!controller.signal.aborted) setDetail(read); })
+      // The list still shows the ticket; the next re-read retries its detail.
+      .catch(() => undefined);
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, id, tickets]);
+  return detail && detail.ticket.id === id ? detail : null;
 }

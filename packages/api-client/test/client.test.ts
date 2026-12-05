@@ -18,6 +18,31 @@ it("retains bounded event payloads while replaying text and rejects a gap atomic
   expect(window.text).toBe("final");
 });
 
+it("shows only the current assistant message across turns", () => {
+  const window = new EventWindow();
+  let sequence = 0;
+  const event = (type: string, payload: Record<string, unknown>) => ({ schema_version: "0.1", timestamp: "2026-10-21T00:00:00Z", project_id: "demo", sequence: ++sequence, event_id: `e${sequence}`, run_id: "run", type, payload }) as EventEnvelope;
+  const start = (role: string) => event("pi.message_start", { message: { role, content: [] } });
+  const delta = (text: string) => event("pi.message_update", { assistantMessageEvent: { type: "text_delta", delta: text } });
+  const end = (role: string, text: string) => event("pi.message_end", { message: { role, content: text ? [{ type: "text", text }] : [] } });
+  window.append([start("assistant"), delta("Looking "), delta("around.")]);
+  expect(window.text).toBe("Looking around.");
+  window.append([end("assistant", "Looking around.")]);
+  expect(window.text).toBe("Looking around.");
+  // A tool result is not an assistant message and leaves the finished text alone.
+  window.append([start("toolResult"), end("toolResult", "file list")]);
+  expect(window.text).toBe("Looking around.");
+  // Message 2 streams after the tool call: the pane follows it, not message 1.
+  window.append([start("assistant"), delta("Found it")]);
+  expect(window.text).toBe("Found it");
+  window.append([end("assistant", "Found it.")]);
+  expect(window.text).toBe("Found it.");
+  // Without a start event, the next message's first streamed text still replaces the finished one,
+  // and the earlier streamed pieces do not run into it.
+  window.append([delta("Done")]);
+  expect(window.text).toBe("Done");
+});
+
 describe("project component authority and resources", () => {
   it("keeps component routes authenticated, project scoped and source reconciliation revision guarded", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(new Response("{}")));
