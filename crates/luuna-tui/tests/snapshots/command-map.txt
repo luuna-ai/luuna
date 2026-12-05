@@ -167,6 +167,7 @@ run
   run list             -> runtime runs
   run show             -> runtime run
   run events           -> runtime events
+  run audit            -> runtime audit
   run follow           -> runtime follow
   run implement        -> runtime implement
   run candidate        -> runtime candidate

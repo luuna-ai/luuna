@@ -5,6 +5,7 @@
 //! Location, first match wins: `$LUUNA_TUI_CONFIG`; `$XDG_CONFIG_HOME/luuna/tui.json`;
 //! `%APPDATA%\luuna\tui.json` on Windows; `~/.config/luuna/tui.json` elsewhere (macOS too).
 use crate::keys::{self, Keymap};
+use crate::layout;
 use crate::theme::{self, Palette, ThemeConfig};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -22,6 +23,12 @@ pub struct Config {
     /// Ask the terminal for unambiguous key reports (kitty protocol: kitty, WezTerm, Ghostty,
     /// foot, iTerm2 with CSI u). Lets Shift+Enter and Ctrl+Enter arrive. Defaults to true.
     pub keyboard_enhancement: Option<bool>,
+    /// Panel layout (ADR 0100). `style: "classic"`, the default, keeps the one-section workbench.
+    /// Read by `layout::from_value`, so a malformed layout never discards the other settings.
+    pub layout: serde_json::Value,
+    /// The developer's own commands, each on a key in a panel or everywhere (ADR 0100). Each
+    /// entry is read on its own by `layout::commands_from_values`; a malformed one is skipped.
+    pub commands: Vec<serde_json::Value>,
 }
 
 #[derive(Clone)]
@@ -153,6 +160,12 @@ pub fn load_and_install() -> Loaded {
     };
     let (keymap, mut key_warnings) = Keymap::build(&config.keys);
     warnings.append(&mut key_warnings);
+    let layout_config = layout::from_value(&config.layout, &mut warnings);
+    let commands = layout::commands_from_values(&config.commands, &keymap, &mut warnings);
+    layout::install(layout::Installed {
+        layout: layout_config,
+        commands,
+    });
     keys::install(keymap);
     let palette = Palette::configured(&config.theme, &mut warnings);
     theme::install(palette, config.theme.color);
@@ -211,6 +224,17 @@ pub fn defaults_json() -> String {
             },
         },
         "keys": keys,
+        "layout": {
+            "style": "classic",
+            "panels": layout::DEFAULT_PANELS,
+            "side_width": 33,
+            "expand_focused": true,
+            "command_log": true,
+            "log_height": 6,
+            "portrait": "auto",
+            "portrait_below": 100,
+        },
+        "commands": [],
     });
     serde_json::to_string_pretty(&value).expect("serializable") + "\n"
 }
@@ -243,8 +267,10 @@ pub fn set(path: &std::path::Path, key: &str, value: serde_json::Value) -> std::
         .insert(parts[parts.len() - 1].into(), value);
     let text = serde_json::to_string_pretty(&document).map_err(io::Error::other)? + "\n";
     let (config, warnings) = parse(&text);
-    let (_, mut invalid) = Keymap::build(&config.keys);
+    let (keymap, mut invalid) = Keymap::build(&config.keys);
     invalid.extend(warnings);
+    layout::from_value(&config.layout, &mut invalid);
+    layout::commands_from_values(&config.commands, &keymap, &mut invalid);
     Palette::configured(&config.theme, &mut invalid);
     if !invalid.is_empty() {
         return Err(io::Error::other(invalid.join("; ")));

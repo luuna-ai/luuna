@@ -68,6 +68,55 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
+/** A run audit (ADR 0099): derived from the run and every one of its events, stored nowhere. */
+export type AuditOutcome = "ok" | "passed" | "warning" | "failed";
+export interface RunAuditPhase {
+  name: string;
+  outcome: AuditOutcome;
+  started_at: string;
+  ended_at: string;
+  offset_ms: number | null;
+  duration_ms: number | null;
+  first_sequence: number;
+  last_sequence: number;
+  events: number;
+}
+export interface RunAuditGate {
+  gate: string;
+  status: "passed" | "failed" | "warning" | "stopped" | "recorded";
+  event: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAuditIssue {
+  severity: "error" | "warning";
+  event: string;
+  phase: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAudit {
+  schema_version: "luuna-run-audit/1";
+  run: { id: string; project_id: string; kind: string; state: RunState; revision: number; created_at: string; updated_at: string };
+  duration_ms: number | null;
+  event_count: number;
+  integrity: { ok: boolean; first_sequence: number | null; last_sequence: number | null; gaps: [number, number][]; duplicates: number; out_of_order: number; foreign_events: number; unparsable_timestamps: number; clock_regressions: number };
+  summary: { phases: number; gates: number; failed_gates: number; errors: number; warnings: number; agents: number };
+  phases: RunAuditPhase[];
+  phases_truncated: boolean;
+  gates: RunAuditGate[];
+  agents: { role: "writer" | "reviewer" | "explorer"; sequence: number; at: string; pid: number | null; provider: string | null; model: string | null; sandbox: string | null }[];
+  issues: RunAuditIssue[];
+  issues_truncated: boolean;
+  event_types: Record<string, number>;
+  /** Mermaid flowchart of the phases. */
+  flow: string;
+  /** Mermaid gantt of the phases on the run's own clock. */
+  gantt: string;
+}
+
 export type ExecutionProfile = "native" | "container";
 
 export interface ManifestCheck {
@@ -1799,6 +1848,11 @@ export class LuunaClient {
   events(id: string, after = 0, signal?: AbortSignal, page: PageOptions = {}): Promise<EventEnvelope[]> {
     if (!Number.isSafeInteger(after) || after < 0) throw new Error("Invalid event cursor.");
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}${pageQuery(page, "&")}`, { signal });
+  }
+
+  /** The run's audit: phases, gates, issues, record integrity and Mermaid diagrams (ADR 0099). */
+  runAudit(id: string, signal?: AbortSignal): Promise<RunAudit> {
+    return this.request(`/runs/${encodeURIComponent(id)}/audit`, { signal });
   }
 
   eventPage(id: string, after = 0, before?: number, signal?: AbortSignal): Promise<EventEnvelope[]> {

@@ -35,3 +35,13 @@ ol.events .event-number { font-variant-numeric: tabular-nums; }
 
 /* Empty states: a quiet ground behind the selection prompt. */
 .event-panel > .activity-empty { background: var(--surface-muted); border-radius: var(--radius-md); }
+
+/* Run audit (ADR 0099): a static phase chart on the run's own clock; the Timeline carries the words. */
+.audit-gantt { display: block; inline-size: 100%; block-size: var(--space-8); margin-block: var(--space-2); }
+.audit-gantt rect { fill: var(--border-strong); }
+.audit-gantt rect.audit-bar-success { fill: var(--success); }
+.audit-gantt rect.audit-bar-attention { fill: var(--warning); }
+.audit-gantt rect.audit-bar-danger { fill: var(--danger); }
+@media (forced-colors: active) {
+  .audit-gantt rect { fill: CanvasText; }
+}
