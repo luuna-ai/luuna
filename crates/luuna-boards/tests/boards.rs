@@ -298,6 +298,51 @@ fn a_ticked_card_moved_honours_its_column_and_odd_lines_are_ignored() {
 }
 
 #[test]
+fn a_linked_worktree_uses_the_main_checkout_s_tickets_and_board() {
+    let f = Fixture::new();
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&f.project, &["init", "-q"]);
+    let a = f.add("Open", "Write the plan");
+    git(
+        &f.project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--orphan",
+            "-b",
+            "linked",
+            "../linked",
+        ],
+    );
+    let linked = f.root.join("linked");
+    // The worktree has its own (stale) copy of the store, as a checkout of .luuna would.
+    luuna_missions::command::run(
+        &luuna_missions::command::Invocation::new(&linked, ["init"]).with_env(f.env.clone()),
+    )
+    .unwrap();
+    let out = run("boards", &["sync".into(), "--json".into()], &linked, &f.env);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let synced: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        Path::new(synced["file"].as_str().unwrap()),
+        f.board_file().canonicalize().unwrap()
+    );
+    assert!(read(&f.board_file()).contains(&format!("lu:{a}")));
+    let out = run("boards", &["done".into(), a.clone()], &linked, &f.env);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(f.column("Closed")[0].0, a);
+}
+
+#[test]
 fn the_board_is_linked_into_the_notes_vault() {
     let f = Fixture::new();
     assert_eq!(f.lu("links", &["project"]).code, 1, "no vault yet");

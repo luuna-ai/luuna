@@ -214,7 +214,7 @@ fn links(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result<
             a.only(&["name", "remove", "json"])?;
             let links = links_file(env)?;
             let vault = links.vault()?;
-            let mut project = Project::discover(cwd)?;
+            let mut project = Project::discover(cwd, env)?;
             if let Some(name) = a.values("name").pop() {
                 if !crate::links::safe_relative(&name) || name.contains(['/', '\\']) {
                     return crate::fail(format!("{name} cannot be a folder name"));
@@ -233,7 +233,7 @@ fn links(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result<
                     link.display()
                 ));
             }
-            project::sync(&Project::discover(cwd)?, env)?;
+            project::sync(&Project::discover(cwd, env)?, env)?;
             let made = crate::links::link_board(&link, &target)?;
             if json_out {
                 return Ok(ok_json(
@@ -309,7 +309,7 @@ fn boards(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result
     };
     let a = Args::parse(rest, &[])?;
     let json_out = a.has("json");
-    let project = Project::discover(cwd)?;
+    let project = Project::discover(cwd, env)?;
     let written = |id: String| -> Result<String> {
         project::refresh(&project, env)?;
         if json_out {

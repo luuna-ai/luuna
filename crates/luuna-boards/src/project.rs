@@ -27,18 +27,21 @@ pub struct Project {
 }
 
 impl Project {
-    /// The project around `cwd`: the nearest folder (it or a parent) with `.luuna/missions/`.
-    pub fn discover(cwd: &Path) -> Result<Project> {
+    /// The project around `cwd`: the one whose tickets Missions uses there. In a linked git
+    /// worktree that is the main checkout, so the board and its link are the same from both.
+    pub fn discover(cwd: &Path, env: &BTreeMap<String, String>) -> Result<Project> {
         let cwd = cwd.canonicalize()?;
-        match cwd
-            .ancestors()
-            .find(|d| d.join(".luuna").join("missions").is_dir())
-        {
-            Some(root) => Ok(Project::at(root)),
-            None => fail(format!(
+        let store = luuna_missions::store_dir(&cwd, env).map_err(|e| match e {
+            luuna_missions::Error::NotInProject => crate::Error(format!(
                 "{} is not in a Luuna project with tickets (lu tickets init)",
                 cwd.display()
             )),
+            other => crate::Error(other.to_string()),
+        })?;
+        let store = store.canonicalize().unwrap_or(store);
+        match store.parent().and_then(Path::parent) {
+            Some(root) => Ok(Project::at(root)),
+            None => fail(format!("{} has no project folder", store.display())),
         }
     }
 
