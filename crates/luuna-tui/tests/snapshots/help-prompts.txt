@@ -34,6 +34,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   luuna-tui prompts init                    Create .luuna/beacon/ in the current folder
   luuna-tui prompts config <subcommand>     Read and write .luuna/beacon/config.yaml
   luuna-tui prompts onboard                 Add the prompts section to CLAUDE.md or AGENTS.md
+  luuna-tui prompts library <list|show|add|install|export>
+                                            Starter prompts: add them here, install them in claude,
+                                            codex, pi or opencode, or export them to git
 
 luuna-tui prompts <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.

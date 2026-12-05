@@ -180,3 +180,43 @@ pub fn orbit_tone(status: &str) -> &'static str {
         _ => "neutral",
     }
 }
+
+/// What the workbench shows now, in one line for the agent sidebar (ADR 0097): the screen and
+/// the selected record's kind, id and title. Only ids and titles, never record bodies.
+pub fn agent_context(app: &AppState) -> String {
+    let w = &app.workbench;
+    let mut parts = vec![format!("screen={:?}", w.screen)];
+    if let Some(scope) = &app.scope {
+        parts.push(format!("folder={}", scope.dir.display()));
+    }
+    let kind = match w.screen {
+        Screen::Missions | Screen::Ticket | Screen::Plan => "ticket",
+        Screen::Memory | Screen::MemoryDetail => "memory",
+        Screen::Prompts | Screen::PromptDetail => "prompt",
+        Screen::Runs | Screen::RunDetail => "run",
+        Screen::Project => "project",
+        _ => "",
+    };
+    // The record the screen shows or highlights now (records::selected), never a stale one.
+    let record = selected(app);
+    let record = record.get("project").cloned().unwrap_or(record);
+    let field = if w.screen == Screen::Plan {
+        "ticket_id"
+    } else {
+        "id"
+    };
+    let id = [field, "name"]
+        .iter()
+        .find_map(|k| record[*k].as_str().map(str::to_owned));
+    if let (false, Some(id)) = (kind.is_empty(), id) {
+        parts.push(format!("{kind}={}", crate::protocol::safe_text(&id)));
+    }
+    if let Some(title) = record["title"].as_str() {
+        let title: String = crate::protocol::safe_text(title)
+            .chars()
+            .take(120)
+            .collect();
+        parts.push(format!("title={title:?}"));
+    }
+    parts.join(", ")
+}

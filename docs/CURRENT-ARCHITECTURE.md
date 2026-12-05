@@ -163,7 +163,13 @@ were removed, and agent hooks and generated agent text call `lu` verbs
 ([ADR 0078](decisions/0078-retire-old-component-names.md)). `lu prime` prints the agent context of
 every store in the current folder; both `setup claude` commands install it as the one session-start
 hook, and the three `onboard` verbs write one Luuna section into the files rule R86 picks
-([ADR 0086](decisions/0086-one-agent-context-and-section.md)). The desktop keeps
+([ADR 0086](decisions/0086-one-agent-context-and-section.md)). `lu prompts library` carries a
+compiled-in starter set of prompts that it adds to the Beacon store through Beacon's own `import`,
+installs as slash-command files for Claude Code, Codex, Pi or opencode, or exports with the project's
+own resolved prompts into a folder it can `git init` and commit; and F12 opens an agent sidebar in
+the workbench, the developer's own Pi in RPC mode (Ask: read-only tools; Act: also bash, edit and
+write), which is not a supervised agent, never approves a plan and is not a sandbox
+([ADR 0097](decisions/0097-prompt-library-and-agent-sidebar.md)). The desktop keeps
 `@luuna/api-client`; the terminal client carries a Rust port of its client, failure explanations,
 request builders and projections, so parity is held by `check-contracts`, the Rust tests that
 assert request bodies, and the differential evidence ADR 0037 records rather than by one shared

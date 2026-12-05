@@ -257,6 +257,7 @@ pub const GROUPS: &[Group] = &[
             beacon("init", &["init"], "", "Create .luuna/beacon/ in the current folder"),
             beacon("config", &["config"], " <subcommand>", "Read and write .luuna/beacon/config.yaml"),
             beacon("onboard", &["onboard"], "", "Add the prompts section to CLAUDE.md or AGENTS.md"),
+            component("library", "library", &["library"], " <list|show|add|install|export>", "Starter prompts: add them here, install them in claude, codex, pi or opencode, or export them to git"),
         ],
     },
     Group {
