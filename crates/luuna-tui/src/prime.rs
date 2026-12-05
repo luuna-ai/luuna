@@ -2229,7 +2229,7 @@ async fn run(
                 let plan = crate::harness::plan(&root_path);
                 (
                     crate::harness::predicted_targets(&root_path),
-                    plan.agents && plan.pointer,
+                    plan.agents && plan.pointer && plan.moved.is_none(),
                 )
             } else {
                 instructions_file(&root_path, &|p: &Path| p.exists())
@@ -2442,13 +2442,13 @@ async fn run(
             if wanted.contains(&"onboard") {
                 match crate::harness::instructions(&root_path) {
                     Ok(plan) => {
-                        if plan.agents {
+                        if let Some(name) = plan.moved {
+                            g.ok(&format!("Moved the text of {name} into a new AGENTS.md, the file every agent reads, and made {name} import it"));
+                        } else if plan.agents {
                             g.ok("Created AGENTS.md, the instructions file every agent reads");
                         }
                         if plan.pointer {
                             g.ok("Created CLAUDE.md, which imports AGENTS.md for Claude Code");
-                        } else if plan.agents {
-                            g.note("CLAUDE.md already exists and was left as it is, so the Luuna section goes to it and to AGENTS.md. To keep one file, move its text into AGENTS.md and leave @AGENTS.md in CLAUDE.md.");
                         }
                         instructions = instructions_file(&root_path, &|p: &Path| p.exists()).0;
                     }

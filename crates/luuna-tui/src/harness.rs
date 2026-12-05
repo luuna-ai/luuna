@@ -44,9 +44,17 @@ export default function luuna(pi: any) {
     if (primed) return;
     primed = true;
     try {
-      const result = await pi.exec("lu", ["prime"], { timeout: 30000 });
+      // pi.exec runs without a shell; on Windows `lu` is a lu.cmd launcher, which only
+      // cmd.exe can run.
+      const result =
+        process.platform === "win32"
+          ? await pi.exec("cmd.exe", ["/d", "/s", "/c", "lu prime"], { timeout: 30000 })
+          : await pi.exec("lu", ["prime"], { timeout: 30000 });
       const text = String(result?.stdout ?? "").trim();
-      if (result?.code !== 0 || !text) return;
+      if (result?.code !== 0 || !text) {
+        primed = false;
+        return;
+      }
       return {
         message: {
           customType: "luuna-prime",
@@ -55,6 +63,7 @@ export default function luuna(pi: any) {
         },
       };
     } catch {
+      primed = false;
       return;
     }
   });
@@ -74,6 +83,12 @@ and the prompt workflow. Use it for the rest of the session, and run `lu prime` 
 the conversation is compacted.\n\n\
 !`lu prime`\n";
 
+/// The `.claude/CLAUDE.md` that imports AGENTS.md from the folder above.
+pub const NESTED_POINTER: &str = "# CLAUDE.md\n\n\
+Claude Code reads this file. The instructions for every coding agent in this repository\n\
+(Claude Code, Codex, Pi, OpenCode) live in AGENTS.md, imported here:\n\n\
+@../AGENTS.md\n";
+
 /// What setting up the instruction files will do in a checkout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -81,32 +96,74 @@ pub struct Plan {
     pub agents: bool,
     /// Neither CLAUDE.md nor .claude/CLAUDE.md exists, so a pointer CLAUDE.md will be created.
     pub pointer: bool,
+    /// This CLAUDE.md holds the project's own instructions and AGENTS.md does not exist: its
+    /// text moves, unchanged, into the new AGENTS.md and it becomes a pointer, so Pi and
+    /// OpenCode (which prefer AGENTS.md) keep reading the project's rules.
+    pub moved: Option<&'static str>,
 }
 
-/// The plan for `root`: what [`instructions`] would create there.
+/// The first existing of CLAUDE.md and .claude/CLAUDE.md, as rule R86 picks it.
+fn claude(root: &Path) -> Option<&'static str> {
+    [CLAUDE, NESTED_CLAUDE]
+        .into_iter()
+        .find(|name| fs::symlink_metadata(join(root, name)).is_ok())
+}
+
+/// The plan for `root`: what [`instructions`] would do there.
 pub fn plan(root: &Path) -> Plan {
-    let exists = |name: &str| fs::symlink_metadata(join(root, name)).is_ok();
-    Plan {
-        agents: !exists(AGENTS),
-        pointer: !exists(CLAUDE) && !exists(NESTED_CLAUDE),
+    let agents = fs::symlink_metadata(join(root, AGENTS)).is_ok();
+    match claude(root) {
+        None => Plan {
+            agents: !agents,
+            pointer: true,
+            moved: None,
+        },
+        Some(_) if agents => Plan::default(),
+        Some(name) => {
+            let regular = fs::symlink_metadata(join(root, name)).is_ok_and(|m| m.is_file());
+            let exists = |p: &Path| p.exists();
+            let points = crate::components::instructions_file(root, &exists).0 == AGENTS;
+            if !regular {
+                // A link or folder is left to rule R86 as it is.
+                Plan::default()
+            } else if points {
+                Plan {
+                    agents: true,
+                    pointer: false,
+                    moved: None,
+                }
+            } else {
+                Plan {
+                    agents: true,
+                    pointer: false,
+                    moved: Some(name),
+                }
+            }
+        }
     }
 }
 
 /// The instruction files onboarding writes to once [`instructions`] has run in `root`, as the
-/// guide names them: AGENTS.md when CLAUDE.md is (or will be) a pointer, else rule R86's files.
+/// guide names them.
 pub fn predicted_targets(root: &Path) -> String {
     let plan = plan(root);
+    if let Some(name) = plan.moved {
+        return format!("{AGENTS} ({name}'s text moves into it and {name} imports it)");
+    }
     if plan.pointer {
         return format!("{AGENTS} (CLAUDE.md imports it)");
     }
     let agents = join(root, AGENTS);
-    crate::components::instructions_file(root, &|p: &Path| p == agents || p.exists()).0
+    let exists = |p: &Path| p == agents || p.exists();
+    crate::components::instructions_file(root, &exists).0
 }
 
-/// Makes AGENTS.md the one instructions file in `root`: creates AGENTS.md when it is missing
-/// and, when there is no CLAUDE.md, a CLAUDE.md that imports it. An existing CLAUDE.md is left
-/// as it is; rule R86 then writes the Luuna section to it and to AGENTS.md. Returns what it
-/// created. Nothing is written when `root` is not a folder.
+/// Makes AGENTS.md the one instructions file in `root`. With no CLAUDE.md it creates AGENTS.md
+/// (when missing) and a CLAUDE.md that imports it. With a CLAUDE.md of the project's own and no
+/// AGENTS.md, it moves that file's text unchanged into a new AGENTS.md and makes CLAUDE.md
+/// import it, so nothing the project wrote is lost or hidden from Pi and OpenCode. A CLAUDE.md
+/// beside an existing AGENTS.md is left as it is; rule R86 then writes the Luuna section to
+/// both. Returns what it did. Nothing is written when `root` is not a folder.
 pub fn instructions(root: &Path) -> io::Result<Plan> {
     if !root.is_dir() {
         return Err(io::Error::new(
@@ -115,6 +172,18 @@ pub fn instructions(root: &Path) -> io::Result<Plan> {
         ));
     }
     let plan = plan(root);
+    if let Some(name) = plan.moved {
+        let path = join(root, name);
+        let text = fs::read(&path)?;
+        create_new_bytes(&join(root, AGENTS), &text)?;
+        let pointer = if name == CLAUDE {
+            POINTER
+        } else {
+            NESTED_POINTER
+        };
+        fs::write(&path, pointer)?;
+        return Ok(plan);
+    }
     if plan.agents {
         create_new(&join(root, AGENTS), AGENTS_HEAD)?;
     }
@@ -125,12 +194,16 @@ pub fn instructions(root: &Path) -> io::Result<Plan> {
 }
 
 fn create_new(path: &Path, text: &str) -> io::Result<()> {
+    create_new_bytes(path, text.as_bytes())
+}
+
+fn create_new_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use io::Write;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(text.as_bytes())
+    file.write_all(bytes)
 }
 
 /// What [`write_owned`] did.
@@ -216,7 +289,8 @@ mod tests {
             instructions(root).unwrap(),
             Plan {
                 agents: true,
-                pointer: true
+                pointer: true,
+                moved: None
             }
         );
         assert_eq!(fs::read_to_string(root.join("CLAUDE.md")).unwrap(), POINTER);
@@ -234,25 +308,70 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_claude_md_is_kept_and_agents_md_is_added_beside_it() {
+    fn an_existing_claude_md_moves_into_agents_md_and_points_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::write(root.join("CLAUDE.md"), "# Mine\n").unwrap();
-        assert_eq!(predicted_targets(root), "CLAUDE.md and AGENTS.md");
+        fs::write(root.join("CLAUDE.md"), "# Mine\n\nRun make test.\n").unwrap();
+        assert_eq!(
+            predicted_targets(root),
+            "AGENTS.md (CLAUDE.md's text moves into it and CLAUDE.md imports it)"
+        );
         assert_eq!(
             instructions(root).unwrap(),
             Plan {
                 agents: true,
-                pointer: false
+                pointer: false,
+                moved: Some("CLAUDE.md")
             }
         );
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "# Mine\n\nRun make test.\n"
+        );
+        assert_eq!(fs::read_to_string(root.join("CLAUDE.md")).unwrap(), POINTER);
+        assert_eq!(
+            crate::components::instructions_file(root, &|p: &Path| p.exists()).0,
+            "AGENTS.md"
+        );
+        assert_eq!(instructions(root).unwrap(), Plan::default());
+    }
+
+    #[test]
+    fn a_nested_claude_md_moves_too_and_imports_from_above() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".claude")).unwrap();
+        fs::write(root.join(".claude/CLAUDE.md"), "rules\n").unwrap();
+        instructions(root).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "rules\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".claude/CLAUDE.md")).unwrap(),
+            NESTED_POINTER
+        );
+        assert_eq!(
+            crate::components::instructions_file(root, &|p: &Path| p.exists()).0,
+            "AGENTS.md"
+        );
+    }
+
+    #[test]
+    fn claude_md_beside_an_existing_agents_md_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("CLAUDE.md"), "# Mine\n").unwrap();
+        fs::write(root.join("AGENTS.md"), "# Theirs\n").unwrap();
+        assert_eq!(predicted_targets(root), "CLAUDE.md and AGENTS.md");
+        assert_eq!(instructions(root).unwrap(), Plan::default());
         assert_eq!(
             fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
             "# Mine\n"
         );
         assert_eq!(
-            crate::components::instructions_file(root, &|p: &Path| p.exists()).0,
-            "CLAUDE.md and AGENTS.md"
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "# Theirs\n"
         );
     }
 
@@ -273,6 +392,10 @@ mod tests {
         let command = fs::read_to_string(root.join(OPENCODE_COMMAND)).unwrap();
         assert!(command.contains("!`lu prime`"), "{command}");
         assert!(PI_SOURCE.contains(MARK) && OPENCODE_SOURCE.contains(MARK));
+        assert!(
+            PI_SOURCE.contains("cmd.exe"),
+            "lu.cmd needs a shell on Windows"
+        );
         // The Pi folder makes rule R86 treat AGENTS.md as read by an agent in use.
         assert!(root.join(".pi").is_dir());
     }
