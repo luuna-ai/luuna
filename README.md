@@ -10,7 +10,7 @@ Luuna is a local-first software engineering workbench for individual developers.
 
 ## Quick start
 
-You need Rust 1.90.0 (pinned in `rust-toolchain.toml`) and Git. Node 24.19.0 and npm 11.9.0 (pinned in `.nvmrc` and `package.json`) are only needed for the desktop app and the JavaScript checks.
+You need Rust 1.90.0 (pinned in `rust-toolchain.toml`), Git, and Node 24 or newer with npm: `lu init` installs Luuna's own copy of Pi with npm and runs it with Node. The repository's own JavaScript checks pin Node 24.19.0 and npm 11.9.0 (`.nvmrc`, `package.json`).
 
 ```sh
 cargo build --locked -p luuna-tui     # builds the lu / luuna executable
@@ -19,7 +19,7 @@ cd /path/to/your/repo
 lu init                               # guided setup of the repository's .luuna/ store
 ```
 
-Agent runs also need a Pi installation and a provider. Keep credentials in your environment or keychain, never in the repository. See [docs/INSTALL.md](docs/INSTALL.md) for the POSIX installer and [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for Windows.
+Agent runs also need a model provider. Keep credentials in your environment or keychain, never in the repository. See [docs/INSTALL.md](docs/INSTALL.md) for the POSIX installer and [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for Windows.
 
 ## The `lu` command
 
