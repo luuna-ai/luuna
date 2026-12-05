@@ -213,7 +213,7 @@ fn help_settings_keys_save_the_theme_and_keyboard_setting() {
     let mut a = app(Screen::Help);
     press(&mut a, "t");
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["theme"]["preset"], "terminal", "{}", a.status);
+    assert_eq!(saved["theme"]["preset"], "pascal", "{}", a.status);
     press(&mut a, "e");
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved["keyboard_enhancement"], false, "{}", a.status);

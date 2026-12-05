@@ -201,7 +201,7 @@ pub fn defaults_json() -> String {
         .iter()
         .map(|(name, _, defaults, _)| ((*name).to_string(), serde_json::json!(defaults)))
         .collect();
-    let p = Palette::PASCAL;
+    let p = Palette::DUSK;
     let hex = |c: ratatui::style::Color| match c {
         ratatui::style::Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
         other => format!("{other}").to_lowercase(),
@@ -211,7 +211,7 @@ pub fn defaults_json() -> String {
     let value = serde_json::json!({
         "keyboard_enhancement": true,
         "theme": {
-            "preset": "pascal",
+            "preset": "dusk",
             "styles": {
                 "base": style(p.base), "panel": style(p.panel), "accent": style(p.accent),
                 "selected": style(p.selected), "chrome": style(p.chrome),
@@ -225,7 +225,7 @@ pub fn defaults_json() -> String {
         },
         "keys": keys,
         "layout": {
-            "style": "classic",
+            "style": "panels",
             "panels": layout::DEFAULT_PANELS,
             "side_width": 33,
             "expand_focused": true,
@@ -355,7 +355,7 @@ mod tests {
         let mut theme_warnings = Vec::new();
         assert_eq!(
             Palette::configured(&config.theme, &mut theme_warnings),
-            Palette::PASCAL
+            Palette::DUSK
         );
         assert!(theme_warnings.is_empty(), "{theme_warnings:?}");
     }

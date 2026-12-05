@@ -11,9 +11,11 @@ pub struct Slot {
     pub bold: bool,
 }
 
-/// Every color the client draws with. `pascal` (the default) is the navy Quick Access
-/// Pascal scheme; `classic` is the original blue workbench; `terminal` keeps the
-/// terminal's own background and foreground.
+/// Every color the client draws with. `dusk` (the default, ADR 0100 amendment) keeps the
+/// terminal's own background, so a translucent kitty or Ghostty window shows through, with
+/// mint frames, lavender selection and a powerline status bar, in the style of LazyGit and
+/// Neovim; `pascal` is the navy Quick Access Pascal scheme; `classic` is the original blue
+/// workbench; `terminal` keeps the terminal's own colors everywhere.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     pub base: Slot,
@@ -29,6 +31,10 @@ pub struct Palette {
     pub attention: Color,
     pub interrupted: Color,
     pub neutral: Color,
+    /// The focused frame's color; other frames use the muted text color.
+    pub frame: Color,
+    /// Double-line frames (the DOS-style presets) instead of rounded single lines.
+    pub double: bool,
 }
 
 const fn slot(fg: Color, bg: Color, bold: bool) -> Slot {
@@ -64,6 +70,8 @@ impl Palette {
             attention: Color::Rgb(0xf4, 0xcd, 0x81),
             interrupted: Color::Rgb(0xff, 0xa9, 0x9a),
             neutral: muted,
+            frame: text,
+            double: true,
         }
     };
     pub const CLASSIC: Palette = {
@@ -83,6 +91,8 @@ impl Palette {
             attention: Color::Rgb(255, 255, 85),
             interrupted: Color::Rgb(255, 85, 255),
             neutral: grey,
+            frame: Color::Rgb(255, 255, 255),
+            double: true,
         }
     };
     pub const TERMINAL: Palette = Palette {
@@ -99,10 +109,44 @@ impl Palette {
         attention: Color::Yellow,
         interrupted: Color::Magenta,
         neutral: Color::Reset,
+        frame: Color::Reset,
+        double: true,
     };
+    /// Dusk: the terminal's own (often translucent) background, mint frames and titles,
+    /// lavender selection, warm yellow counts and a mint and lavender powerline (owner's
+    /// kitty, LazyGit and Neovim setup, 2026-12-05).
+    pub const DUSK: Palette = {
+        let clear = Color::Reset;
+        let text = Color::Rgb(0xe6, 0xe1, 0xf0);
+        let muted = Color::Rgb(0x8f, 0x89, 0xa8);
+        let mint = Color::Rgb(0x8e, 0xe6, 0xbf);
+        let lavender = Color::Rgb(0xdc, 0xb8, 0xf5);
+        let ink = Color::Rgb(0x1a, 0x14, 0x2b);
+        Palette {
+            base: slot(muted, clear, false),
+            panel: slot(text, clear, false),
+            accent: slot(mint, clear, false),
+            selected: slot(ink, lavender, true),
+            chrome: slot(ink, mint, true),
+            mnemonic: slot(lavender, clear, true),
+            title: slot(mint, clear, true),
+            success: mint,
+            active: Color::Rgb(0x8a, 0xd4, 0xf2),
+            danger: Color::Rgb(0xff, 0x7a, 0x93),
+            attention: Color::Rgb(0xf3, 0xc9, 0x69),
+            interrupted: Color::Rgb(0xf0, 0xa6, 0xc8),
+            neutral: muted,
+            frame: mint,
+            double: false,
+        }
+    };
+
+    /// Every preset, in the order Help's `t` cycles through them.
+    pub const PRESETS: &'static [&'static str] = &["dusk", "pascal", "classic", "terminal"];
 
     pub fn preset(name: &str) -> Option<Palette> {
         match name {
+            "dusk" => Some(Self::DUSK),
             "pascal" => Some(Self::PASCAL),
             "classic" => Some(Self::CLASSIC),
             "terminal" => Some(Self::TERMINAL),
@@ -113,12 +157,13 @@ impl Palette {
     /// Applies a configuration's preset and overrides; bad values are reported and skipped.
     pub fn configured(config: &ThemeConfig, warnings: &mut Vec<String>) -> Palette {
         let mut palette = match config.preset.as_deref() {
-            None => Self::PASCAL,
+            None => Self::DUSK,
             Some(name) => Self::preset(name).unwrap_or_else(|| {
                 warnings.push(format!(
-                    "theme.preset: unknown preset {name:?} (pascal, classic, terminal)"
+                    "theme.preset: unknown preset {name:?} ({})",
+                    Self::PRESETS.join(", ")
                 ));
-                Self::PASCAL
+                Self::DUSK
             }),
         };
         for (name, spec) in &config.styles {
@@ -285,8 +330,25 @@ impl Theme {
     pub fn title(self) -> Style {
         self.slot(palette().title)
     }
+    /// A focused frame: the panel style in the palette's frame color.
     pub fn focused(self) -> Style {
-        self.panel()
+        if self.color {
+            self.panel().fg(palette().frame)
+        } else {
+            self.panel()
+        }
+    }
+    /// The frame lines the palette draws with.
+    pub fn border(self) -> ratatui::widgets::BorderType {
+        if palette().double {
+            ratatui::widgets::BorderType::Double
+        } else {
+            ratatui::widgets::BorderType::Rounded
+        }
+    }
+    /// Whether colors are drawn, so powerline separators can fall back to plain text.
+    pub fn colored(self) -> bool {
+        self.color
     }
     pub fn tone(self, tone: &str) -> Style {
         let p = palette();
@@ -377,23 +439,18 @@ mod tests {
     }
 
     #[test]
-    fn pascal_is_the_default_and_uses_the_quick_access_navy() {
+    fn dusk_is_the_default_and_keeps_the_terminal_background() {
         let mut warnings = Vec::new();
         assert_eq!(
             Palette::configured(&ThemeConfig::default(), &mut warnings),
-            Palette::PASCAL
+            Palette::DUSK
         );
         assert!(warnings.is_empty());
+        assert_eq!(Palette::DUSK.base.bg, Color::Reset);
+        assert_eq!(Palette::DUSK.panel.bg, Color::Reset);
+        assert_eq!(Palette::DUSK.accent.fg, Color::Rgb(0x8e, 0xe6, 0xbf));
+        assert_eq!(Palette::preset("dusk"), Some(Palette::DUSK));
+        assert_eq!(Palette::preset("pascal"), Some(Palette::PASCAL));
         assert_eq!(Palette::PASCAL.base.bg, Color::Rgb(0x0d, 0x20, 0x3b));
-        assert_eq!(Palette::PASCAL.accent.fg, Color::Rgb(0x78, 0xe0, 0xe6));
-        assert_eq!(Palette::PASCAL.success, Color::Rgb(0x37, 0xf4, 0x99));
-        let theme = Theme { color: true };
-        assert_eq!(
-            theme.selected(),
-            Style::default()
-                .fg(Color::Rgb(0xec, 0xf7, 0xfc))
-                .bg(Color::Rgb(0x1d, 0x5f, 0x75))
-                .add_modifier(Modifier::BOLD)
-        );
     }
 }

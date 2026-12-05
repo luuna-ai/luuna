@@ -181,10 +181,12 @@ bindings, colors and terminal options are read from a JSON settings file
 ([ADR 0040](decisions/0040-terminal-keymap-and-settings.md)): every handler matches one canonical
 key per action and `keys::Keymap` translates what was pressed into it, with macOS-reachable
 alternatives by default. The same file holds the panel layout and the developer's own commands
-([ADR 0100](decisions/0100-panel-workbench-and-custom-commands.md)): `layout.style` keeps the
-one-section workbench (`classic`, the default) or selects a LazyGit-style stack of side panels with
-a main pane and command log (`panels`, drawn from a later slice), and `commands` puts programs run
-without a shell on keys per panel, with placeholders for the selection. Historical JavaScript
+([ADR 0100](decisions/0100-panel-workbench-and-custom-commands.md)): `layout.style` selects a
+LazyGit-style stack of side panels with a main pane, command log and powerline status line
+(`panels`, the default since amendment 1) or the one-section workbench (`classic`), and `commands`
+puts programs run without a shell on keys per panel, with placeholders for the selection (running
+them is still to come). The default theme is `dusk` (terminal background, lavender and mint,
+rounded frames); `pascal`, `classic` and `terminal` remain presets. Historical JavaScript
 interactive audit results above do not establish native renderer coverage; native UI and
 staged-launch evidence must be recorded separately.
 The native renderer draws on an event-driven frame clock (dirty flag, 60 Hz

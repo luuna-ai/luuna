@@ -1,9 +1,9 @@
 //! The workbench's panel layout and the developer's own commands, from the settings file
 //! (ADR 0100). This module holds the settings, their validation and the pure geometry that
-//! turns a terminal area into panels; it draws nothing and runs nothing. `style: "classic"`
-//! (the default) keeps today's one-section-at-a-time workbench; `style: "panels"` selects the
-//! LazyGit-style layout: a stack of side panels, a main pane for the focused panel's selection,
-//! and an optional command log.
+//! turns a terminal area into panels; it draws nothing and runs nothing. `style: "panels"`
+//! (the default) is the LazyGit-style layout: a stack of side panels, a main pane for the
+//! focused panel's selection, and an optional command log; `style: "classic"` keeps the
+//! one-section-at-a-time workbench.
 use crate::keys::{self, Keymap};
 use ratatui::layout::{Constraint, Layout, Rect};
 use serde::Deserialize;
@@ -45,14 +45,13 @@ pub const PANELS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The fewest rows the main pane keeps for a section's renderer (frame, heading and a few
+/// rows of content). Below it the log is dropped, then the workbench draws the classic body.
+pub const MAIN_MIN: u16 = 12;
+
 /// The panel stack when the settings name none.
 pub const DEFAULT_PANELS: &[&str] = &[
-    "status",
-    "tickets",
-    "memory",
-    "prompts",
-    "runs",
-    "repositories",
+    "status", "tickets", "memory", "prompts", "intent", "runs", "git",
 ];
 
 /// Placeholders a custom command's arguments may use. Each is the focused selection of that
@@ -74,8 +73,9 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
-    #[default]
     Classic,
+    /// The default since the ADR 0100 amendment of 2026-12-05.
+    #[default]
     Panels,
 }
 
@@ -112,7 +112,7 @@ pub struct LayoutConfig {
 impl Default for LayoutConfig {
     fn default() -> Self {
         LayoutConfig {
-            style: Style::Classic,
+            style: Style::Panels,
             panels: DEFAULT_PANELS.iter().map(|s| s.to_string()).collect(),
             side_width: 33,
             expand_focused: true,
@@ -430,8 +430,12 @@ pub fn areas(body: Rect, layout: &LayoutConfig, panels: usize, focused: usize) -
         Portrait::Auto => body.width < layout.portrait_below,
     };
     let (side_area, main_area) = if portrait {
-        // Side panels take at most half the height, three rows each when there is room.
-        let wanted = (panels as u16).saturating_mul(3).min(body.height / 2);
+        // Side panels take at most half the height, three rows each when there is room,
+        // and never so many that the main pane falls under MAIN_MIN rows.
+        let wanted = (panels as u16)
+            .saturating_mul(3)
+            .min(body.height / 2)
+            .min(body.height.saturating_sub(MAIN_MIN).max(body.height / 3));
         let [side, main] =
             Layout::vertical([Constraint::Length(wanted), Constraint::Min(1)]).areas(body);
         (side, main)
@@ -463,7 +467,8 @@ pub fn areas(body: Rect, layout: &LayoutConfig, panels: usize, focused: usize) -
         })
         .collect();
     let side = Layout::vertical(constraints).split(side_area).to_vec();
-    let (main, log) = if layout.command_log && main_area.height >= layout.log_height + 5 {
+    // The log is dropped before the main pane would fall under the rows a section needs.
+    let (main, log) = if layout.command_log && main_area.height >= layout.log_height + MAIN_MIN {
         let [main, log] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(layout.log_height)])
                 .areas(main_area);
@@ -492,9 +497,19 @@ pub fn install(installed: Installed) {
     let _ = INSTALLED.set(installed);
 }
 
-/// What was installed, or the defaults (tests, command mode).
-pub fn installed() -> Installed {
-    INSTALLED.get().cloned().unwrap_or_default()
+/// What the settings installed. Without a settings load (unit tests and the scriptable command
+/// mode) it is the classic layout, so those keep drawing the one-section workbench.
+pub fn installed() -> &'static Installed {
+    static CLASSIC: OnceLock<Installed> = OnceLock::new();
+    INSTALLED.get().unwrap_or_else(|| {
+        CLASSIC.get_or_init(|| Installed {
+            layout: LayoutConfig {
+                style: Style::Classic,
+                ..LayoutConfig::default()
+            },
+            commands: Vec::new(),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -513,11 +528,16 @@ mod tests {
     }
 
     #[test]
-    fn defaults_keep_the_classic_workbench_and_validate_cleanly() {
+    fn defaults_are_the_panel_layout_and_validate_cleanly() {
         let mut warnings = Vec::new();
         let layout = validated(&LayoutConfig::default(), &mut warnings);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(layout.style, Style::Classic);
+        assert_eq!(layout.style, Style::Panels);
+        assert_eq!(
+            installed().layout.style,
+            Style::Classic,
+            "unloaded settings stay classic"
+        );
         assert_eq!(layout.panels, DEFAULT_PANELS);
     }
 

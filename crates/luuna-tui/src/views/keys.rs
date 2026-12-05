@@ -197,14 +197,13 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
                     serde_json::json!(!config.keyboard_enhancement.unwrap_or(true)),
                 )
             } else {
-                (
-                    "theme.preset",
-                    serde_json::json!(if config.theme.preset.as_deref() == Some("terminal") {
-                        "classic"
-                    } else {
-                        "terminal"
-                    }),
-                )
+                ("theme.preset", {
+                    // t cycles through every preset, starting after the current one.
+                    let presets = crate::theme::Palette::PRESETS;
+                    let current = config.theme.preset.as_deref().unwrap_or(presets[0]);
+                    let at = presets.iter().position(|p| *p == current).unwrap_or(0);
+                    serde_json::json!(presets[(at + 1) % presets.len()])
+                })
             };
             crate::config::set(&path, name, value)?;
             Ok::<_, std::io::Error>(())
