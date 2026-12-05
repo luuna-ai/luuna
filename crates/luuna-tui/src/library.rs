@@ -318,9 +318,7 @@ pub fn write_file(path: &Path, text: &str, force: bool, dry_run: bool) -> std::i
             if dry_run {
                 return Ok(Wrote::Planned);
             }
-            let temporary = path.with_extension("md.luuna-tmp");
-            std::fs::write(&temporary, text)?;
-            std::fs::rename(&temporary, path)?;
+            replace(path, text)?;
             Ok(Wrote::Updated)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -335,6 +333,41 @@ pub fn write_file(path: &Path, text: &str, force: bool, dry_run: bool) -> std::i
         }
         Err(e) => Err(e),
     }
+}
+
+/// Replaces `path` through a fresh temporary file beside it, created exclusively under a random
+/// name, so a planted file or link at a predictable name is never written through.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("prompt");
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let suffix: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let temporary = dir.join(format!(".{name}.{suffix}.luuna-tmp"));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| std::fs::rename(&temporary, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        return written;
+    }
+    Err(std::io::Error::other("could not create a temporary file"))
 }
 
 /// The Markdown prompts of a folder: its own `*.md` files and those in `prompts/library` and
@@ -878,12 +911,18 @@ pub async fn run_in(cwd: &Path, args: &[String], env: &Env) -> Outcome {
                     if let Err(e) = git(&root, &["add", "--", "prompts", "README.md"]) {
                         return Outcome::fail(format!("git add: {e}"));
                     }
-                    let staged =
-                        git(&root, &["diff", "--cached", "--name-only"]).unwrap_or_default();
+                    // Only the exported paths: anything else already staged stays staged.
+                    let paths = ["--", "prompts", "README.md"];
+                    let mut diff = vec!["diff", "--cached", "--name-only"];
+                    diff.extend(paths);
+                    let staged = git(&root, &diff).unwrap_or_default();
                     if staged.trim().is_empty() {
                         notes.push("Nothing new to commit.".to_owned());
                     } else {
-                        match git(&root, &["commit", "-q", "-m", "Update prompts from Luuna"]) {
+                        let mut commit =
+                            vec!["commit", "-q", "--only", "-m", "Update prompts from Luuna"];
+                        commit.extend(paths);
+                        match git(&root, &commit) {
                             Ok(_) => notes.push("Committed the changes.".to_owned()),
                             Err(e) => return Outcome::fail(format!("git commit: {e}")),
                         }
@@ -1059,6 +1098,51 @@ mod tests {
         );
         let bad = run_in(dir.path(), &args("install vim"), &e).await;
         assert_eq!(bad.code, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_prompt_never_writes_through_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "keep").unwrap();
+        let file = dir.path().join("p.md");
+        std::fs::write(&file, "old").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join("p.md.luuna-tmp")).unwrap();
+        assert_eq!(
+            write_file(&file, "new", true, false).unwrap(),
+            Wrote::Updated
+        );
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        let link = dir.path().join("l.md");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(write_file(&link, "x", true, false).is_err());
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn export_commit_leaves_unrelated_staged_work_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        git(&out, &["init", "-q"]).unwrap();
+        git(&out, &["config", "user.email", "t@example.com"]).unwrap();
+        git(&out, &["config", "user.name", "t"]).unwrap();
+        std::fs::write(out.join("unrelated.txt"), "wip").unwrap();
+        git(&out, &["add", "unrelated.txt"]).unwrap();
+        let done = run_in(dir.path(), &args("export out --commit"), &e).await;
+        assert_eq!(done.code, 0, "{}", done.stderr);
+        let committed = git(&out, &["show", "--name-only", "--format=", "HEAD"]).unwrap();
+        assert!(committed.contains("prompts/library/review-diff.md"));
+        assert!(!committed.contains("unrelated.txt"), "{committed}");
+        let staged = git(&out, &["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!(staged.trim(), "unrelated.txt");
     }
 
     #[tokio::test]

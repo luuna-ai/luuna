@@ -197,15 +197,21 @@ pub fn agent_context(app: &AppState) -> String {
         Screen::Project => "project",
         _ => "",
     };
-    let id = w.selected_id.clone().or_else(|| {
-        ["id", "ticket_id", "name"]
-            .iter()
-            .find_map(|k| w.selected[*k].as_str().map(str::to_owned))
-    });
+    // The record the screen shows or highlights now (records::selected), never a stale one.
+    let record = selected(app);
+    let record = record.get("project").cloned().unwrap_or(record);
+    let field = if w.screen == Screen::Plan {
+        "ticket_id"
+    } else {
+        "id"
+    };
+    let id = [field, "name"]
+        .iter()
+        .find_map(|k| record[*k].as_str().map(str::to_owned));
     if let (false, Some(id)) = (kind.is_empty(), id) {
         parts.push(format!("{kind}={}", crate::protocol::safe_text(&id)));
     }
-    if let Some(title) = w.selected["title"].as_str() {
+    if let Some(title) = record["title"].as_str() {
         let title: String = crate::protocol::safe_text(title)
             .chars()
             .take(120)

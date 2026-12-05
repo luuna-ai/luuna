@@ -1254,6 +1254,7 @@ dependencies = [
  "getrandom 0.3.4",
  "luuna-components",
  "luuna-intent-cli",
+ "luuna-process",
  "portable-pty",
  "ratatui",
  "serde",

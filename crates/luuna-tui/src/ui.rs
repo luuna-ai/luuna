@@ -515,40 +515,33 @@ fn render_agent(frame: &mut Frame, app: &AppState, theme: Theme, area: Rect) {
             Entry::Note(t) => ("", theme.muted(), t),
             Entry::Error(t) => ("!", theme.tone("danger"), t),
         };
-        for (i, row) in text.lines().enumerate() {
+        // Rows are wrapped here, at the width they are drawn in, so the scroll offset counts
+        // exactly the rows the pane shows.
+        let indent = if label.is_empty() {
+            0
+        } else {
+            label.chars().count() + 1
+        };
+        let body_width = (log.width as usize).saturating_sub(indent).max(1) as u16;
+        let body_style = match entry {
+            Entry::Agent(_) | Entry::You(_) => theme.base(),
+            _ => style,
+        };
+        for (i, row) in wrapped_lines(text, body_width).into_iter().enumerate() {
             let head = if i == 0 && !label.is_empty() {
                 format!("{label} ")
-            } else if label.is_empty() {
-                String::new()
             } else {
-                " ".repeat(label.chars().count() + 1)
-            };
-            let body_style = match entry {
-                Entry::Agent(_) | Entry::You(_) => theme.base(),
-                _ => style,
+                " ".repeat(indent)
             };
             lines.push(Line::from(vec![
                 Span::styled(head, style.add_modifier(Modifier::BOLD)),
-                Span::styled(safe_text(row), body_style),
+                Span::styled(row, body_style),
             ]));
         }
         lines.push(Line::raw(""));
     }
-    let cols = log.width.max(1) as usize;
-    let total: usize = lines
-        .iter()
-        .map(|line| {
-            let w: usize = line
-                .spans
-                .iter()
-                .flat_map(|s| s.content.chars())
-                .map(|c| c.width().unwrap_or(0))
-                .sum();
-            w.div_ceil(cols).max(1)
-        })
-        .sum();
-    let total = total.min(u16::MAX as usize) as u16;
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total = lines.len().min(u16::MAX as usize) as u16;
+    let paragraph = Paragraph::new(lines);
     let bottom = total.saturating_sub(log.height);
     let offset = bottom.saturating_sub(agent.scroll);
     frame.render_widget(paragraph.scroll((offset, 0)).style(theme.base()), log);
@@ -656,6 +649,20 @@ mod tests {
         assert!(visible.contains("Agent · Ask"), "{visible}");
         assert!(visible.contains("note-79"));
         assert!(!visible.contains("note-00"));
+        // Long words that wrap early still leave the newest text in view.
+        app.agent
+            .note(&format!("{} LASTWORD", "abcdefghijklmnopqrs ".repeat(60)));
+        terminal
+            .draw(|f| render(f, &mut app, Theme { color: true }))
+            .unwrap();
+        let visible: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(visible.contains("LASTWORD"), "{visible}");
         // Ctrl+G is the same key; Esc leaves the pane and the workbench gets its keys back.
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.agent.open && !app.agent.focused && !app.text_entry());

@@ -167,7 +167,8 @@ const PROVIDER_KEYS: &[&str] = &[
 
 /// The launch, from the environment (`env`) and the saved private settings (`vars`). The Pi is
 /// `LUUNA_SIDEBAR_PI_COMMAND` (+ `LUUNA_SIDEBAR_PI_ARGS_JSON`) when set, else the Pi Luuna runs
-/// (`LUUNA_PI_COMMAND`, `LUUNA_PI_ARGS_JSON`, with the OAuth launcher `oauth` when that applies),
+/// (`LUUNA_PI_COMMAND`, `LUUNA_PI_ARGS_JSON`; `oauth` replaces those arguments, for callers with a
+/// launcher fit for an own-configuration session),
 /// else `pi` on PATH.
 pub fn launch(
     mode: AgentMode,
@@ -550,25 +551,38 @@ enum Expanded {
     Send(String),
 }
 
-/// A starter prompt's body with `$ARGUMENTS`, `${@:-…}`, `${@}` and `$1` given `args`.
+/// A starter prompt's body with `$ARGUMENTS`, `$@`, `${@}`, `${@:-default}` and `$1` given
+/// `args`. The template is scanned once; inserted text is never scanned again.
 fn fill(body: &str, args: &str) -> String {
-    let mut out = body.to_owned();
-    while let Some(start) = out.find("${@:-") {
-        let Some(end) = out[start..].find('}') else {
-            break;
-        };
-        let default = out[start + 5..start + end].to_owned();
-        let value = if args.is_empty() {
-            default
+    let first = args.split_whitespace().next().unwrap_or_default();
+    let mut out = String::with_capacity(body.len() + args.len());
+    let mut rest = body;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        if let Some(after) = tail.strip_prefix("${@:-") {
+            if let Some(end) = after.find('}') {
+                out.push_str(if args.is_empty() { &after[..end] } else { args });
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        let (value, len) = if tail.starts_with("$ARGUMENTS") {
+            (args, "$ARGUMENTS".len())
+        } else if tail.starts_with("${@}") {
+            (args, 4)
+        } else if tail.starts_with("$@") {
+            (args, 2)
+        } else if tail.starts_with("$1") {
+            (first, 2)
         } else {
-            args.to_owned()
+            ("$", 1)
         };
-        out.replace_range(start..start + end + 1, &value);
+        out.push_str(value);
+        rest = &tail[len..];
     }
-    out.replace("${@}", args)
-        .replace("$ARGUMENTS", args)
-        .replace("$@", args)
-        .replace("$1", args.split_whitespace().next().unwrap_or_default())
+    out.push_str(rest);
+    out
 }
 
 fn library_prompt(name: &str, args: &str) -> Option<String> {
@@ -632,13 +646,26 @@ fn real_launch(mode: AgentMode) -> Launch {
         .as_ref()
         .and_then(|dir| crate::setup::load(&dir.join("environment.json")).ok())
         .unwrap_or_default();
-    let oauth = private.as_ref().and_then(|dir| {
-        let lookup = |name: &str| std::env::var(name).ok();
-        crate::setup::owned_pi_launch(&lookup, &vars, &dir.join("tools"))
-            .ok()
-            .flatten()
-    });
-    launch(mode, &env, &vars, oauth)
+    // The OAuth launcher of ADR 0089 serves only isolated supervised workers; the sidebar runs
+    // Pi with the developer's own configuration and its own login (`pi auth`).
+    launch(mode, &env, &vars, None)
+}
+
+/// `luuna_process::tree::spawn` from a synchronous caller (the key handler runs inside the
+/// workbench's multi-threaded runtime).
+fn futures_spawn(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, luuna_process::tree::Owner)> {
+    if tokio::runtime::Handle::current().runtime_flavor()
+        == tokio::runtime::RuntimeFlavor::CurrentThread
+    {
+        return Err(std::io::Error::other(
+            "the agent needs the workbench's multi-threaded runtime",
+        ));
+    }
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(luuna_process::tree::spawn(command))
+    })
 }
 
 fn start(launch: &Launch, project: &Path, wake: Arc<Notify>) -> std::io::Result<Session> {
@@ -652,9 +679,10 @@ fn start(launch: &Launch, project: &Path, wake: Arc<Notify>) -> std::io::Result<
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command.spawn()?;
+    luuna_process::tree::die_with_parent(&mut command);
+    // Pi and everything it starts (Act mode's shell commands) are one owned tree, killed
+    // together when the conversation ends.
+    let (mut child, mut tree) = futures_spawn(&mut command)?;
     let mut stdin = child
         .stdin
         .take()
@@ -720,11 +748,14 @@ fn start(launch: &Launch, project: &Path, wake: Arc<Notify>) -> std::io::Result<
         let status = tokio::select! {
             status = child.wait() => status.ok(),
             _ = killed => {
+                tree.stop();
                 let _ = child.kill().await;
                 None
             }
         };
-        let _ = reader.await;
+        // Descendants still holding stdout must not keep the reader waiting.
+        tree.stop();
+        reader.abort();
         if let Some(status) = status {
             let detail = tail.lock().map(|t| t.trim().to_owned()).unwrap_or_default();
             let last = detail.lines().rev().take(3).collect::<Vec<_>>();
@@ -848,6 +879,20 @@ mod tests {
     }
 
     #[test]
+    fn arguments_are_inserted_once_and_never_expanded_again() {
+        assert_eq!(fill("a ${@:-dflt} b", ""), "a dflt b");
+        assert_eq!(fill("a ${@:-dflt} b", "${@:-x}"), "a ${@:-x} b");
+        assert_eq!(
+            fill("$ARGUMENTS|$1|${@}|$@|$5", "$ARGUMENTS two"),
+            "$ARGUMENTS two|$ARGUMENTS|$ARGUMENTS two|$ARGUMENTS two|$5"
+        );
+        let Expanded::Send(text) = expand("/review-diff ${@:-example}", "") else {
+            panic!()
+        };
+        assert!(text.contains("Focus: ${@:-example}"));
+    }
+
+    #[test]
     fn keys_type_switch_modes_and_leave_the_pane() {
         let mut s = Sidebar::default();
         s.toggle();
@@ -880,7 +925,7 @@ mod tests {
         assert_eq!(s.entries.last(), Some(&Entry::Error("rate limited".into())));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_fake_pi_answers_through_the_rpc_pipe() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-pi.sh");
@@ -924,9 +969,68 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_the_conversation_kills_what_pi_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-pi.sh");
+        let pid_file = dir.path().join("child.pid");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 300 &\necho $! > {}\nwhile read line; do :; done\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = Sidebar {
+            launch_override: Some(Launch {
+                program: script,
+                args: vec![],
+                env: [("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())].into(),
+                removed: vec![],
+            }),
+            ..Sidebar::default()
+        };
+        s.input = "go".into();
+        s.submit(dir.path());
+        let mut pid = String::new();
+        for _ in 0..50 {
+            pid = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if !pid.trim().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let pid: i32 = pid.trim().parse().expect("the fake Pi started a child");
+        let alive = |pid: i32| {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        assert!(alive(pid));
+        s.local(Local::New);
+        let mut gone = false;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            // A killed child stays a zombie of the reaped shell only briefly.
+            if !alive(pid)
+                || std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| stat.contains(") Z "))
+            {
+                gone = true;
+                break;
+            }
+        }
+        assert!(gone, "the shell's child {pid} survived the reset");
+    }
+
     /// By hand: `LUUNA_SIDEBAR_REAL_PI=/path/to/pi cargo test -p luuna-tui --lib real_pi -- --ignored`.
     /// With no provider configured, Pi's own refusal must reach the pane as an error and end the turn.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn real_pi_reports_its_answer_or_its_refusal() {
         let Ok(pi) = std::env::var("LUUNA_SIDEBAR_REAL_PI") else {
