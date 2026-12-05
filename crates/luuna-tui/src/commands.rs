@@ -2765,7 +2765,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 92);
+        assert_eq!(table.commands.len(), 93);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(
