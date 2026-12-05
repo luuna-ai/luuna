@@ -1164,6 +1164,35 @@ async fn a_reopen_applies_its_limits_to_the_next_model_call() {
     );
 }
 
+#[tokio::test]
+async fn a_reopen_on_the_same_connection_applies_its_limits_to_the_next_model_call() {
+    let fixture = Fixture::new("test-app");
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let engine = FakeEngine::new(vec![
+        Script::Gate(gate.clone(), stopped_reply("partial", "pause_turn")),
+        Script::Body(text_reply("done")),
+    ]);
+    let host = fixture.host(engine.clone());
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let id = conversation(&open(&host, &mut session, None, &[]));
+    submit(&host, &session, &id, "r1", "q");
+    eventually(|| engine.calls() == 1).await;
+    let mut request = open_request(Some(&id), &[]);
+    request.max_output_tokens = Some(777);
+    let (reply, start) = host.open(&mut session, request).unwrap();
+    assert!(reply.contains(r#""state":"running""#));
+    host.start(start.expect("a running turn starts a driver"));
+    gate.notify_one();
+    until(&mut events, "turn_finished").await;
+    let seen = engine.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[1].body.contains(r#""max_tokens":777"#),
+        "{}",
+        seen[1].body
+    );
+}
+
 /// A connection superseded by a later `open` of the same conversation can't commit work that
 /// no driver would run: its submit is `busy` until it opens the conversation again.
 #[tokio::test]

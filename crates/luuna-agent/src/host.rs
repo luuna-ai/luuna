@@ -137,16 +137,18 @@ pub struct Start {
     turn_id: String,
     params: Arc<Params>,
     key: Arc<SealKey>,
-    /// The connection whose `open` gave `params`. When another connection binds the
-    /// conversation, this driver stops after its in-flight step so the newer connection's
-    /// driver (queued behind it) continues with the limits that connection opened with.
-    session_id: u64,
+    /// The conversation's binding when `params` were read. Every `open` binds again (even on
+    /// the same connection), and then this driver stops after its in-flight step so the driver
+    /// queued behind it continues with the limits that `open` gave.
+    binding: u64,
 }
 
 #[derive(Default)]
 struct Live {
     driver: Option<JoinHandle<()>>,
     sink: Option<(u64, Sink)>,
+    /// Counts `open`s of the conversation; see [`Start::binding`].
+    binding: u64,
 }
 
 struct Inner {
@@ -525,8 +527,9 @@ impl Host {
 
     fn bind(&self, session: &Session, conversation_id: &str) {
         let mut live = self.inner.live.lock().unwrap_or_else(|e| e.into_inner());
-        live.entry(conversation_id.to_string()).or_default().sink =
-            Some((session.id, session.sink.clone()));
+        let entry = live.entry(conversation_id.to_string()).or_default();
+        entry.sink = Some((session.id, session.sink.clone()));
+        entry.binding += 1;
     }
 
     /// `open`: creates a conversation, or re-binds an existing one after checking its profile, seal
@@ -615,7 +618,7 @@ impl Host {
                 turn_id: turn.id.clone(),
                 params,
                 key: session.key.clone(),
-                session_id: session.id,
+                binding: self.inner.binding(&id),
             });
             let reply = Opened {
                 kind: "opened",
@@ -741,7 +744,7 @@ impl Host {
             turn_id: turn.id.clone(),
             params,
             key: session.key.clone(),
-            session_id: session.id,
+            binding: self.inner.binding(conversation_id),
         });
         Ok((reply.to_string(), start))
     }
@@ -775,7 +778,7 @@ impl Host {
                     turn_id: step.turn_id.clone(),
                     params: params.clone(),
                     key: session.key.clone(),
-                    session_id: session.id,
+                    binding: self.inner.binding(conversation_id),
                 }),
             ))
         };
@@ -811,7 +814,7 @@ impl Host {
                     turn_id,
                     params,
                     key: session.key.clone(),
-                    session_id: session.id,
+                    binding: self.inner.binding(conversation_id),
                 });
                 Ok((
                     r#"{"type":"tool_result_ok","duplicate":false}"#.into(),
@@ -1022,6 +1025,12 @@ impl Inner {
         live.get(conversation_id).is_some_and(|l| l.sink.is_some())
     }
 
+    /// How many times the conversation has been opened (bound) so far.
+    fn binding(&self, conversation_id: &str) -> u64 {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(conversation_id).map_or(0, |l| l.binding)
+    }
+
     /// Whether the conversation's events go to this connection.
     fn bound_to(&self, conversation_id: &str, session_id: u64) -> bool {
         let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1084,7 +1093,7 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
         turn_id,
         params,
         key,
-        session_id,
+        binding,
     } = start;
     let began = std::time::Instant::now();
     loop {
@@ -1101,9 +1110,9 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
             eprintln!("luuna-agent: turn {turn_id} waits for its app to reconnect");
             return Ok(());
         }
-        // A newer connection reopened the conversation: its own driver, queued behind this one,
-        // carries on with the parameters that connection opened with.
-        if !inner.bound_to(conversation_id, *session_id) {
+        // The conversation was opened again (on this connection or another): the driver queued
+        // behind this one carries on with the parameters that `open` gave.
+        if inner.binding(conversation_id) != *binding {
             return Ok(());
         }
         if turn.model_rounds >= max_model_calls(params) {
