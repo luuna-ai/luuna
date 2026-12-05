@@ -135,8 +135,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
         KeyCode::F(8) => Some(Screen::Runs),
         KeyCode::F(9) => Some(Screen::Home),
         KeyCode::F(11) => Some(Screen::Orbit),
-        KeyCode::F(12) => Some(Screen::Git),
-        KeyCode::Char('9') => Some(Screen::Switch),
+        KeyCode::Char('0') => Some(Screen::Git),
         _ => None,
     };
     if let Some(screen) = shortcut {
@@ -157,6 +156,11 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
     }
     if key.code == KeyCode::Char('q') {
         app.quit = true;
+        return true;
+    }
+    // Switch project (ADR 0096): a letter, so it only works outside text and the section menu.
+    if key.code == KeyCode::Char('w') && !app.workbench.nav {
+        open(app, Screen::Switch);
         return true;
     }
     if app.workbench.nav {

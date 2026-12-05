@@ -1,10 +1,10 @@
- 1 Home  2 Project  3 Repositories  8 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
 ║   3 Repositories            ║║> [project] Use structured errors  ║mem-1                                              ║
-║   8 Git                     ║║  id: mem-1                        ║Full id: mem-1                                     ║
+║   0 Git                     ║║  id: mem-1                        ║Full id: mem-1                                     ║
 ║   4 Tickets                 ║║                                   ║Scope: project                                     ║
 ║   5 Expert memory *         ║║                                   ║Provenance: Maintainer notes                       ║
 ║   6 Prompts                 ║║                                   ║Hash:                                              ║
@@ -12,7 +12,7 @@
 ║     Set up a project        ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
 ║   : Commands                ║║                                   ║                                                   ║
 ║   ? Help                    ║║                                   ║CONTENT                                            ║
-║   9 Switch project          ║║                                   ║Use structured errors                              ║
+║   w Switch project          ║║                                   ║Use structured errors                              ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

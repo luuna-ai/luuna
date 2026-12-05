@@ -1,10 +1,10 @@
- 1 Home  2 Project  3 Repositories  8 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Tickets ════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Columns 1-3 of 8 · ←→ moves                                                            ║
 ║   2 Project                 ║║                                                                                       ║
 ║   3 Repositories            ║║╔ > Backlog (1) ════════════╗╔ Testing prerequisite (0) ═╗╔ Discovery / plan (0) ═════╗║
-║   8 Git                     ║║║>Greeting ticket           ║║                           ║║                           ║║
+║   0 Git                     ║║║>Greeting ticket           ║║                           ║║                           ║║
 ║   4 Tickets *               ║║║ Ticket: ticket-1          ║║ No cards                  ║║ No cards                  ║║
 ║   5 Expert memory           ║║║ Revision: 3               ║║                           ║║                           ║║
 ║   6 Prompts                 ║║║ ? plan_ready              ║║                           ║║                           ║║
@@ -12,7 +12,7 @@
 ║     Set up a project        ║║║ Next: approve plan (g)    ║║                           ║║                           ║║
 ║   : Commands                ║║║ ------------------------  ║║                           ║║                           ║║
 ║   ? Help                    ║║║                           ║║                           ║║                           ║║
-║   9 Switch project          ║║║                           ║║                           ║║                           ║║
+║   w Switch project          ║║║                           ║║                           ║║                           ║║
 ║                             ║║║                           ║║                           ║║                           ║║
 ║                             ║║║                           ║║                           ║║                           ║║
 ║                             ║║║                           ║║                           ║║                           ║║

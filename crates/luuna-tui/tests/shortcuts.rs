@@ -151,8 +151,7 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
             (["f6", "5"], Screen::Memory),
             (["f7", "6"], Screen::Prompts),
             (["f8", "7"], Screen::Runs),
-            (["f12", "8"], Screen::Git),
-            (["9", "9"], Screen::Switch),
+            (["0", "0"], Screen::Git),
         ] {
             for spec in keys {
                 let mut a = app(from);
@@ -160,6 +159,17 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
                 assert_eq!(a.workbench.screen, to, "{spec} from {from:?}");
             }
         }
+    }
+}
+
+/// Switch project (ADR 0096) is a letter, so it opens from the workbench screens but never
+/// from the command list, where letters are text.
+#[test]
+fn w_opens_switch_project_from_the_workbench_screens() {
+    for from in TOP {
+        let mut a = app(from);
+        press(&mut a, "w");
+        assert_eq!(a.workbench.screen, Screen::Switch, "w from {from:?}");
     }
 }
 

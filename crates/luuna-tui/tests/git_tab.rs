@@ -87,7 +87,7 @@ fn the_git_tab_reads_the_checkout_and_single_keys_stage_and_commit() {
     let two = tempfile::tempdir().unwrap();
     let (one, two) = (one.path().to_string_lossy(), two.path().to_string_lossy());
     let mut app = locked(&one, &two);
-    press(&mut app, KeyCode::Char('8'));
+    press(&mut app, KeyCode::Char('0'));
     assert_eq!(app.workbench.screen, Screen::Git);
     assert_eq!(sent(&app)["name"], "git");
     assert_eq!(sent(&app)["args"], json!(["one"]));
@@ -143,7 +143,7 @@ fn switching_asks_first_waits_for_unfinished_work_and_reopens_in_the_other_check
     let two = tempfile::tempdir().unwrap();
     let (one, two) = (one.path().to_string_lossy(), two.path().to_string_lossy());
     let mut app = locked(&one, &two);
-    press(&mut app, KeyCode::Char('9'));
+    press(&mut app, KeyCode::Char('w'));
     assert_eq!(app.workbench.screen, Screen::Switch);
     let painted = draw(&mut app);
     assert!(painted.contains("One  (open here)"), "{painted}");

@@ -1,10 +1,10 @@
- 1 Home  2 Project  3 Repositories  8 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Home ═══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home *                  ║║> Demo workspace                                                                       ║
 ║   2 Project                 ║║                                                                                       ║
 ║   3 Repositories            ║║Project: demo                                                                          ║
-║   8 Git                     ║║Manifest revision: 2                                                                   ║
+║   0 Git                     ║║Manifest revision: 2                                                                   ║
 ║   4 Tickets                 ║║Work: 1 ticket, 1 active run                                                           ║
 ║   5 Expert memory           ║║Repository: api                                                                        ║
 ║   6 Prompts                 ║║Checkout: /fixture/api                                                                 ║
@@ -12,7 +12,7 @@
 ║     Set up a project        ║║Baseline run: baseline-1                                                               ║
 ║   : Commands                ║║Manifest revision: 2                                                                   ║
 ║   ? Help                    ║║Commit: aabbcc                                                                         ║
-║   9 Switch project          ║║                                                                                       ║
+║   w Switch project          ║║                                                                                       ║
 ║                             ║║NEEDS ATTENTION                                                                        ║
 ║                             ║║Project: demo                                                                          ║
 ║                             ║║Greeting                                                                               ║
