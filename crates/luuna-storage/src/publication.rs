@@ -352,6 +352,97 @@ impl Store {
         Ok(())
     }
 
+    /// Apply one poll's GitHub observations to the record as it stands now.
+    ///
+    /// A poll reads the record, talks to GitHub for seconds, then reports what
+    /// it saw. Meanwhile another client may have polled or a CI repair may have
+    /// marked the record superseded. So the record is re-read here, under the
+    /// store's write lock, and only the fields the poll observed change: each
+    /// repository's CI and merge observation, never older than what is stored,
+    /// and `observed_at`. A merge is final on GitHub, so an observation never
+    /// unsets it. The record becomes `integrated` (with its one
+    /// `publication.integrated` event) only in the transaction that first sees
+    /// every pull request merged; nothing here moves it back.
+    pub fn record_publication_observation(
+        &mut self,
+        run_id: &str,
+        candidate_hash: &str,
+        observed: &BTreeMap<String, (CiObservation, MergeObservation)>,
+        observed_at: &str,
+    ) -> Result<PublicationRecord> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut record = load_publication(&tx, run_id, candidate_hash)?;
+        for (repository_id, (ci, merge)) in observed {
+            let Some(repository) = record.repositories.get_mut(repository_id) else {
+                continue;
+            };
+            if !older(&ci.observed_at, &repository.ci.observed_at) {
+                repository.ci = ci.clone();
+            }
+            if older(&merge.observed_at, &repository.merge.observed_at) {
+                continue;
+            }
+            if repository.merge.merged && !merge.merged {
+                repository.merge.observed_at = merge.observed_at.clone();
+                repository.merge.reason = merge.reason.clone();
+            } else {
+                repository.merge = merge.clone();
+            }
+        }
+        if !older(&Some(observed_at.to_owned()), &record.observed_at) {
+            record.observed_at = Some(observed_at.to_owned());
+        }
+        let integrated_now =
+            record.all_merged() && record.publication_state != PublicationState::Integrated;
+        if integrated_now {
+            record.publication_state = PublicationState::Integrated;
+            record.reason = None;
+        }
+        record.updated_at = now();
+        save_publication(&tx, &record)?;
+        if integrated_now {
+            append(
+                &tx,
+                run_id,
+                "publication.integrated",
+                serde_json::json!({
+                    "observed_at": observed_at,
+                    "pull_requests": record.repositories.iter().map(|(id, r)| serde_json::json!({"repository_id": id, "pull_request": r.pull_request, "merged_at": r.merge.merged_at, "merged_by": r.merge.merged_by})).collect::<Vec<_>>(),
+                    "reason": "every pull request was observed merged on GitHub by a person; Luuna performed no merge",
+                }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Mark a publication superseded by a CI repair on the record as it stands
+    /// now, changing only the three `superseded_*` fields, with its event in
+    /// the same transaction. A poll that saved meanwhile keeps what it saw.
+    pub fn mark_publication_superseded(
+        &mut self,
+        run_id: &str,
+        candidate_hash: &str,
+        reason: &str,
+        at: &str,
+        event: (&str, Value),
+    ) -> Result<PublicationRecord> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut record = load_publication(&tx, run_id, candidate_hash)?;
+        record.superseded_by_repair = true;
+        record.superseded_reason = Some(reason.to_owned());
+        record.superseded_at = Some(at.to_owned());
+        record.updated_at = now();
+        save_publication(&tx, &record)?;
+        append(&tx, run_id, event.0, event.1)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
     /// Record that an external write is about to be attempted. An existing
     /// intent under the same key is returned unchanged: the caller decides
     /// from its state whether the write already took effect.
@@ -573,4 +664,49 @@ mod tests {
         );
         assert!(store.latest_publication("run-2").unwrap().is_none());
     }
+}
+
+/// Whether observation time `a` is strictly before `b`. Both are RFC 3339 UTC
+/// stamps in one fixed format, so they order as text; a missing stamp is
+/// never newer than a present one.
+fn older(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a < b,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+fn load_publication(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    candidate_hash: &str,
+) -> Result<PublicationRecord> {
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM publications WHERE run_id=?1 AND candidate_hash=?2",
+            params![run_id, candidate_hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let payload = payload.ok_or_else(|| {
+        StorageError::NotFound(format!(
+            "publication of candidate {candidate_hash} for run {run_id}"
+        ))
+    })?;
+    Ok(serde_json::from_str(&payload)?)
+}
+
+fn save_publication(tx: &rusqlite::Transaction<'_>, record: &PublicationRecord) -> Result<()> {
+    tx.execute(
+        "UPDATE publications SET state=?3, payload=?4, updated_at=?5 WHERE run_id=?1 AND candidate_hash=?2",
+        params![
+            record.run_id,
+            record.candidate_hash,
+            state_text(&record.publication_state)?,
+            serde_json::to_string(record)?,
+            record.updated_at
+        ],
+    )?;
+    Ok(())
 }
