@@ -88,6 +88,10 @@ pub enum AuthoringError {
     ImportReadBack(String),
     #[error("refused: emit would overwrite {0} inside .luuna/ with a rendered prompt; nothing was written")]
     EmitIntoStore(String),
+    #[error("refused: emit would write {0} outside the project root; a prompt's name, emitAs or emitDir and a config target must stay inside it; nothing was written")]
+    EmitOutsideProject(String),
+    #[error("refused: emit would write {0} through the symbolic link {1}; nothing was written")]
+    EmitThroughSymlink(String, String),
     #[error("refused: the current record of {} holds the key {} that the Go tool does not read, and the new version would drop it; prompts.jsonl was not changed", crate::gofmt::quote(.0), crate::gofmt::quote(.1))]
     PinRecordKeyUnknown(String, String),
     #[error("refused: the current record of {} holds the key {} more than once, and the new version would keep only the last value; prompts.jsonl was not changed", crate::gofmt::quote(.0), crate::gofmt::quote(.1))]

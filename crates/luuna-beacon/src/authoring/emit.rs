@@ -39,6 +39,40 @@ impl EmitReport {
         }
     }
 }
+/// Refuses `path` unless it lies below `base` through plain names only, with
+/// no existing symbolic link between `base` and the file itself (RD100).
+fn contained(base: &Path, path: &Path, shown: &str) -> Result<(), BeaconError> {
+    let relative = match path.strip_prefix(base) {
+        Ok(relative) if relative.as_os_str().is_empty() => {
+            return Err(E::EmitOutsideProject(shown.to_owned()).into())
+        }
+        Ok(relative) => relative,
+        Err(_) => return Err(E::EmitOutsideProject(shown.to_owned()).into()),
+    };
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(E::EmitOutsideProject(shown.to_owned()).into());
+    }
+    let mut at = base.to_path_buf();
+    for part in relative.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(E::EmitThroughSymlink(
+                    shown.to_owned(),
+                    at.to_string_lossy().into_owned(),
+                )
+                .into())
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(BeaconError::os("lstat", &at, e)),
+        }
+    }
+    Ok(())
+}
 fn directory<'a>(prompt: &'a Prompt, config: &'a ProjectConfig) -> &'a str {
     if !prompt.emit_dir.is_empty() {
         return &prompt.emit_dir;
@@ -101,6 +135,18 @@ impl Beacon {
             } else {
                 self.project_root().join(&report_path)
             };
+            // RD100: a path built from the store (a prompt's name, emitAs,
+            // emitDir, or a config target) is repo content and must stay
+            // under the project root (or under --out-dir) without passing
+            // through a symbolic link. --out is the user's own choice.
+            if options.out.as_deref().is_none_or(str::is_empty) {
+                let root = self.project_root().to_string_lossy().into_owned();
+                let base = match options.out_dir.as_deref().filter(|s| !s.is_empty()) {
+                    Some(out_dir) => gopath::join(&[&root, out_dir]),
+                    None => gopath::join(&[&root]),
+                };
+                contained(Path::new(&base), &actual, &report_path)?;
+            }
             ready.push((
                 EmittedFile {
                     name: prompt.name,

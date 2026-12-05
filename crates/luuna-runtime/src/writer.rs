@@ -1821,7 +1821,7 @@ async fn repair_feedback(
     // Verify the final text: JSON escaping, clipping marks or the delimiters
     // must not reproduce a configured value either.
     (
-        Some(scrub_remaining(prompt, &secrets)),
+        Some(luuna_secrets::scrub_remaining(prompt, &secrets)),
         charged_seconds(started.elapsed()),
     )
 }
@@ -1945,7 +1945,9 @@ fn repair_evidence_json(raw: &Value, secrets: &[String]) -> String {
 
 fn shape_evidence(value: &Value, max_items: usize, max_bytes: usize, secrets: &[String]) -> Value {
     match value {
-        Value::String(text) => Value::String(clip_text(&redact_secrets(text, secrets), max_bytes)),
+        Value::String(text) => {
+            Value::String(clip_text(&luuna_secrets::redact(text, secrets), max_bytes))
+        }
         Value::Array(items) => {
             let mut shaped: Vec<Value> = items
                 .iter()
@@ -1964,7 +1966,7 @@ fn shape_evidence(value: &Value, max_items: usize, max_bytes: usize, secrets: &[
             map.iter()
                 .map(|(key, item)| {
                     (
-                        clip_text(&redact_secrets(key, secrets), 256),
+                        clip_text(&luuna_secrets::redact(key, secrets), 256),
                         shape_evidence(item, max_items, max_bytes, secrets),
                     )
                 })
@@ -2512,169 +2514,6 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-/// Replaces the userinfo of every URL (`scheme://user:pass@host`) with a
-/// marker, whatever the credential, so a check that prints a credential-bearing
-/// URL does not forward it.
-fn redact_url_userinfo(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, tail) = rest.split_at(at + 3);
-        output.push_str(head);
-        let end = tail
-            .find(|c: char| {
-                matches!(c, '/' | '?' | '#') || c.is_whitespace() || c == '"' || c == '\''
-            })
-            .unwrap_or(tail.len());
-        match tail[..end].rfind('@') {
-            Some(i) => {
-                output.push_str("[redacted userinfo]");
-                output.push_str(&tail[i..end]);
-            }
-            None => output.push_str(&tail[..end]),
-        }
-        rest = &tail[end..];
-    }
-    output.push_str(rest);
-    output
-}
-
-/// Replaces the runtime's own credential values and common secret shapes a
-/// host-permission check could echo (PEM private key blocks, bearer headers,
-/// well-known API token prefixes) before check output leaves the private
-/// artifact store for a model prompt. This is best effort: native checks run
-/// with host permissions and no isolation is claimed, so the manifest the
-/// developer confirmed remains the boundary on what a check may read.
-fn redact_secrets(text: &str, known: &[String]) -> String {
-    let mut output = text.to_owned();
-    // Longest values first and deduplicated: replacing a shorter value that is a
-    // prefix of a longer one would otherwise leave the longer one's remainder
-    // in the clear (`abcdefgh` before `abcdefgh-suffix` yields `[…]-suffix`).
-    let mut ordered: Vec<&str> = known
-        .iter()
-        .map(String::as_str)
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    ordered.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    ordered.dedup();
-    for secret in ordered {
-        if output.contains(secret) {
-            output = output.replace(secret, "[redacted credential]");
-        }
-    }
-    output = redact_url_userinfo(&output);
-    output = redact_pem_blocks(&output);
-    let output = output
-        .split('\n')
-        .map(|line| {
-            if line_carries_token(line) {
-                "[redacted token-like line]"
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    scrub_remaining(output, known)
-}
-
-/// Final guard over redacted text: a configured value that is part of a
-/// replacement marker (`redacted`, `credential`), that forms across a marker
-/// boundary, or that survives in JSON-escaped form is deleted outright until
-/// none remains. Each deletion shortens the text, so the loop terminates, and
-/// it ends only when no value (raw or JSON-escaped) occurs anywhere.
-fn scrub_remaining(mut output: String, known: &[String]) -> String {
-    let mut forms: Vec<String> = known
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .flat_map(|secret| {
-            let escaped = serde_json::to_string(secret).unwrap_or_default();
-            let escaped = escaped
-                .strip_prefix('"')
-                .and_then(|inner| inner.strip_suffix('"'))
-                .unwrap_or_default()
-                .to_owned();
-            [secret.clone(), escaped]
-        })
-        .filter(|form| !form.is_empty())
-        .collect();
-    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    forms.dedup();
-    while let Some(form) = forms.iter().find(|form| output.contains(form.as_str())) {
-        output = output.replace(form.as_str(), "");
-    }
-    output
-}
-
-/// Removes every `-----BEGIN … PRIVATE KEY-----` block through its matching
-/// `-----END … PRIVATE KEY-----` line, or to the end of the text when the
-/// block is cut off by the quoted tail.
-fn redact_pem_blocks(text: &str) -> String {
-    const REPLACEMENT: &str = "[redacted private key]";
-    // Line by line, tracking the open block's label: a block closes only at an
-    // END line with the same label (`-----BEGIN RSA PRIVATE KEY-----` is not
-    // closed by `-----END EC PRIVATE KEY-----` or a certificate's END), and a
-    // block still open at the end of the text is removed to the end.
-    let mut output = String::with_capacity(text.len());
-    let mut open: Option<String> = None;
-    let mut seen_begin = false;
-    for line in text.split_inclusive('\n') {
-        if let Some(label) = &open {
-            if let Some((_, end, found)) = pem_marker(line, "END") {
-                if &found == label {
-                    output.push_str(REPLACEMENT);
-                    output.push_str(&line[end..]);
-                    open = None;
-                }
-            }
-            continue;
-        }
-        if let Some((start, _, label)) = pem_marker(line, "BEGIN") {
-            output.push_str(&line[..start]);
-            open = Some(label);
-            seen_begin = true;
-            continue;
-        }
-        // The text starts inside a block whose BEGIN line was cut off: remove
-        // everything up to its END line.
-        if let Some((_, end, _)) = pem_marker(line, "END") {
-            if !seen_begin {
-                output.clear();
-                output.push_str(REPLACEMENT);
-                output.push_str(&line[end..]);
-                seen_begin = true;
-                continue;
-            }
-        }
-        output.push_str(line);
-    }
-    if open.is_some() {
-        output.push_str(REPLACEMENT);
-    }
-    output
-}
-
-/// A private-key PEM marker of `kind` (`BEGIN` or `END`) in `line`: its start
-/// offset, the offset just past its closing dashes, and its label
-/// (`RSA PRIVATE KEY`, `PRIVATE KEY`, ...).
-fn pem_marker(line: &str, kind: &str) -> Option<(usize, usize, String)> {
-    let tag = format!("-----{kind} ");
-    let start = line.find(&tag)?;
-    let rest = &line[start + tag.len()..];
-    let close = rest.find("-----")?;
-    let label = &rest[..close];
-    label
-        .ends_with("PRIVATE KEY")
-        .then(|| (start, start + tag.len() + close + 5, label.to_owned()))
-}
-
-/// Whether a line looks like it carries a credential: an authorization
-/// header, a secret-key or registry-token assignment, or a well-known token
-/// prefix followed by a run as long as that format's (the executor's shapes).
-fn line_carries_token(line: &str) -> bool {
-    luuna_executor::line_carries_token(line)
-}
-
 struct VerifiedTail {
     /// Already redacted: secrets are removed from the whole artifact before
     /// the tail is cut, so a value straddling the cut cannot survive in part.
@@ -2746,7 +2585,7 @@ fn read_verified_tail(
     if let Some(label) = open_private_key_label(&bytes[..window_start]) {
         text.insert_str(0, &format!("-----BEGIN {label}-----\n"));
     }
-    let redacted = redact_secrets(&relative_to_worktree(&text, roots), secrets);
+    let redacted = luuna_secrets::redact(&relative_to_worktree(&text, roots), secrets);
     let mut skip = if windowed {
         longest.saturating_sub(1).min(redacted.len())
     } else {
@@ -2801,7 +2640,7 @@ fn relative_to_worktree(text: &str, roots: &[String]) -> String {
 }
 
 /// The label of the private-key block still open at the end of `prefix`, if
-/// any: the same label-matched tracking as `redact_pem_blocks`, so only an END
+/// any: the same label-matched tracking as `luuna_secrets::redact`, so only an END
 /// line with the open block's own label closes it.
 fn open_private_key_label(prefix: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(prefix);
@@ -2809,11 +2648,13 @@ fn open_private_key_label(prefix: &[u8]) -> Option<String> {
     for line in text.split_inclusive('\n') {
         match &open {
             Some(label) => {
-                if pem_marker(line, "END").is_some_and(|(_, _, found)| &found == label) {
+                if luuna_secrets::pem_marker(line, "END")
+                    .is_some_and(|(_, _, found)| &found == label)
+                {
                     open = None;
                 }
             }
-            None => open = pem_marker(line, "BEGIN").map(|(_, _, label)| label),
+            None => open = luuna_secrets::pem_marker(line, "BEGIN").map(|(_, _, label)| label),
         }
     }
     open
@@ -4025,12 +3866,13 @@ pub(crate) async fn writer_worker(
 #[cfg(test)]
 mod redaction_tests {
     use super::*;
+    use luuna_secrets::{redact_pem_blocks, scrub_remaining};
 
     #[test]
     fn known_values_pem_blocks_and_token_lines_are_removed() {
         let known = vec!["configured-provider-value".to_owned()];
         let text = "ok line\nkey=configured-provider-value\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nAuthorization: Bearer abc\ntoken sk-abcdefghijklmnopqrstuvwxyz0123\ndisk-usage report line";
-        let out = redact_secrets(text, &known);
+        let out = luuna_secrets::redact(text, &known);
         assert_eq!(
             out,
             "ok line\nkey=[redacted credential]\n[redacted private key]\n[redacted token-like line]\n[redacted token-like line]\ndisk-usage report line"
@@ -4039,7 +3881,7 @@ mod redaction_tests {
 
     #[test]
     fn a_cut_off_pem_block_is_removed_to_the_end() {
-        let out = redact_secrets("x\n-----BEGIN PRIVATE KEY-----\nMIIE", &[]);
+        let out = luuna_secrets::redact("x\n-----BEGIN PRIVATE KEY-----\nMIIE", &[]);
         assert_eq!(out, "x\n[redacted private key]");
     }
 
@@ -4266,7 +4108,7 @@ mod redaction_tests {
 
     #[test]
     fn url_userinfo_is_redacted_and_inherited_url_passwords_are_known() {
-        let out = redact_secrets(
+        let out = luuna_secrets::redact(
             "proxy=http://alice:s3cr3t-pw@proxy.local:8080/path other https://example.com/x",
             &[],
         );
@@ -4589,7 +4431,7 @@ mod redaction_tests {
             "Authorization: Basic dXNlcjpwYXNz".to_owned(),
         ] {
             assert_eq!(
-                redact_secrets(&format!("{line}\nok"), &[]),
+                luuna_secrets::redact(&format!("{line}\nok"), &[]),
                 "[redacted token-like line]\nok",
                 "{line}"
             );
@@ -4671,7 +4513,7 @@ mod redaction_tests {
         assert!(known.contains(&"p%40ss%3Aword".to_owned()));
         assert!(known.contains(&"p@ss:word".to_owned()));
         assert!(known.contains(&"alice:p@ss:word".to_owned()));
-        let out = redact_secrets("check printed password p@ss:word", &known);
+        let out = luuna_secrets::redact("check printed password p@ss:word", &known);
         assert!(!out.contains("p@ss:word"), "{out}");
         assert_eq!(percent_decode("a%zzb%4"), "a%zzb%4");
     }
@@ -4698,7 +4540,7 @@ mod redaction_tests {
             "abcdefgh-private-suffix".to_owned(),
             "abcdefgh".to_owned(),
         ];
-        let out = redact_secrets("key=abcdefgh-private-suffix other=abcdefgh", &known);
+        let out = luuna_secrets::redact("key=abcdefgh-private-suffix other=abcdefgh", &known);
         assert_eq!(out, "key=[redacted credential] other=[redacted credential]");
         assert!(!out.contains("suffix"));
     }
@@ -4829,7 +4671,7 @@ mod redaction_tests {
     fn a_value_inside_the_redaction_marker_is_still_removed() {
         for secret in ["redacted", "credential", "]k", "d c"] {
             let known = vec![secret.to_owned()];
-            let out = redact_secrets(&format!("a {secret}k b {secret}"), &known);
+            let out = luuna_secrets::redact(&format!("a {secret}k b {secret}"), &known);
             assert!(!out.contains(secret), "{secret:?} survived in {out:?}");
         }
     }
@@ -4855,7 +4697,7 @@ mod redaction_tests {
     fn short_configured_values_are_redacted_too() {
         // An explicitly configured credential is redacted whatever its length; length
         // thresholds belong only to the heuristic token detection.
-        let out = redact_secrets("key=k3y! done", &["k3y!".to_owned()]);
+        let out = luuna_secrets::redact("key=k3y! done", &["k3y!".to_owned()]);
         assert_eq!(out, "key=[redacted credential] done");
     }
 
@@ -4966,13 +4808,6 @@ mod redaction_tests {
         let parts = environment_url_credentials(vars.into_iter());
         assert!(parts.contains(&"hunter2-password".to_owned()), "{parts:?}");
         assert!(parts.contains(&"publickey0123".to_owned()), "{parts:?}");
-    }
-
-    #[test]
-    fn short_prefix_matches_are_left_alone() {
-        assert!(!line_carries_token("sk-1 is a label"));
-        assert!(!line_carries_token("task-abcdefghijklmnopqrstuvwxyz"));
-        assert!(line_carries_token("AKIAABCDEFGHIJKLMNOPQRST"));
     }
 
     #[test]

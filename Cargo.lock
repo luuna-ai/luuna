@@ -1084,6 +1084,7 @@ version = "0.1.0"
 dependencies = [
  "luuna-process",
  "luuna-sandbox",
+ "luuna-secrets",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1098,6 +1099,7 @@ dependencies = [
  "libc",
  "luuna-domain",
  "luuna-process",
+ "luuna-secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -1185,6 +1187,7 @@ dependencies = [
  "luuna-intent",
  "luuna-process",
  "luuna-sandbox",
+ "luuna-secrets",
  "luuna-storage",
  "reqwest",
  "rustls",
@@ -1208,6 +1211,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "luuna-secrets"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
