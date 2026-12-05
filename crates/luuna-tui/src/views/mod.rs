@@ -1,6 +1,7 @@
 //! Presentation state over the shared command bridge; no domain writes or HTTP live here.
 mod choices;
 mod events;
+pub(crate) mod git;
 pub mod guide;
 mod keys;
 mod navigation;
@@ -40,6 +41,10 @@ pub enum Screen {
     Plan,
     Commands,
     Help,
+    /// The Git tab of one checkout (ADR 0096).
+    Git,
+    /// Open another project in this window (ADR 0096).
+    Switch,
     /// Opens the setup guide (`prime`) instead of a workbench screen.
     Setup,
 }
@@ -49,6 +54,7 @@ pub const NAV: &[(&str, Screen, &str)] = &[
     ("Home", Screen::Home, "home"),
     ("Project", Screen::Project, "projects"),
     ("Repositories", Screen::Orbit, "orbit"),
+    ("Git", Screen::Git, "git"),
     ("Tickets", Screen::Missions, "missions"),
     ("Expert memory", Screen::Memory, "memory"),
     ("Prompts", Screen::Prompts, "prompts"),
@@ -58,6 +64,7 @@ pub const NAV: &[(&str, Screen, &str)] = &[
     ("Set up a project", Screen::Setup, ""),
     ("Commands", Screen::Commands, "commands"),
     ("Help", Screen::Help, "help"),
+    ("Switch project", Screen::Switch, "switch-project"),
 ];
 pub const EVIDENCE: &[(&str, &str)] = &[
     ("run", "Overview"),
@@ -89,6 +96,13 @@ pub struct WorkbenchState {
     pub initialized: bool,
     /// Which Orbit record the detail area shows first: `sbx` or the last Orbit mutation.
     pub orbit_detail: Option<String>,
+    /// The repository the Git tab shows; the project's first when none was chosen.
+    pub git_repository: Option<String>,
+    /// A failed Git action's message, kept while the Git tab is read again: a failure can still
+    /// change the checkout (a conflicted stash pop), so the tab shows what is there now.
+    pub git_failure: Option<String>,
+    /// The project a switch is waiting for y to open (ADR 0096).
+    pub switch_target: Option<String>,
     /// The reads Home still makes for its overview, in order (memory, prompts, intent, files).
     pub glance: Vec<&'static str>,
 }
@@ -107,6 +121,7 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("select", "sync"),
             ("confirm", "tidy"),
             ("baseline", "sandbox"),
+            ("go-run", "git tab"),
         ],
         Screen::Project => &[
             ("baseline", "baseline"),
@@ -161,6 +176,16 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
         ],
         Screen::Help => &[("theme", "theme"), ("keyboard", "enhanced keys")],
         Screen::Setup => &[],
+        Screen::Git => &[
+            ("space", "stage/unstage"),
+            ("commit", "commit"),
+            ("branch", "branch"),
+            ("pull", "pull"),
+            ("push", "push"),
+            ("stash", "stash"),
+            ("open", "diff"),
+        ],
+        Screen::Switch => &[("open", "open project")],
         Screen::Commands => &[("open", "run"), ("next", "filter"), ("search", "search")],
     }
 }
@@ -176,6 +201,13 @@ pub fn hints(screen: Screen) -> String {
             "theme" => format!("t {label}"),
             "keyboard" => format!("e {label}"),
             "right" => format!("←→ {label}"),
+            // The Git tab's keys are fixed letters, like lazygit's.
+            "space" => format!("space {label}"),
+            "commit" => format!("c/a/u {label}/stage all/unstage all"),
+            "branch" => format!("b/n {label}"),
+            "pull" => format!("f/p fetch/{label}"),
+            "push" => format!("P {label}"),
+            "stash" => format!("s/S {label}/pop"),
             _ => format!("{} {label}", keymap.hint(action)),
         })
         .collect::<Vec<_>>()

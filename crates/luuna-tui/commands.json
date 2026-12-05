@@ -2540,6 +2540,107 @@
       }
     },
     {
+      "id": "orbit.git",
+      "name": "git",
+      "action": "Git tab",
+      "context": "project",
+      "detail": "Branch, changed paths (staged and unstaged), local branches, recent commits and stashes of one registered checkout (ADR 0096). Read-only.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "repository": {
+          "description": "the repository (the project's first when omitted)"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "orbit.git.diff",
+      "name": "git-diff",
+      "action": "Git diff",
+      "context": "project",
+      "detail": "One changed path's diff: the working tree against the index, or with --staged the index against HEAD. An untracked file shows in full.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "path",
+          "description": "the path, relative to the checkout root",
+          "prompt": "Path"
+        }
+      ],
+      "flags": {
+        "repository": {
+          "description": "the repository (the project's first when omitted)"
+        },
+        "staged": {
+          "boolean": true,
+          "description": "show what is staged instead of what is not"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "README.md"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "orbit.git.act",
+      "name": "git-do",
+      "action": "Git action",
+      "context": "project",
+      "detail": "One Git action in one registered checkout, for you or an agent (ADR 0096): stage, unstage, commit, switch, create-branch, fetch, pull (fast-forward only), push (never forced), stash or stash-pop. Nothing discards work. Refused while a run may be using the project's checkouts; each action is recorded as a project event.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "action",
+          "description": "stage, unstage, commit, switch, create-branch, fetch, pull, push, stash or stash-pop",
+          "prompt": "Action"
+        }
+      ],
+      "flags": {
+        "repository": {
+          "description": "the repository (the project's first when omitted)"
+        },
+        "path": {
+          "repeat": true,
+          "description": "a path to stage or unstage (repeatable; every change when omitted)"
+        },
+        "message": {
+          "description": "the commit or stash message",
+          "prompt": "Message"
+        },
+        "branch": {
+          "description": "the branch to switch to or create"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "commit"
+        ],
+        "flags": {
+          "message": "Describe the change"
+        }
+      }
+    },
+    {
       "id": "artifacts.read",
       "name": "artifact",
       "action": "Log inspection",

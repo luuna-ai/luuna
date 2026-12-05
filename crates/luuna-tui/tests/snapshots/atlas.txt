@@ -1,20 +1,20 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
 ║   3 Repositories            ║║> [project] Use structured errors  ║mem-1                                              ║
-║   4 Tickets                 ║║  id: mem-1                        ║Full id: mem-1                                     ║
-║   5 Expert memory *         ║║                                   ║Scope: project                                     ║
-║   6 Prompts                 ║║                                   ║Provenance: Maintainer notes                       ║
-║   7 Runs                    ║║                                   ║Hash:                                              ║
-║   8 Intent                  ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║   9 Configuration           ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║     Set up a project        ║║                                   ║                                                   ║
-║   : Commands                ║║                                   ║CONTENT                                            ║
-║   ? Help                    ║║                                   ║Use structured errors                              ║
-║                             ║║                                   ║                                                   ║
-║                             ║║                                   ║                                                   ║
+║   0 Git                     ║║  id: mem-1                        ║Full id: mem-1                                     ║
+║   4 Tickets                 ║║                                   ║Scope: project                                     ║
+║   5 Expert memory *         ║║                                   ║Provenance: Maintainer notes                       ║
+║   6 Prompts                 ║║                                   ║Hash:                                              ║
+║   7 Runs                    ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
+║   8 Intent                  ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
+║   9 Configuration           ║║                                   ║                                                   ║
+║     Set up a project        ║║                                   ║CONTENT                                            ║
+║   : Commands                ║║                                   ║Use structured errors                              ║
+║   ? Help                    ║║                                   ║                                                   ║
+║   w Switch project          ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

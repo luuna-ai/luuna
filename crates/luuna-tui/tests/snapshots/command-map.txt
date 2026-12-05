@@ -149,6 +149,9 @@ repos (also orbit)
   repos run              -> runtime orbit-run
   repos sync             -> runtime orbit-sync
   repos tidy             -> runtime orbit-tidy
+  repos git              -> runtime git
+  repos git-diff         -> runtime git-diff
+  repos git-do           -> runtime git-do
   repos sandbox          -> runtime sbx
 explore
   explore start            -> runtime explore

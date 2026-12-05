@@ -31,6 +31,7 @@ fn scoped(dir: &str) -> AppState {
     app.scope = Some(LaunchScope {
         dir: dir.into(),
         state: ScopeState::Resolving,
+        known: Vec::new(),
     });
     app
 }

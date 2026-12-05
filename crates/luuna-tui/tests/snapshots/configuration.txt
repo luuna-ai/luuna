@@ -1,20 +1,20 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Configuration ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║2 file(s) · 1 warning(s)                                                               ║
 ║   2 Project                 ║║Enter or e edits in $EDITOR; Luuna re-audits when it closes.                           ║
 ║   3 Repositories            ║║> + AGENTS.md  api               ║AGENTS.md                                            ║
-║   4 Tickets                 ║║  ! CLAUDE.md  api               ║Instructions every coding agent reads                ║
-║   5 Expert memory           ║║                                 ║Repository: api                                      ║
-║   6 Prompts                 ║║                                 ║Checkout: /fixture/api                               ║
-║   7 Runs                    ║║                                 ║Size: 42 bytes                                       ║
-║   8 Intent                  ║║                                 ║sha256: aaaaaaaaaaaa                                 ║
-║   9 Configuration *         ║║                                 ║                                                     ║
-║     Set up a project        ║║                                 ║AUDIT                                                ║
-║   : Commands                ║║                                 ║+ Has Luuna's section, so agents run lu prime at     ║
-║   ? Help                    ║║                                 ║session start.                                       ║
-║                             ║║                                 ║                                                     ║
-║                             ║║                                 ║CONTENT                                              ║
+║   0 Git                     ║║  ! CLAUDE.md  api               ║Instructions every coding agent reads                ║
+║   4 Tickets                 ║║                                 ║Repository: api                                      ║
+║   5 Expert memory           ║║                                 ║Checkout: /fixture/api                               ║
+║   6 Prompts                 ║║                                 ║Size: 42 bytes                                       ║
+║   7 Runs                    ║║                                 ║sha256: aaaaaaaaaaaa                                 ║
+║   8 Intent                  ║║                                 ║                                                     ║
+║   9 Configuration *         ║║                                 ║AUDIT                                                ║
+║     Set up a project        ║║                                 ║+ Has Luuna's section, so agents run lu prime at     ║
+║   : Commands                ║║                                 ║session start.                                       ║
+║   ? Help                    ║║                                 ║                                                     ║
+║   w Switch project          ║║                                 ║CONTENT                                              ║
 ║                             ║║                                 ║# API                                                ║
 ║                             ║║                                 ║<!-- luuna:start -->                                 ║
 ║                             ║║                                 ║Run lu prime                                         ║

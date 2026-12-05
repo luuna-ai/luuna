@@ -12,9 +12,8 @@ pub fn snapshot(app: &AppState, key: &str) -> Value {
         let context = |name: &str| app.context.get(name).map(String::as_str).unwrap_or("");
         let matches = match key {
             "project" | "memory" | "prompts" | "intent-show" | "agent-files" | "orbit"
-            | "orbit-exec" | "orbit-run" | "orbit-sync" | "orbit-tidy" | "sbx" => {
-                arg(0) == context("project")
-            }
+            | "orbit-exec" | "orbit-run" | "orbit-sync" | "orbit-tidy" | "sbx" | "git"
+            | "git-diff" | "git-do" => arg(0) == context("project"),
             "show-ticket" => arg(0) == context("ticket"),
             "show-plan" => arg(0) == context("plan"),
             "run" | "candidate" | "diff" | "tasks" | "worktrees" | "attempts" | "events"
@@ -78,6 +77,8 @@ pub fn rows(app: &AppState) -> Vec<Value> {
             })
             .collect(),
         Screen::Runs => array(snapshot(app, "runs")),
+        Screen::Git => array(snapshot(app, "git")["panel"]["files"].clone()),
+        Screen::Switch => git::switch_rows(app),
         Screen::Intent => array(snapshot(app, "intent-show")["nodes"].clone()),
         Screen::Config => agent_files(app),
         _ => Vec::new(),
@@ -145,7 +146,7 @@ pub fn text(v: &Value, key: &str) -> String {
         .unwrap_or_default()
 }
 pub(super) fn identity(v: &Value) -> String {
-    for k in ["id", "ticket_id", "name", "repository_id"] {
+    for k in ["id", "ticket_id", "name", "repository_id", "path"] {
         let s = text(v, k);
         if !s.is_empty() {
             return s;

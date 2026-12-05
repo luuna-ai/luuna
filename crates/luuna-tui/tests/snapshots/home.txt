@@ -1,20 +1,20 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Home ═══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home *                  ║║> Demo workspace                                                                       ║
 ║   2 Project                 ║║                                                                                       ║
 ║   3 Repositories            ║║Project: demo                                                                          ║
-║   4 Tickets                 ║║Manifest revision: 2                                                                   ║
-║   5 Expert memory           ║║Work: 1 ticket, 1 active run                                                           ║
-║   6 Prompts                 ║║Repository: api                                                                        ║
-║   7 Runs                    ║║Checkout: /fixture/api                                                                 ║
-║   8 Intent                  ║║+ passed                                                                               ║
-║   9 Configuration           ║║Baseline run: baseline-1                                                               ║
-║     Set up a project        ║║Manifest revision: 2                                                                   ║
-║   : Commands                ║║Commit: aabbcc                                                                         ║
-║   ? Help                    ║║                                                                                       ║
-║                             ║║AT A GLANCE                                                                            ║
-║                             ║║   5 Expert memory         1 record (1 project)                                        ║
+║   0 Git                     ║║Manifest revision: 2                                                                   ║
+║   4 Tickets                 ║║Work: 1 ticket, 1 active run                                                           ║
+║   5 Expert memory           ║║Repository: api                                                                        ║
+║   6 Prompts                 ║║Checkout: /fixture/api                                                                 ║
+║   7 Runs                    ║║+ passed                                                                               ║
+║   8 Intent                  ║║Baseline run: baseline-1                                                               ║
+║   9 Configuration           ║║Manifest revision: 2                                                                   ║
+║     Set up a project        ║║Commit: aabbcc                                                                         ║
+║   : Commands                ║║                                                                                       ║
+║   ? Help                    ║║AT A GLANCE                                                                            ║
+║   w Switch project          ║║   5 Expert memory         1 record (1 project)                                        ║
 ║                             ║║   6 Prompts               1 versioned: review                                         ║
 ║                             ║║   8 Intent                2 ideas, 1 links (1 anchor, 1 idea)                         ║
 ║                             ║║   9 Agent instructions    1 file(s), 1 to fix (open Configuration)                    ║
