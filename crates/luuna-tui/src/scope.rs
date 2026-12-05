@@ -1,6 +1,7 @@
 //! The workbench's project scope (ADR 0074): the workbench works on the one project whose
-//! checkout holds the folder it was opened in. It never lists, opens or acts on another project,
-//! and nothing in it switches projects. Another project is opened by running `lu` in its folder.
+//! checkout holds the folder it was opened in. It never shows or acts on another project's records.
+//! Switching (ADR 0096) moves the whole window: it reopens the workbench in the other project's
+//! checkout, exactly as running `lu` there would, once nothing is in flight.
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,48 @@ pub enum ScopeState {
 pub struct LaunchScope {
     pub dir: PathBuf,
     pub state: ScopeState,
+    /// Every registered project as the launch read listed it, for switching (ADR 0096).
+    pub known: Vec<KnownProject>,
+}
+
+/// A registered project the workbench can reopen in: its id, name and first present checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownProject {
+    pub id: String,
+    pub name: String,
+    pub checkout: String,
+}
+
+/// The projects a Home summary lists, each with the first checkout that exists on this machine.
+pub fn known_projects(projects: &[Value]) -> Vec<KnownProject> {
+    projects
+        .iter()
+        .filter_map(|project| {
+            let id = project.get("id").and_then(Value::as_str)?.to_string();
+            let name = project
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            let checkouts: Vec<String> = project
+                .get("repositories")
+                .and_then(Value::as_array)
+                .map(|repositories| {
+                    repositories
+                        .iter()
+                        .filter_map(|r| r.get("local_path").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let checkout = checkouts
+                .iter()
+                .find(|path| Path::new(path).is_dir())
+                .or(checkouts.first())
+                .cloned()?;
+            (!id.is_empty()).then_some(KnownProject { id, name, checkout })
+        })
+        .collect()
 }
 
 /// Actions that list, add or create other projects. A scoped workbench neither offers nor sends them.
@@ -41,6 +84,7 @@ impl LaunchScope {
         Self {
             dir,
             state: ScopeState::Resolving,
+            known: Vec::new(),
         }
     }
     pub fn locked(&self) -> Option<&str> {
@@ -197,6 +241,7 @@ mod tests {
         let mut scope = LaunchScope {
             dir: "/w/x".into(),
             state: ScopeState::Resolving,
+            known: Vec::new(),
         };
         assert!(scope.problem().is_some());
         scope.state = ScopeState::Unregistered;

@@ -36,6 +36,18 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("orbit", "f11", &["3"], "Every repository at once"),
     ("missions", "f4", &["f4", "4"], "Tickets board"),
     (
+        "git",
+        "0",
+        &["0"],
+        "Git tab: stage, commit, branch, pull and push",
+    ),
+    (
+        "switch-project",
+        "w",
+        &["w"],
+        "Open another project in this window",
+    ),
+    (
         "refresh",
         "f5",
         &["f5", "ctrl+r"],
@@ -44,7 +56,20 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
     ("memory", "f6", &["f6", "5"], "Expert memory"),
     ("prompts", "f7", &["f7", "6"], "Prompts"),
     ("runs", "f8", &["f8", "7"], "Runs"),
+    ("intent", "8", &["8"], "Intent: why the project exists"),
+    (
+        "config",
+        "9",
+        &["9"],
+        "Configuration: AGENTS.md, CLAUDE.md and settings",
+    ),
     ("menu", "f10", &["f10", "m"], "Toggle the section menu"),
+    (
+        "agent",
+        "f12",
+        &["f12", "ctrl+g"],
+        "Open, focus or close the agent sidebar",
+    ),
     ("up", "up", &["up", "k", "ctrl+p"], "Move up"),
     ("down", "down", &["down", "j", "ctrl+n"], "Move down"),
     (
@@ -581,14 +606,14 @@ mod tests {
             ("nope".to_string(), vec!["x".to_string()]),
             (
                 "up".to_string(),
-                vec!["hyper+k".to_string(), "w".to_string()],
+                vec!["hyper+k".to_string(), "v".to_string()],
             ),
-            ("down".to_string(), vec!["w".to_string()]),
+            ("down".to_string(), vec!["v".to_string()]),
         ]);
         let (map, warnings) = Keymap::build(&overrides);
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert!(map.bindings("up").is_empty());
-        assert_eq!(map.all("down"), "w");
+        assert_eq!(map.all("down"), "v");
     }
 
     #[test]

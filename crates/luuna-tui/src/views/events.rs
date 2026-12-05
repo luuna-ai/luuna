@@ -12,14 +12,32 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
     let Some(command) = command else {
         return;
     };
+    // Home's overview reads go on one after another; one that fails leaves its line out.
+    if app.workbench.screen == Screen::Home
+        && GLANCE.contains(&command)
+        && event.event == EventKind::Error
+    {
+        app.status.clear();
+        glance_next(app);
+        return;
+    }
     if event.event == EventKind::Error {
         app.workbench.error = Some(app.status.clone());
+        if command == "git-do" && app.workbench.screen == Screen::Git {
+            git::git_failed(app);
+        }
         return;
     }
     if event.event != EventKind::Result {
         return;
     }
     app.workbench.error = None;
+    if command == "git" {
+        if let Some(failure) = app.workbench.git_failure.take() {
+            app.status = failure.clone();
+            app.workbench.error = Some(failure);
+        }
+    }
     if let Some(id) = app.workbench.selected_id.take() {
         if let Some(index) = rows(app).iter().position(|v| identity(v) == id) {
             app.workbench.cursor = index;
@@ -45,6 +63,10 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         }
     }
     if was_read {
+        if app.workbench.screen == Screen::Home && (command == "home" || GLANCE.contains(&command))
+        {
+            glance_next(app);
+        }
         return;
     }
     match command {
@@ -87,6 +109,7 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         "approve" => open(app, Screen::Plan),
         "implement" | "cancel" | "validate" | "repair" => open(app, Screen::RunDetail),
         // Show the per-repository outcome in the Orbit view and re-read the status.
+        "git-do" => git::git_done(app, &v),
         "orbit-exec" | "orbit-run" | "orbit-sync" | "orbit-tidy" => {
             app.workbench.orbit_detail = Some(command.to_owned());
             open(app, Screen::Orbit);

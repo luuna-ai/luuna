@@ -1,20 +1,20 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
 ║   2 Project                 ║║User memory: excluded (u switches)                                                     ║
 ║   3 Repositories            ║║> Use structured errors            ║WHAT AGENTS ARE TOLD                               ║
-║   4 Tickets                 ║║  project: mem-1                   ║Use structured errors                              ║
-║   5 Expert memory *         ║║                                   ║                                                   ║
-║   6 Prompts                 ║║                                   ║Shared with: every agent working on this project   ║
-║   7 Runs                    ║║                                   ║Came from: Maintainer notes                        ║
-║     Set up a project        ║║                                   ║                                                   ║
-║   : Commands                ║║                                   ║Id: mem-1                                          ║
-║   ? Help                    ║║                                   ║Full id: mem-1                                     ║
-║                             ║║                                   ║Hash:                                              ║
-║                             ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║                             ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║                             ║║                                   ║                                                   ║
+║   0 Git                     ║║  project: mem-1                   ║Use structured errors                              ║
+║   4 Tickets                 ║║                                   ║                                                   ║
+║   5 Expert memory *         ║║                                   ║Shared with: every agent working on this project   ║
+║   6 Prompts                 ║║                                   ║Came from: Maintainer notes                        ║
+║   7 Runs                    ║║                                   ║                                                   ║
+║   8 Intent                  ║║                                   ║Id: mem-1                                          ║
+║   9 Configuration           ║║                                   ║Full id: mem-1                                     ║
+║     Set up a project        ║║                                   ║Hash:                                              ║
+║   : Commands                ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
+║   ? Help                    ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
+║   w Switch project          ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

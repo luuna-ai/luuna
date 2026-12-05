@@ -1194,6 +1194,239 @@ pub async fn sandbox(
     )))
 }
 
+/// `?repository=<id>` for the Git tab's reads; the first registration when omitted.
+#[derive(Deserialize)]
+pub struct GitQuery {
+    pub repository: Option<String>,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub staged: bool,
+}
+
+/// One Git tab action (ADR 0096). `action` names it; the other fields are its arguments.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitRequest {
+    pub repository: Option<String>,
+    pub action: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub message: Option<String>,
+    pub branch: Option<String>,
+}
+
+impl GitRequest {
+    fn action(&self) -> Result<luuna_git::GitAction, ApiError> {
+        use luuna_git::GitAction;
+        let required = |value: &Option<String>, what: &str| {
+            value
+                .clone()
+                .ok_or_else(|| unprocessable(format!("{} needs {what}", self.action)))
+        };
+        let action = match self.action.as_str() {
+            "stage" => GitAction::Stage {
+                paths: self.paths.clone(),
+            },
+            "unstage" => GitAction::Unstage {
+                paths: self.paths.clone(),
+            },
+            "commit" => GitAction::Commit {
+                message: required(&self.message, "a message")?,
+            },
+            "switch" => GitAction::Switch {
+                branch: required(&self.branch, "a branch")?,
+            },
+            "create_branch" => GitAction::CreateBranch {
+                branch: required(&self.branch, "a branch")?,
+            },
+            "fetch" => GitAction::Fetch,
+            "pull" => GitAction::Pull,
+            "push" => GitAction::Push,
+            "stash" => GitAction::Stash {
+                message: self.message.clone(),
+            },
+            "stash_pop" => GitAction::StashPop,
+            other => {
+                return Err(unprocessable(format!(
+                    "unknown Git action {other:?}; use stage, unstage, commit, switch, create_branch, fetch, pull, push, stash or stash_pop"
+                )))
+            }
+        };
+        action.validate().map_err(unprocessable)?;
+        Ok(action)
+    }
+}
+
+/// What the Git tab shows: the chosen checkout's panel, or why it cannot be read.
+#[derive(Debug, Serialize)]
+pub struct GitView {
+    pub project_id: String,
+    pub repository_id: String,
+    pub local_path: String,
+    /// Every registered repository id, for the tab's repository picker.
+    pub repositories: Vec<String>,
+    pub observed_at: String,
+    pub panel: Option<luuna_git::GitPanel>,
+    pub error: Option<String>,
+    /// The action's summary (POST only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+/// The one registration a Git tab request names, checked to still be the
+/// registered repository before anything reads or changes it.
+async fn git_target(
+    state: &AppState,
+    orbit: &Orbit,
+    repository: Option<&str>,
+) -> Result<(RepositoryRegistration, Result<PathBuf, String>), ApiError> {
+    let registration = match repository {
+        Some(id) => orbit.select(&[id.to_owned()])?.remove(0),
+        None => orbit
+            .registrations
+            .first()
+            .cloned()
+            .ok_or_else(|| unprocessable("this project has no registered repository yet"))?,
+    };
+    if !present(&registration) {
+        let problem =
+            "the registered checkout is missing on this machine; orbit sync clones it".to_owned();
+        return Ok((registration, Err(problem)));
+    }
+    let root = PathBuf::from(&registration.local_path);
+    let checked = match state.git.inspect(&root).await {
+        Ok(observation) => registration
+            .observation
+            .identity
+            .matches(&observation.identity)
+            .map(|_| root)
+            .map_err(|error| format!("repository identity changed since registration ({error}); rebind it before using Git here")),
+        Err(error) => Err(error.to_string()),
+    };
+    Ok((registration, checked))
+}
+
+async fn git_view(
+    state: &AppState,
+    id: &str,
+    orbit: &Orbit,
+    registration: RepositoryRegistration,
+    root: Result<PathBuf, String>,
+    result: Option<String>,
+) -> GitView {
+    let (panel, error) = match root {
+        Ok(root) => match state.git.panel(&root).await {
+            Ok(panel) => (Some(panel), None),
+            Err(error) => (None, Some(error.to_string())),
+        },
+        Err(problem) => (None, Some(problem)),
+    };
+    GitView {
+        project_id: id.to_owned(),
+        repository_id: registration.repository_id,
+        local_path: registration.local_path,
+        repositories: orbit
+            .registrations
+            .iter()
+            .map(|r| r.repository_id.clone())
+            .collect(),
+        observed_at: now(),
+        panel,
+        error,
+        result,
+    }
+}
+
+/// `GET /api/v1/projects/{id}/orbit/git?repository=<id>`: the Git tab (ADR 0096). Read-only.
+pub async fn git_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<GitQuery>,
+) -> Result<Json<GitView>, ApiError> {
+    let orbit = Orbit::load(&state, &id)?;
+    let (registration, root) = git_target(&state, &orbit, query.repository.as_deref()).await?;
+    Ok(Json(
+        git_view(&state, &id, &orbit, registration, root, None).await,
+    ))
+}
+
+/// `GET /api/v1/projects/{id}/orbit/git/diff?repository=<id>&path=<path>&staged=true`:
+/// one path's diff, as text. Read-only.
+pub async fn git_diff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<GitQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let orbit = Orbit::load(&state, &id)?;
+    let path = query
+        .path
+        .clone()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| unprocessable("name the path to diff"))?;
+    let (registration, root) = git_target(&state, &orbit, query.repository.as_deref()).await?;
+    let root = root.map_err(|problem| ApiError(StatusCode::CONFLICT, problem))?;
+    let diff = state
+        .git
+        .panel_diff(&root, &path, query.staged)
+        .await
+        .map_err(|error| ApiError(StatusCode::CONFLICT, error.to_string()))?;
+    Ok(Json(json!({
+        "project_id": id,
+        "repository_id": registration.repository_id,
+        "path": path,
+        "staged": query.staged,
+        "diff": diff,
+    })))
+}
+
+/// `POST /api/v1/projects/{id}/orbit/git`: one Git action in one registered
+/// checkout (ADR 0096), recorded as a project event. Refused while a run may be
+/// using the project's checkouts. Returns the panel as it is afterwards.
+pub async fn git_act(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<GitRequest>,
+) -> Result<Json<GitView>, ApiError> {
+    let action = request.action()?;
+    let orbit = Orbit::load(&state, &id)?;
+    let active = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .active_checkout_runs(&id)
+        .map_err(internal)?;
+    if let Some(run) = active.first() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("run {run} may be using this project's checkouts; Git actions wait until it ends (lu run cancel {run} stops it)"),
+        ));
+    }
+    let (registration, root) = git_target(&state, &orbit, request.repository.as_deref()).await?;
+    let root = root.map_err(|problem| ApiError(StatusCode::CONFLICT, problem))?;
+    let outcome = state.git.panel_act(&root, &action).await;
+    let (status, summary) = match &outcome {
+        Ok(summary) => ("succeeded", summary.clone()),
+        Err(error) => ("failed", error.to_string()),
+    };
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .record_project_event(
+            &id,
+            "orbit.git",
+            json!({"repository_id": registration.repository_id, "action": action.name(), "status": status, "paths": request.paths.len()}),
+        )
+        .map_err(internal)?;
+    if outcome.is_err() {
+        return Err(ApiError(StatusCode::CONFLICT, summary));
+    }
+    let root = Ok(root);
+    Ok(Json(
+        git_view(&state, &id, &orbit, registration, root, Some(summary)).await,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,6 +10,12 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                             and fetch present ones
   luuna-tui repos tidy [project]            Get checkouts ready for a run: preview, stash changes by
                                             name, ignore untracked output locally, or restore
+  luuna-tui repos git [project]             Show the Git tab of one checkout: branch, changes,
+                                            branches, recent commits and stashes
+  luuna-tui repos git-diff [project] <path> Show one changed path's diff in the Git tab, staged or
+                                            unstaged
+  luuna-tui repos git-do [project] <action> Stage, unstage, commit, switch or create a branch,
+                                            fetch, pull, push or stash in one checkout
   luuna-tui repos sandbox [project]         Read the project sandbox plan and open a shell or agent
                                             that reaches only its repositories
 
@@ -19,3 +25,6 @@ where their page lists it.
 repos sandbox takes the project from the current folder only when nothing follows it; with a command
 after it, name the project first: repos sandbox <project> <command…>. repos tidy shows what blocks a
 run; --stash, --ignore-untracked and --restore clear it without discarding anything (ADR 0079).
+repos git shows a checkout's changes, branches, log and stashes; repos git-do stages, commits,
+switches or creates branches, fetches, pulls (fast-forward only), pushes (never forced) and stashes,
+for you or an agent (ADR 0096).

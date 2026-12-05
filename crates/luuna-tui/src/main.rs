@@ -78,6 +78,25 @@ async fn main() -> std::process::ExitCode {
         eprint!("{}", report.stderr);
         return exit_code(report.code);
     }
+    // `lu watch` and `lu jev` (ADR 0099) run in the client on the current folder's store, like
+    // `prime`: no runtime, no saved credentials in the watched app's environment.
+    if matches!(argv.first().map(String::as_str), Some("watch" | "jev"))
+        && luuna_tui::components::removed_name(basename).is_none()
+    {
+        let program = std::env::var("LUUNA_CLI_NAME")
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+        let report = if argv[0] == "watch" {
+            luuna_tui::watch::watch(&argv[1..], &program).await
+        } else {
+            luuna_tui::watch::jev_main(&argv[1..], &program).await
+        };
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        return exit_code(report.code);
+    }
     // The component names (`luuna-missions`, `lbc`, `lu missions`, the short aliases) were
     // removed (ADR 0078): say what replaced them instead of reporting an unknown command.
     let removed = luuna_tui::components::removed_name(basename)

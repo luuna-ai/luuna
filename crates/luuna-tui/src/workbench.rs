@@ -95,9 +95,13 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
     clock.mark_dirty();
     let mut shutdown_tick = tokio::time::interval(SHUTDOWN_POLL);
     shutdown_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let agent_wake = app.agent.waker();
     let result = loop {
         if shutdown.requested() {
             break Ok(0);
+        }
+        if app.agent.drain() {
+            clock.mark_dirty();
         }
         // The guide asked for an editor: hand it the terminal, then take the terminal back.
         if let Some((prompt_id, path)) = app.take_editor() {
@@ -111,6 +115,25 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
                 break Err(error);
             }
             app.editor_closed(prompt_id, saved);
+            clock.mark_dirty();
+        }
+        // Configuration asked to edit a file: the same hand-over, then a fresh audit.
+        if let Some(path) = app.take_file_editor() {
+            input.pause();
+            let saved = crate::terminal::suspend().is_ok()
+                && tokio::task::block_in_place(|| run_editor(&path));
+            if let Err(error) = crate::terminal::resume(&mut terminal) {
+                break Err(error);
+            }
+            if let Err(error) = input.resume() {
+                break Err(error);
+            }
+            app.status = if saved {
+                format!("Closed {path}. Re-auditing.")
+            } else {
+                format!("The editor did not save {path}.")
+            };
+            crate::views::load(&mut app);
             clock.mark_dirty();
         }
         while let Some(request) = app.queue.pop_front() {
@@ -144,6 +167,27 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
         }
         if app.quit {
             break Ok(0);
+        }
+        // A confirmed project switch (ADR 0096): the window moves to the other checkout, as if
+        // `lu` had been started there. Engine verbs read `.luuna/` from the current folder.
+        if let Some(dir) = app.switch_to.take() {
+            match std::env::set_current_dir(&dir) {
+                Ok(()) => {
+                    let status = format!(
+                        "Opened {}. Everything you did in the last project is saved there; run lu in its folder (or switch back) to return.",
+                        dir.display()
+                    );
+                    app.reopen(dir, safe_text(&status));
+                }
+                Err(error) => {
+                    app.status = safe_text(&format!(
+                        "Could not open {}: {error}. Nothing changed.",
+                        dir.display()
+                    ))
+                }
+            }
+            clock.mark_dirty();
+            continue;
         }
         let deadline = clock
             .next_deadline(Instant::now())
@@ -184,6 +228,7 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
                 }
             },
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {},
+            _ = agent_wake.notified() => clock.mark_dirty(),
             _ = shutdown_tick.tick() => {},
         }
     };

@@ -2,7 +2,9 @@
 //! This module only displays bridge snapshots; it never decides runtime policy.
 mod board;
 mod collection;
+mod config;
 mod detail;
+mod git;
 mod help;
 mod home;
 mod orbit;
@@ -14,7 +16,9 @@ use crate::{
 };
 use board::*;
 use collection::*;
+use config::*;
 use detail::*;
+use git::*;
 use help::*;
 use home::*;
 use orbit::*;
@@ -64,12 +68,16 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::MemoryDetail => "Memory",
         Screen::Prompts => "Prompts",
         Screen::PromptDetail => "Prompt",
+        Screen::Intent => "Intent",
+        Screen::Config => "Configuration",
         Screen::Runs => "Runs",
         Screen::RunDetail => "Run",
         Screen::Plan => "Plan",
         Screen::Commands => "Commands",
         Screen::Help => "Help",
         Screen::Setup => "Setup",
+        Screen::Git => "Git",
+        Screen::Switch => "Switch project",
     };
     let block = panel(title, !app.workbench.nav, theme);
     let inside = block.inner(content);
@@ -84,8 +92,11 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::Memory | Screen::Prompts | Screen::Runs => {
             render_collection(frame, app, body, theme)
         }
+        Screen::Intent | Screen::Config => render_records(frame, app, body, theme),
         Screen::RunDetail => render_run(frame, app, body, theme),
         Screen::Orbit => render_orbit(frame, app, body, theme),
+        Screen::Git => render_git(frame, app, body, theme),
+        Screen::Switch => render_switch(frame, app, body, theme),
         Screen::Help => render_help(frame, app, body, theme),
         Screen::Commands => {
             paragraph(

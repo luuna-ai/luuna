@@ -516,7 +516,7 @@ pub(super) async fn step(
         }
     }
     if !found.open(Some("memory")).is_empty() {
-        g.note("Memory proposals are reviewed in the Suite step, once Missions, Atlas and Beacon are enabled.");
+        g.note("Memory proposals are reviewed in the Suite step, once tickets, memory and prompts are enabled.");
     }
     if !found.open(Some("ticket")).is_empty() {
         g.note("Ticket proposals are reviewed in the Ticket step.");

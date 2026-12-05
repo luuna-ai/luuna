@@ -1,20 +1,20 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  0 Git  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Prompt ═════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Next plan: does not use it (s adds)                                                    ║
 ║   2 Project                 ║║review                                                                                 ║
 ║   3 Repositories            ║║Version: 2                                                                             ║
-║   4 Tickets                 ║║Hash: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa          ║
-║   5 Expert memory           ║║                                                                                       ║
-║   6 Prompts *               ║║BODY                                                                                   ║
-║   7 Runs                    ║║Review the exact candidate.                                                            ║
-║     Set up a project        ║║Explain every finding.                                                                 ║
+║   0 Git                     ║║Hash: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa          ║
+║   4 Tickets                 ║║                                                                                       ║
+║   5 Expert memory           ║║BODY                                                                                   ║
+║   6 Prompts *               ║║Review the exact candidate.                                                            ║
+║   7 Runs                    ║║Explain every finding.                                                                 ║
+║   8 Intent                  ║║                                                                                       ║
+║   9 Configuration           ║║                                                                                       ║
+║     Set up a project        ║║                                                                                       ║
 ║   : Commands                ║║                                                                                       ║
 ║   ? Help                    ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
+║   w Switch project          ║║                                                                                       ║
 ║                             ║║                                                                                       ║
 ║                             ║║                                                                                       ║
 ║                             ║║                                                                                       ║

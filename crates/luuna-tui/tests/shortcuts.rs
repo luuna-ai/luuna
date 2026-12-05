@@ -151,6 +151,7 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
             (["f6", "5"], Screen::Memory),
             (["f7", "6"], Screen::Prompts),
             (["f8", "7"], Screen::Runs),
+            (["0", "0"], Screen::Git),
         ] {
             for spec in keys {
                 let mut a = app(from);
@@ -158,6 +159,17 @@ fn section_shortcuts_open_their_screen_from_everywhere() {
                 assert_eq!(a.workbench.screen, to, "{spec} from {from:?}");
             }
         }
+    }
+}
+
+/// Switch project (ADR 0096) is a letter, so it opens from the workbench screens but never
+/// from the command list, where letters are text.
+#[test]
+fn w_opens_switch_project_from_the_workbench_screens() {
+    for from in TOP {
+        let mut a = app(from);
+        press(&mut a, "w");
+        assert_eq!(a.workbench.screen, Screen::Switch, "w from {from:?}");
     }
 }
 
@@ -244,6 +256,57 @@ fn quit_and_interrupt() {
             assert!(a.quit, "{spec} on {screen:?}");
         }
     }
+}
+
+#[test]
+fn the_agent_key_opens_the_sidebar_from_every_screen_and_takes_the_letters() {
+    for spec in ["f12", "ctrl+g"] {
+        for screen in TOP {
+            let mut a = app(screen);
+            press(&mut a, spec);
+            assert!(a.agent.open && a.agent.focused, "{spec} on {screen:?}");
+            // While the pane has focus, q is a letter of the message, not quit.
+            press(&mut a, "q");
+            assert!(!a.quit, "{spec} on {screen:?}");
+            assert_eq!(a.agent.input, "q");
+            press(&mut a, "esc");
+            assert!(!a.agent.focused);
+            press(&mut a, spec);
+            press(&mut a, spec);
+            assert!(!a.agent.open, "{spec} closes it on {screen:?}");
+        }
+    }
+}
+
+#[test]
+fn keys_typed_in_the_sidebar_never_reach_an_open_form() {
+    let mut a = app(Screen::Missions);
+    press(&mut a, "n");
+    let opened = form(&a).map(str::to_owned);
+    assert!(opened.is_some(), "n opens the new-ticket form");
+    let fields: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    press(&mut a, "f12");
+    for spec in ["ctrl+s", "left", "right", "enter", "tab", "ctrl+u", "x"] {
+        press(&mut a, spec);
+    }
+    assert_eq!(form(&a).map(str::to_owned), opened);
+    assert!(a.pending.is_empty() && a.queue.iter().all(|c| c.op != "invoke"));
+    let after: Vec<String> = a
+        .form
+        .as_ref()
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.value.clone())
+        .collect();
+    assert_eq!(after, fields);
 }
 
 #[test]
@@ -555,6 +618,8 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "memory",
         "prompts",
         "runs",
+        "intent",
+        "config",
         "menu",
         "up",
         "down",
@@ -589,6 +654,9 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "follow",
         "user-scope",
         "clear-context",
+        "git",
+        "switch-project",
+        "agent",
     ];
     for (name, ..) in ACTIONS {
         assert!(covered.contains(name), "{name} has no shortcut test");

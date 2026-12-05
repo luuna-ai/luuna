@@ -68,6 +68,55 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
+/** A run audit (ADR 0099): derived from the run and every one of its events, stored nowhere. */
+export type AuditOutcome = "ok" | "passed" | "warning" | "failed";
+export interface RunAuditPhase {
+  name: string;
+  outcome: AuditOutcome;
+  started_at: string;
+  ended_at: string;
+  offset_ms: number | null;
+  duration_ms: number | null;
+  first_sequence: number;
+  last_sequence: number;
+  events: number;
+}
+export interface RunAuditGate {
+  gate: string;
+  status: "passed" | "failed" | "warning" | "stopped" | "recorded";
+  event: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAuditIssue {
+  severity: "error" | "warning";
+  event: string;
+  phase: string;
+  sequence: number;
+  at: string;
+  summary: string;
+}
+export interface RunAudit {
+  schema_version: "luuna-run-audit/1";
+  run: { id: string; project_id: string; kind: string; state: RunState; revision: number; created_at: string; updated_at: string };
+  duration_ms: number | null;
+  event_count: number;
+  integrity: { ok: boolean; first_sequence: number | null; last_sequence: number | null; gaps: [number, number][]; duplicates: number; out_of_order: number; foreign_events: number; unparsable_timestamps: number; clock_regressions: number };
+  summary: { phases: number; gates: number; failed_gates: number; errors: number; warnings: number; agents: number };
+  phases: RunAuditPhase[];
+  phases_truncated: boolean;
+  gates: RunAuditGate[];
+  agents: { role: "writer" | "reviewer" | "explorer"; sequence: number; at: string; pid: number | null; provider: string | null; model: string | null; sandbox: string | null }[];
+  issues: RunAuditIssue[];
+  issues_truncated: boolean;
+  event_types: Record<string, number>;
+  /** Mermaid flowchart of the phases. */
+  flow: string;
+  /** Mermaid gantt of the phases on the run's own clock. */
+  gantt: string;
+}
+
 export type ExecutionProfile = "native" | "container";
 
 export interface ManifestCheck {
@@ -461,6 +510,26 @@ export interface RepoConfigStatus {
   effective: { agents_sandbox: "on" | "off"; network: "open" | "none" };
 }
 
+/** One finding about an agent instruction file (ADR 0098). */
+export interface AgentFileFinding { level: "ok" | "info" | "warning"; text: string }
+/** One file that instructs coding agents, as the checkout holds it now; content is redacted. */
+export interface AgentFile {
+  path: string;
+  purpose: string;
+  present: boolean;
+  link: string | null;
+  bytes: number;
+  hash: string | null;
+  content: string | null;
+  findings: AgentFileFinding[];
+}
+/** Every repository's agent instruction files and what to fix in them. */
+export interface AgentFilesStatus {
+  project_id: string;
+  warnings: number;
+  repositories: { repository: string; local_path: string; checkout_found: boolean; files: AgentFile[] }[];
+}
+
 export type MemoryScope = "project" | "process" | "user";
 
 export interface MemoryRecord {
@@ -665,6 +734,39 @@ export interface OrbitSyncRequest {
 
 /** What tidy does in each repository (ADR 0079): preview changes nothing. */
 export type OrbitTidyAction = "preview" | "stash" | "ignore_untracked" | "restore";
+
+/** One changed path in the Git tab (ADR 0096): index and worktree letters as `git status` gives them. */
+export interface GitFile { path: string; index: string; worktree: string; kind: "changed" | "renamed" | "untracked" | "conflicted"; original?: string }
+export interface GitCommitLine { commit: string; author: string; when: string; subject: string }
+export interface GitBranch { name: string; current: boolean; upstream?: string }
+export interface GitStash { reference: string; subject: string }
+export interface GitPanel {
+  branch: string | null;
+  head: string | null;
+  upstream: { name: string; ahead: number; behind: number } | null;
+  files: GitFile[];
+  files_omitted: number;
+  branches: GitBranch[];
+  log: GitCommitLine[];
+  stashes: GitStash[];
+  in_progress: string | null;
+}
+/** The Git tab for one registered checkout, or why it cannot be read. */
+export interface GitView {
+  project_id: string;
+  repository_id: string;
+  local_path: string;
+  repositories: string[];
+  observed_at: string;
+  panel: GitPanel | null;
+  error: string | null;
+  /** Git's own summary of the action just taken (POST only). */
+  result?: string;
+}
+export interface GitDiff { project_id: string; repository_id: string; path: string; staged: boolean; diff: string }
+/** Every Git tab action keeps work recoverable: no reset, clean or force push exists. */
+export type GitActionName = "stage" | "unstage" | "commit" | "switch" | "create_branch" | "fetch" | "pull" | "push" | "stash" | "stash_pop";
+export interface GitActionRequest { action: GitActionName; repository?: string; paths?: string[]; message?: string; branch?: string }
 
 export interface OrbitTidyRequest {
   repositories?: string[];
@@ -1801,6 +1903,11 @@ export class LuunaClient {
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}${pageQuery(page, "&")}`, { signal });
   }
 
+  /** The run's audit: phases, gates, issues, record integrity and Mermaid diagrams (ADR 0099). */
+  runAudit(id: string, signal?: AbortSignal): Promise<RunAudit> {
+    return this.request(`/runs/${encodeURIComponent(id)}/audit`, { signal });
+  }
+
   eventPage(id: string, after = 0, before?: number, signal?: AbortSignal): Promise<EventEnvelope[]> {
     if (!Number.isSafeInteger(after) || after < 0 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new Error("Invalid event cursor.");
     return this.request(`/runs/${encodeURIComponent(id)}/events?after=${after}&limit=200${before === undefined ? "" : `&before=${before}`}`, { signal });
@@ -1945,6 +2052,11 @@ export class LuunaClient {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config`, { signal });
   }
 
+  /** AGENTS.md, CLAUDE.md and the agent settings files of every checkout, with findings (ADR 0098). */
+  agentFiles(projectId: string, signal?: AbortSignal): Promise<AgentFilesStatus> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/agent-files`, { signal });
+  }
+
   /** Trusts the file whose SHA-256 the developer reviewed; refused when it changed since. */
   trustRepoConfig(projectId: string, repository: string, hash: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("Invalid settings hash.");
@@ -2059,6 +2171,25 @@ export class LuunaClient {
    */
   orbitTidy(projectId: string, request: OrbitTidyRequest = {}, signal?: AbortSignal): Promise<OrbitExecution> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/tidy`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+
+  /** The Git tab (ADR 0096): branch, changes, branches, log and stashes of one registered checkout. */
+  orbitGit(projectId: string, repository?: string, signal?: AbortSignal): Promise<GitView> {
+    const query = repository ? `?repository=${encodeURIComponent(repository)}` : "";
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git${query}`, { signal });
+  }
+
+  /** One path's diff in the Git tab: staged against HEAD, or the working tree against the index. */
+  orbitGitDiff(projectId: string, repository: string, path: string, staged = false, signal?: AbortSignal): Promise<GitDiff> {
+    const query = new URLSearchParams({ repository, path, staged: String(staged) });
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git/diff?${query}`, { signal });
+  }
+
+  /** One Git action in one registered checkout; returns the Git tab as it is afterwards. */
+  orbitGitAct(projectId: string, request: GitActionRequest, signal?: AbortSignal): Promise<GitView> {
+    if (request.action === "commit" && !request.message?.trim()) throw new Error("Write a commit message first.");
+    if ((request.action === "switch" || request.action === "create_branch") && !request.branch?.trim()) throw new Error("Name the branch first.");
+    return this.request(`/projects/${encodeURIComponent(projectId)}/orbit/git`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
   /** The sandbox plan `luuna-sbx` applies: only this project's checkouts, a private home and the network policy. */

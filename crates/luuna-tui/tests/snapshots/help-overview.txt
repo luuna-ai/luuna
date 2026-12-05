@@ -28,7 +28,8 @@ PROJECTS  Register repositories, confirm their manifest and record a baseline.
   rebind <project> <repository>     Rebind a moved or re-identified checkout
   remove-project <project>          Remove a project from every list, keeping its records
   components <project>              Show whether project components are enabled
-  enable-components <project>       Enable Missions, Atlas and Beacon for a project
+  enable-components <project>       Enable tickets, memory and prompts (Missions, Atlas, Beacon) for
+                                    a project
   intent-init <project>             Initialize intent
   store-mode <project>              Show where a project's component data is stored and what it can
                                     be changed to
@@ -40,6 +41,8 @@ PROJECTS  Register repositories, confirm their manifest and record a baseline.
                                     the settings that apply
   trust-repo-config <project>       Trust the exact .luuna/config.toml a repository holds now, so
                                     settings that loosen a protection apply
+  agent-files <project>             Show and audit the files that instruct coding agents in each
+                                    checkout (AGENTS.md, CLAUDE.md, settings)
   project-events <project>          Replay the project's durable event record
   propose-scaffold <profile> <name> <parent-dir>
                                     Propose a new project scaffold for a stack profile
@@ -186,6 +189,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts init                      Create .luuna/beacon/ in the current folder
   prompts config <subcommand>       Read and write .luuna/beacon/config.yaml
   prompts onboard                   Add the prompts section to CLAUDE.md or AGENTS.md
+  prompts library <list|show|add|install|export>
+                                    Starter prompts: add them here, install them in claude, codex,
+                                    pi or opencode, or export them to git
 
 INTENT
   Why the project exists and where you want it to go, in your own words. Agents may ask, note and
@@ -249,6 +255,11 @@ REPOSITORIES  Every repository of a project at once, and a shell that reaches on
                                     present ones
   repos tidy [project]              Get checkouts ready for a run: preview, stash changes by name,
                                     ignore untracked output locally, or restore
+  repos git [project]               Show the Git tab of one checkout: branch, changes, branches,
+                                    recent commits and stashes
+  repos git-diff [project] <path>   Show one changed path's diff in the Git tab, staged or unstaged
+  repos git-do [project] <action>   Stage, unstage, commit, switch or create a branch, fetch, pull,
+                                    push or stash in one checkout
   repos sandbox [project]           Read the project sandbox plan and open a shell or agent that
                                     reaches only its repositories
 
@@ -280,6 +291,8 @@ RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   run list                          List runs, newest first
   run show <run>                    Show one run's authoritative state
   run events <run>                  Replay a run's durable events after a cursor
+  run audit <run>                   Audit a run: its phases, gates, issues, record integrity and
+                                    timeline diagrams
   run follow <run>                  Follow a run's events live, resuming from the last sequence
   run implement <run>               Start the approved workflow's scoped writer
   run candidate <run>               Show the candidate, its evidence and the runtime's decisions
