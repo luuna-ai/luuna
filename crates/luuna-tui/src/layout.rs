@@ -179,6 +179,38 @@ pub fn panel_id(name: &str) -> Option<&'static str> {
     PANELS.iter().map(|(id, _, _)| *id).find(|id| *id == name)
 }
 
+/// The layout a settings value describes. A value that does not fit the settings shape is
+/// reported and the defaults are used, so it never discards the rest of the settings file.
+pub fn from_value(value: &serde_json::Value, warnings: &mut Vec<String>) -> LayoutConfig {
+    if value.is_null() {
+        return validated(&LayoutConfig::default(), warnings);
+    }
+    match serde_json::from_value::<LayoutConfig>(value.clone()) {
+        Ok(config) => validated(&config, warnings),
+        Err(error) => {
+            warnings.push(format!("layout ignored: {error}"));
+            LayoutConfig::default()
+        }
+    }
+}
+
+/// Each command entry read on its own, so one malformed entry is reported and skipped
+/// while every other entry and setting still loads.
+pub fn commands_from_values(
+    values: &[serde_json::Value],
+    keymap: &Keymap,
+    warnings: &mut Vec<String>,
+) -> Vec<CustomCommand> {
+    let mut parsed = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        match serde_json::from_value::<CustomCommand>(value.clone()) {
+            Ok(command) => parsed.push((index, command)),
+            Err(error) => warnings.push(format!("commands[{index}] ignored: {error}")),
+        }
+    }
+    validated_indexed(&parsed, keymap, warnings)
+}
+
 /// A usable layout: panels resolved to known ids, sizes clamped, problems reported.
 pub fn validated(config: &LayoutConfig, warnings: &mut Vec<String>) -> LayoutConfig {
     let mut layout = config.clone();
@@ -229,13 +261,22 @@ pub fn validated_commands(
     keymap: &Keymap,
     warnings: &mut Vec<String>,
 ) -> Vec<CustomCommand> {
+    let indexed: Vec<_> = commands.iter().cloned().enumerate().collect();
+    validated_indexed(&indexed, keymap, warnings)
+}
+
+fn validated_indexed(
+    commands: &[(usize, CustomCommand)],
+    keymap: &Keymap,
+    warnings: &mut Vec<String>,
+) -> Vec<CustomCommand> {
     let bound: BTreeSet<String> = keys::ACTIONS
         .iter()
         .flat_map(|(action, _, _, _)| keymap.bindings(action).iter().map(keys::label))
         .collect();
     let mut taken = BTreeSet::new();
     let mut kept = Vec::new();
-    for (index, command) in commands.iter().enumerate() {
+    for (index, command) in commands {
         let name = format!("commands[{index}] ({})", command.description);
         let chord = match keys::parse(&command.key) {
             Ok(chord) => chord,
@@ -401,12 +442,21 @@ pub fn areas(body: Rect, layout: &LayoutConfig, panels: usize, focused: usize) -
             Layout::horizontal([Constraint::Length(width), Constraint::Min(1)]).areas(body);
         (side, main)
     };
+    // The focused panel always keeps at least three rows (or the whole stack when it is
+    // shorter); the others shrink to fit before it does.
+    let others = panels as u16 - 1;
+    let focus_min = side_area.height.min(3);
+    let per_other = if others == 0 {
+        0
+    } else {
+        ((side_area.height - focus_min) / others).min(3)
+    };
     let constraints: Vec<Constraint> = (0..panels)
         .map(|index| {
-            if layout.expand_focused && index == focused {
-                Constraint::Fill(1)
-            } else if layout.expand_focused {
-                Constraint::Length(3)
+            if index == focused {
+                Constraint::Min(focus_min)
+            } else if layout.expand_focused || per_other < 3 {
+                Constraint::Length(per_other)
             } else {
                 Constraint::Fill(1)
             }
@@ -515,10 +565,18 @@ mod tests {
             command_log: false,
             ..LayoutConfig::default()
         };
+        for focused in 0..6 {
+            let areas = areas(Rect::new(0, 0, 80, 30), &layout, 6, focused);
+            assert!(areas.portrait);
+            assert!(
+                areas.side[focused].height >= 3,
+                "{focused}: {:?}",
+                areas.side
+            );
+            let bottom = areas.side.last().unwrap();
+            assert_eq!(bottom.y + bottom.height, areas.main.y);
+        }
         let areas = areas(Rect::new(0, 0, 80, 30), &layout, 6, 0);
-        assert!(areas.portrait);
-        let bottom = areas.side.last().unwrap();
-        assert_eq!(bottom.y + bottom.height, areas.main.y);
         assert_eq!(areas.main.width, 80);
         assert!(areas.log.is_none());
     }
@@ -552,6 +610,39 @@ mod tests {
             expand(&["{repo}".to_string()], &values).unwrap_err(),
             "needs a selected repo"
         );
+    }
+
+    #[test]
+    fn a_crowded_stack_never_hides_the_focused_panel() {
+        let layout = LayoutConfig::default();
+        for (height, focused) in [(12, 5), (9, 2), (4, 0), (2, 3)] {
+            let areas = areas(Rect::new(0, 0, 120, height), &layout, 6, focused);
+            assert!(
+                areas.side[focused].height >= height.min(3),
+                "{height}: {:?}",
+                areas.side
+            );
+        }
+    }
+
+    #[test]
+    fn one_malformed_command_or_layout_is_skipped_and_the_rest_load() {
+        let (keymap, _) = Keymap::build(&BTreeMap::new());
+        let values: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[{"key": "ctrl+t", "description": "no command"},
+                {"key": "ctrl+t", "description": "bad output", "command": ["echo"], "output": "loud"},
+                {"key": "ctrl+t", "description": "fine", "command": ["echo", "{ticket}"]}]"#,
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        let kept = commands_from_values(&values, &keymap, &mut warnings);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].description, "fine");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let mut warnings = Vec::new();
+        let layout = from_value(&serde_json::json!({"style": "fancy"}), &mut warnings);
+        assert_eq!(layout, LayoutConfig::default());
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
