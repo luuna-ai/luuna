@@ -254,11 +254,7 @@ pub async fn watch(args: &[String], program: &str) -> Report {
             stderr: format!("jev: cannot prepare .luuna/jev/: {error}\n"),
         };
     }
-    let log_path = store.logs().join(format!(
-        "{}-{}.log",
-        jev::chrono_now().replace([':', '-'], ""),
-        safe_name(&source)
-    ));
+    let log_path = unique_log(&store, &source);
     let mut log = match open_private(&log_path) {
         Ok(f) => f,
         Err(error) => {
@@ -326,6 +322,16 @@ pub async fn watch(args: &[String], program: &str) -> Report {
     for note in &notes {
         eprintln!("{note}");
     }
+    // A supervisor that interrupts `lu watch` alone must stop the whole application, so
+    // without a terminal the app gets its own process group, which is signalled as one. On a
+    // terminal the app stays in the foreground group (it may read the terminal) and Ctrl-C
+    // already reaches every process in it.
+    #[cfg(unix)]
+    let own_group = !std::io::IsTerminal::is_terminal(&std::io::stdin());
+    #[cfg(unix)]
+    if own_group {
+        command.process_group(0);
+    }
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(error) => {
@@ -346,6 +352,21 @@ pub async fn watch(args: &[String], program: &str) -> Report {
         .take()
         .map(|s| tokio::spawn(drain(s, true, tx.clone())));
     drop(tx);
+    let pid = child.id();
+    let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut waiter = tokio::spawn(async move {
+        tokio::select! {
+            status = child.wait() => status,
+            _ = kill_rx => {
+                let _ = child.start_kill();
+                child.wait().await
+            }
+        }
+    });
+    let mut kill_tx = Some(kill_tx);
+    let mut exit: Option<std::process::ExitStatus> = None;
+    let mut done = false;
+    let mut exited_at: Option<tokio::time::Instant> = None;
 
     let mut triage = Triage::with_secrets(filing.known.clone());
     let mut found: Vec<(Incident, Filed)> = Vec::new();
@@ -382,10 +403,25 @@ pub async fn watch(args: &[String], program: &str) -> Report {
                 }
                 file_new(&mut triage, &mut filing, &mut found).await;
             }
-            _ = tokio::signal::ctrl_c(), if !interrupted => {
+            status = &mut waiter, if !done => {
+                done = true;
+                exit = status.ok().and_then(Result::ok);
+                exited_at = Some(tokio::time::Instant::now());
+            }
+            // Descendants of an exited app can keep its pipes open; stop reading two
+            // seconds after the app itself exits.
+            _ = tokio::time::sleep_until(exited_at.unwrap_or_else(tokio::time::Instant::now) + std::time::Duration::from_secs(2)), if exited_at.is_some() => {
+                break;
+            }
+            _ = tokio::signal::ctrl_c() => {
+                let hard = interrupted;
                 interrupted = true;
-                eprintln!("jev: stopping the app…");
-                let _ = child.start_kill();
+                eprintln!("jev: stopping the app{}…", if hard { " now" } else { "" });
+                stop(pid, hard, &mut kill_tx);
+                #[cfg(unix)]
+                if own_group {
+                    stop_group(pid, hard);
+                }
             }
         }
     }
@@ -397,7 +433,11 @@ pub async fn watch(args: &[String], program: &str) -> Report {
     for handle in [out, err].into_iter().flatten() {
         let _ = handle.await;
     }
-    let status = child.wait().await.ok();
+    let status = if done {
+        exit
+    } else {
+        waiter.await.ok().and_then(Result::ok)
+    };
     let code = status
         .and_then(|s| s.code())
         .unwrap_or(if interrupted { 130 } else { 1 });
@@ -493,9 +533,55 @@ fn record_line(log: &mut std::fs::File, triage: &mut Triage, is_err: bool, line:
     triage.feed(&String::from_utf8_lossy(line));
 }
 
+/// Stops the app: SIGTERM first on Unix (SIGKILL on a second interrupt), else a kill.
+fn stop(pid: Option<u32>, hard: bool, kill_tx: &mut Option<tokio::sync::oneshot::Sender<()>>) {
+    #[cfg(unix)]
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: signalling our own child by its id.
+        unsafe {
+            libc::kill(pid, if hard { libc::SIGKILL } else { libc::SIGTERM });
+        }
+        if !hard {
+            return;
+        }
+    }
+    let _ = pid;
+    if let Some(tx) = kill_tx.take() {
+        let _ = tx.send(());
+    }
+}
+
+/// Signals the app's own process group (the app and everything it started).
+#[cfg(unix)]
+fn stop_group(pid: Option<u32>, hard: bool) {
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: the group was created for this child (process_group(0)), so its id is the
+        // child's pid and holds only the app's processes.
+        unsafe {
+            libc::kill(-pid, if hard { libc::SIGKILL } else { libc::SIGTERM });
+        }
+    }
+}
+
+/// A log path no other watch uses: the time, this process and a counter of the nanoseconds.
+fn unique_log(store: &Store, source: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    store.logs().join(format!(
+        "{}-{}-{}{:09}.log",
+        jev::chrono_now().replace([':', '-'], ""),
+        safe_name(source),
+        std::process::id(),
+        nanos
+    ))
+}
+
 fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    // Exclusive: every watch has its own log, so line numbers in tickets point at its lines.
+    options.create_new(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -589,12 +675,22 @@ async fn sweep_runtime(store: &Store, dry_run: bool) -> String {
     }
     // A dry run previews: neither the cursor nor the incident counts move, so the next real
     // sweep still files what it showed.
+    // An incident that could not be filed (a failure, the ticket budget) keeps the cursor
+    // where it was, so the next sweep reads those lines again and retries it.
+    let unfiled = found.iter().any(|(_, filed)| {
+        matches!(
+            filed,
+            Filed::Failed(_) | Filed::Skipped("ticket budget for this run is spent")
+        )
+    });
     if !filing.dry_run {
         state = filing.state;
         if !state["cursors"].is_object() {
             state["cursors"] = json!({});
         }
-        state["cursors"][key.as_str()] = json!(text.len());
+        if !unfiled {
+            state["cursors"][key.as_str()] = json!(text.len());
+        }
         let _ = store.save_state(&state);
     }
     if found.is_empty() {

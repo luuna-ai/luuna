@@ -129,14 +129,21 @@ fn word_status(word: &str) -> Option<&'static str> {
 /// first, then the last word of its type.
 fn event_status(event: &EventEnvelope) -> Option<&'static str> {
     let payload = &event.payload;
-    // A finished review records its verdict under `review` (crates/luuna-storage validation).
-    if let Some(verdict) = payload
-        .get("review")
-        .and_then(|review| review.get("verdict"))
-        .and_then(Value::as_str)
-    {
-        if let Some(status) = word_status(verdict) {
-            return Some(status);
+    // A finished review records its verdict under `review`, a finished check its status
+    // under `result` (crates/luuna-storage validation, crates/luuna-runtime baselines).
+    for (outer, inner) in [
+        ("review", "verdict"),
+        ("result", "status"),
+        ("result", "state"),
+    ] {
+        if let Some(word) = payload
+            .get(outer)
+            .and_then(|nested| nested.get(inner))
+            .and_then(Value::as_str)
+        {
+            if let Some(status) = word_status(word) {
+                return Some(status);
+            }
         }
     }
     for key in ["verdict", "outcome", "status", "state", "result"] {
@@ -351,7 +358,9 @@ pub fn build(run: &RunRecord, events: &[EventEnvelope]) -> Value {
                 });
             }
         }
-        if let Some(phase) = phases.last_mut().filter(|p| p.name == name) {
+        // Once a phase could not be kept, no kept phase is extended: a later event of the
+        // last kept phase's name is not part of it.
+        if let Some(phase) = phases.last_mut().filter(|p| p.name == name && !truncated) {
             phase.events += 1;
             phase.last_sequence = event.sequence;
             phase.ended_at = event.timestamp.clone();
@@ -657,6 +666,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_check_result_is_an_issue() {
+        let events = vec![event(
+            1,
+            "2026-12-05T10:00:00Z",
+            "check.finished",
+            json!({"result": {"status": "failed", "check_id": "test"}}),
+        )];
+        let audit = build(&run(), &events);
+        assert_eq!(audit["phases"][0]["outcome"], "failed");
+        assert_eq!(audit["summary"]["errors"], 1);
+    }
+
+    #[test]
     fn review_and_validation_events_are_read_as_the_storage_records_them() {
         let events = vec![
             event(
@@ -798,6 +820,9 @@ mod tests {
         let audit = build(&run(), &events);
         assert_eq!(audit["phases"].as_array().unwrap().len(), MAX_PHASES);
         assert_eq!(audit["phases_truncated"], true);
+        let last = &audit["phases"][MAX_PHASES - 1];
+        assert_eq!(last["events"], 1);
+        assert_eq!(last["last_sequence"], MAX_PHASES as u64);
         assert_eq!(audit["event_count"], 500);
     }
 }

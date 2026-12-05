@@ -611,7 +611,8 @@ pub fn ticket_body(
         log = log,
         count = incident.occurrences.max(1),
         fp = incident.fingerprint,
-        command = redact(&one_line(command), known),
+        // Redacted whole before it is bounded, so a cut never keeps part of a secret.
+        command = one_line(&redact(command, known)),
     )
 }
 
@@ -1094,6 +1095,21 @@ mod tests {
         let incidents = triage(&format!("{a}\n{b}\n"));
         assert_eq!(incidents.len(), 2);
         assert_ne!(incidents[0].fingerprint, incidents[1].fingerprint);
+    }
+
+    #[test]
+    fn a_long_command_keeps_no_part_of_a_secret() {
+        let secret = "Zq9vLmT4pW2xRk8sYb3n".to_string();
+        let command = format!("serve {} {secret}", "x".repeat(LINE_CHARS - 14));
+        let incidents = triage("ERROR x\n");
+        let body = ticket_body(
+            &incidents[0],
+            "api",
+            &command,
+            "log",
+            std::slice::from_ref(&secret),
+        );
+        assert!(!body.contains(&secret[..6]), "{body}");
     }
 
     #[test]

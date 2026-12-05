@@ -18,6 +18,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "s
 unicode-width = "=0.2.0"
 getrandom = "0.3"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3.23.0"
 portable-pty = "=0.9.0"
