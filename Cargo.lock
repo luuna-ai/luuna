@@ -1013,6 +1013,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "luuna-agent"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "libc",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "luuna-atlas"
 version = "0.1.0"
 dependencies = [
