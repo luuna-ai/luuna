@@ -144,20 +144,18 @@ intent
   intent view             -> intent view
   intent verify           -> intent verify
 boards
-  boards list             -> boards list
   boards show             -> boards show
-  boards find             -> boards find
+  boards sync             -> boards sync
+  boards path             -> boards path
   boards move             -> boards move
   boards add              -> boards add
   boards rename           -> boards rename
   boards done             -> boards done
   boards reopen           -> boards reopen
-  boards column-add       -> boards column-add
-  boards column-rename    -> boards column-rename
-links (also link)
+links
+  links vault            -> links vault
+  links project          -> links project
   links list             -> links list
-  links add              -> links add
-  links remove           -> links remove
 repos (also orbit)
   repos list             -> runtime orbit
   repos exec             -> runtime orbit-exec

@@ -1,4 +1,4 @@
-//! Reading markdown notes: front matter, board files and checkbox lines.
+//! Reading a markdown board file: front matter, `## ` columns and list-item cards.
 //!
 //! A file is handled as its lines, each with its own line ending, so a write can change some
 //! lines and give every other byte back unchanged.
@@ -106,11 +106,6 @@ pub fn yaml_scalar(value: &str) -> String {
     } else {
         format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
     }
-}
-
-/// Whether the file is a board file: its front matter has `kanban-plugin:` or `luuna: board`.
-pub fn is_board_file(fm: &FrontMatter) -> bool {
-    fm.get("kanban-plugin").is_some() || fm.get("luuna") == Some("board")
 }
 
 /// A list item's parts: whether it has a checkbox, whether that is ticked, and its text.
@@ -232,37 +227,6 @@ pub fn board_spans(lines: &[String]) -> BoardSpan {
     BoardSpan { columns, end }
 }
 
-/// A checkbox line anywhere in a note (at any indent): its index, whether ticked, its text.
-pub fn checkboxes(lines: &[String]) -> Vec<(usize, bool, String)> {
-    let start = front_matter(lines).body_start();
-    let mut out = Vec::new();
-    let mut fence = false;
-    for (i, line) in lines.iter().enumerate().skip(start) {
-        if is_fence(line) {
-            fence = !fence;
-            continue;
-        }
-        if fence {
-            continue;
-        }
-        if let Some((true, done, text)) = list_item(bare(line).trim_start()) {
-            if !text.is_empty() {
-                out.push((i, done, text.to_string()));
-            }
-        }
-    }
-    out
-}
-
-/// The first `# heading` of a note's body, if any.
-pub fn title(lines: &[String]) -> Option<String> {
-    let start = front_matter(lines).body_start();
-    lines[start.min(lines.len())..]
-        .iter()
-        .map(|l| bare(l))
-        .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,7 +236,6 @@ mod tests {
     #[test]
     fn a_board_file_reads_as_columns_and_cards() {
         let l = lines(BOARD);
-        assert!(is_board_file(&front_matter(&l)));
         let b = board_spans(&l);
         assert_eq!(b.columns.len(), 2);
         assert_eq!(b.columns[0].name, "Todo");
@@ -289,23 +252,11 @@ mod tests {
     }
 
     #[test]
-    fn checkboxes_skip_code_and_front_matter() {
-        let l = lines("---\ntitle: x\n---\n- [ ] a\n  - [x] b\n```\n- [ ] c\n```\n- plain\n");
-        let c = checkboxes(&l);
-        assert_eq!(
-            c.iter().map(|c| c.2.as_str()).collect::<Vec<_>>(),
-            ["a", "b"]
-        );
-        assert!(c[1].1);
-    }
-
-    #[test]
     fn front_matter_values_and_scalars() {
         let l = lines("---\nstatus: \"In progress\"\ntitle: Hi\ntags:\n  - x\n---\n# Head\n");
         let fm = front_matter(&l);
         assert_eq!(fm.get("status"), Some("In progress"));
         assert_eq!(fm.line_of("title"), Some(2));
-        assert_eq!(title(&l).as_deref(), Some("Head"));
         assert_eq!(yaml_scalar("doing"), "doing");
         assert_eq!(yaml_scalar("yes"), "\"yes\"");
         assert_eq!(yaml_scalar("a: b"), "\"a: b\"");

@@ -329,37 +329,36 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         word: "boards",
-        title: "Boards",
-        blurb: "Every board in every linked folder: project tickets, markdown board files, card notes and \
-                loose checkboxes, read and edited in their own format (ADR 0101).",
+        title: "Board",
+        blurb: "The project's tickets as a kanban board, and as a markdown board file you can edit in \
+                your notes (ADR 0101).",
         aliases: &[],
-        note: "<board> is an id from boards list, or a unique end of one. <card> is an id from boards show. \
-               Link folders with lu links add <folder>; the current folder's project is always included. \
-               A write changes only its card's lines and is refused if the card changed since it was read.",
+        note: "The board file is .luuna/board/board.md (git-ignored): move a card under another heading, \
+               tick it, retitle it or add a \"- [ ] new card\" line, then boards sync. Deleting a line \
+               changes nothing. lu links project links the file into your notes vault.",
         verbs: &[
-            boards("list", &["list"], " [--json]", "Every board, with its id and card count"),
-            boards("show", &["show"], " <board> [--all] [--json]", "A board's columns and cards"),
-            boards("find", &["find"], " <text…> [--json]", "Cards whose title or tags contain the text, on every board"),
-            boards("move", &["move"], " <card> <column> [--json]", "Move a card to another column"),
-            boards("add", &["add"], " <board> <column> <title…> [--json]", "Add a card"),
-            boards("rename", &["rename"], " <card> <title…> [--json]", "Retitle a card"),
-            boards("done", &["done"], " <card> [--json]", "Mark a card done (a ticket is closed)"),
-            boards("reopen", &["reopen"], " <card> [--json]", "Mark a card not done"),
-            boards("column-add", &["column-add"], " <board> <name>", "Add a column to a board file"),
-            boards("column-rename", &["column-rename"], " <board> <from> <to>", "Rename a board file's column"),
+            boards("show", &["show"], " [--all] [--json]", "Open, In progress and Closed tickets"),
+            boards("sync", &["sync"], " [--json]", "Apply the board file's edits to the tickets, then write it again"),
+            boards("path", &["path"], " [--json]", "The board file's path"),
+            boards("move", &["move"], " <ticket> <column> [--json]", "Move a ticket to Open, In progress or Closed"),
+            boards("add", &["add"], " <column> <title…> [--json]", "File a ticket in a column"),
+            boards("rename", &["rename"], " <ticket> <title…> [--json]", "Retitle a ticket"),
+            boards("done", &["done"], " <ticket> [--json]", "Close a ticket"),
+            boards("reopen", &["reopen"], " <ticket> [--json]", "Reopen a ticket"),
         ],
     },
     Group {
         word: "links",
-        title: "Linked folders",
-        blurb: "Notes and project folders whose boards Luuna reads, kept per person in ~/.config/luuna/links.toml (ADR 0101).",
-        aliases: &["link"],
-        note: "remove forgets a link and touches no file. --cards names a subfolder whose notes are cards, \
-               grouped by their front matter status:.",
+        title: "Notes vault",
+        blurb: "Your notes folder, and this project's board linked into it, kept per person in \
+                ~/.config/luuna/links.toml (ADR 0101).",
+        aliases: &[],
+        note: "project puts a symbolic link at <vault>/Projects/<project>/board.md to the project's \
+               .luuna/board/board.md. Nothing in the vault is replaced or deleted except a link lu links made.",
         verbs: &[
-            links("list", &["list"], " [--json]", "Every linked folder and what it holds"),
-            links("add", &["add"], " <folder> [--name <n>] [--cards <subfolder>]… [--tasks|--no-tasks]", "Link a notes or project folder"),
-            links("remove", &["remove"], " <name>", "Forget a link (no file is touched)"),
+            links("vault", &["vault"], " [<folder>] [--dir <folder>] [--json]", "Name your notes folder (no folder: show it)"),
+            links("project", &["project"], " [--name <n>] [--remove] [--json]", "Link this project's board into the vault"),
+            links("list", &["list"], " [--json]", "The vault and the project boards linked into it"),
         ],
     },
     Group {

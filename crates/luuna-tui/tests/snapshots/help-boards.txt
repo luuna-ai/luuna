@@ -1,27 +1,22 @@
-BOARDS
-  Every board in every linked folder: project tickets, markdown board files, card notes and loose
-  checkboxes, read and edited in their own format (ADR 0101).
+BOARD
+  The project's tickets as a kanban board, and as a markdown board file you can edit in your notes
+  (ADR 0101).
 
-  luuna-tui boards list [--json]            Every board, with its id and card count
-  luuna-tui boards show <board> [--all] [--json]
-                                            A board's columns and cards
-  luuna-tui boards find <text…> [--json]    Cards whose title or tags contain the text, on every
-                                            board
-  luuna-tui boards move <card> <column> [--json]
-                                            Move a card to another column
-  luuna-tui boards add <board> <column> <title…> [--json]
-                                            Add a card
-  luuna-tui boards rename <card> <title…> [--json]
-                                            Retitle a card
-  luuna-tui boards done <card> [--json]     Mark a card done (a ticket is closed)
-  luuna-tui boards reopen <card> [--json]   Mark a card not done
-  luuna-tui boards column-add <board> <name>
-                                            Add a column to a board file
-  luuna-tui boards column-rename <board> <from> <to>
-                                            Rename a board file's column
+  luuna-tui boards show [--all] [--json]    Open, In progress and Closed tickets
+  luuna-tui boards sync [--json]            Apply the board file's edits to the tickets, then write
+                                            it again
+  luuna-tui boards path [--json]            The board file's path
+  luuna-tui boards move <ticket> <column> [--json]
+                                            Move a ticket to Open, In progress or Closed
+  luuna-tui boards add <column> <title…> [--json]
+                                            File a ticket in a column
+  luuna-tui boards rename <ticket> <title…> [--json]
+                                            Retitle a ticket
+  luuna-tui boards done <ticket> [--json]   Close a ticket
+  luuna-tui boards reopen <ticket> [--json] Reopen a ticket
 
 luuna-tui boards <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.
-<board> is an id from boards list, or a unique end of one. <card> is an id from boards show. Link
-folders with lu links add <folder>; the current folder's project is always included. A write changes
-only its card's lines and is refused if the card changed since it was read.
+The board file is .luuna/board/board.md (git-ignored): move a card under another heading, tick it,
+retitle it or add a "- [ ] new card" line, then boards sync. Deleting a line changes nothing. lu
+links project links the file into your notes vault.

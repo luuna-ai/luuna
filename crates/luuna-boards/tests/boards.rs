@@ -1,16 +1,15 @@
-//! `lu links` and `lu boards` end to end on fixture folders: every shape is read, every write
-//! changes only its card's lines, and a stale card is refused.
+//! `lu boards` and `lu links` end to end on a fixture project and notes vault: the board file
+//! follows the tickets, edits to it become ticket changes, and the vault gets a link to it.
 use luuna_boards::cli::{run, Output};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
-
-const BOARD: &str = "---\nkanban-plugin: board\n---\n\n## Todo\n\n- [ ] Write the plan #work @{2026-12-24}\n  with notes under it\n- [ ] Second card\n\n## Doing\n\n- [ ] Third card\n\n## Done\n\n\n\n\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%\n";
+use std::path::{Path, PathBuf};
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    root: std::path::PathBuf,
+    root: PathBuf,
+    project: PathBuf,
     env: BTreeMap<String, String>,
 }
 
@@ -18,46 +17,36 @@ impl Fixture {
     fn new() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let notes = root.join("notes");
-        fs::create_dir_all(notes.join("boards")).unwrap();
-        fs::create_dir_all(notes.join("projects")).unwrap();
-        fs::create_dir_all(notes.join(".obsidian")).unwrap();
-        fs::write(notes.join("boards").join("work.md"), BOARD).unwrap();
-        fs::write(
-            notes.join("daily.md"),
-            "# Today\n\n- [ ] Call the bank\n- [x] Gym\n\n```\n- [ ] not a task\n```\n",
-        )
-        .unwrap();
-        fs::write(notes.join(".obsidian").join("hidden.md"), "- [ ] hidden\n").unwrap();
-        fs::write(
-            notes.join("projects").join("luuna.md"),
-            "---\nstatus: doing\ntags: [rust, cli]\n---\n\n# Luuna\n",
-        )
-        .unwrap();
-        fs::write(
-            notes.join("projects").join("garden.md"),
-            "---\nstatus: idea\n---\nPlant things\n",
-        )
-        .unwrap();
+        let project = root.join("app");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(root.join("notes")).unwrap();
         let mut env = BTreeMap::new();
         env.insert(
             "LUUNA_LINKS_FILE".into(),
-            root.join("cfg")
-                .join("links.toml")
-                .to_string_lossy()
-                .into_owned(),
+            root.join("cfg/links.toml").to_string_lossy().into_owned(),
         );
         env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
+        let init = luuna_missions::command::run(
+            &luuna_missions::command::Invocation::new(&project, ["init"]).with_env(env.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            init.exit_code,
+            0,
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
         Fixture {
             _dir: dir,
             root,
+            project,
             env,
         }
     }
 
     fn lu(&self, group: &str, args: &[&str]) -> Output {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        run(group, &args, &self.root, &self.env)
+        run(group, &args, &self.project.join("src"), &self.env)
     }
 
     fn json(&self, group: &str, args: &[&str]) -> Value {
@@ -72,24 +61,32 @@ impl Fixture {
         serde_json::from_str(&out.stdout).unwrap()
     }
 
-    fn board(&self, id: &str) -> Value {
-        self.json("boards", &["show", id])["board"].clone()
+    fn column(&self, name: &str) -> Vec<(String, String)> {
+        let board = self.json("boards", &["show"]);
+        board["board"]["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap()["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().to_string(),
+                    c["title"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
     }
 
-    fn card(&self, board: &str, column: &str, title: &str) -> String {
-        let b = self.board(board);
-        let col = b["columns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == column)
-            .unwrap_or_else(|| panic!("{column} in {b}"));
-        col["cards"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["title"].as_str().unwrap().starts_with(title))
-            .unwrap_or_else(|| panic!("{title} in {col}"))["id"]
+    fn board_file(&self) -> PathBuf {
+        self.project.join(".luuna/board/board.md")
+    }
+
+    fn add(&self, column: &str, title: &str) -> String {
+        self.json("boards", &["add", column, title])["card"]
             .as_str()
             .unwrap()
             .to_string()
@@ -101,273 +98,188 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
-fn a_notes_folder_shows_its_board_files_card_folders_and_tasks() {
+fn the_board_shows_tickets_and_its_verbs_change_them() {
     let f = Fixture::new();
-    let added = f.json("links", &["add", "notes", "--cards", "projects"]);
-    assert_eq!(added["name"], "notes");
-    let boards = f.json("boards", &["list"]);
-    let ids: Vec<&str> = boards["boards"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| b["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        ids,
-        ["notes/boards/work.md", "notes/projects", "notes:tasks"]
-    );
-
-    let work = f.board("work");
-    let cols: Vec<&str> = work["columns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(cols, ["Todo", "Doing", "Done"]);
-    let first = &work["columns"][0]["cards"][0];
-    assert_eq!(first["tags"][0], "work");
-    assert_eq!(first["due"], "2026-12-24");
-    assert_eq!(first["body"], "with notes under it");
-
-    let projects = f.board("projects");
-    let cols: Vec<&str> = projects["columns"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(cols, ["doing", "idea"]);
-    assert_eq!(projects["columns"][0]["cards"][0]["title"], "Luuna");
-    assert_eq!(
-        projects["columns"][0]["cards"][0]["tags"],
-        serde_json::json!(["rust", "cli"])
-    );
-    assert_eq!(projects["columns"][1]["cards"][0]["title"], "garden");
-
-    let tasks = f.board("notes:tasks");
-    assert_eq!(
-        tasks["columns"][0]["cards"].as_array().unwrap().len(),
-        1,
-        "{tasks}"
-    );
-    assert_eq!(tasks["columns"][0]["cards"][0]["title"], "Call the bank");
-    assert_eq!(tasks["columns"][1]["cards"][0]["title"], "Gym");
-
-    let found = f.json("boards", &["find", "card"]);
-    assert_eq!(found["cards"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn moving_a_card_there_and_back_gives_back_the_same_bytes() {
-    let f = Fixture::new();
-    f.json("links", &["add", "notes"]);
-    let path = f.root.join("notes/boards/work.md");
-    let card = f.card("work", "Todo", "Write the plan");
-    let moved = f.json("boards", &["move", &card, "Done"])["card"]
+    let a = f.json("boards", &["add", "Open", "Write", "the", "plan"])["card"]
         .as_str()
         .unwrap()
         .to_string();
-    let text = read(&path);
-    let done_at = text.find("## Done").unwrap();
+    let b = f.add("in progress", "Fix login");
+    assert_eq!(f.column("Open"), [(a.clone(), "Write the plan".into())]);
+    assert_eq!(f.column("In progress"), [(b.clone(), "Fix login".into())]);
+    f.json("boards", &["move", &a, "In progress"]);
+    f.json("boards", &["done", &b]);
+    f.json("boards", &["rename", &a, "Write the whole plan"]);
+    assert_eq!(
+        f.column("In progress"),
+        [(a.clone(), "Write the whole plan".into())]
+    );
+    assert_eq!(f.column("Closed"), [(b.clone(), "Fix login".into())]);
+    f.json("boards", &["reopen", &b]);
+    assert_eq!(f.column("Open"), [(b, "Fix login".into())]);
+    assert_eq!(f.lu("boards", &["move", &a, "Someday"]).code, 1);
+    assert_eq!(f.lu("boards", &["move", "nope-0000", "Open"]).code, 1);
+    // These verbs alone make no board file.
+    assert!(!f.board_file().exists());
+}
+
+#[test]
+fn editing_the_board_file_changes_the_tickets() {
+    let f = Fixture::new();
+    let a = f.add("Open", "Write the plan");
+    let b = f.add("Open", "Fix login");
+    let c = f.add("Open", "Old idea");
+    assert_eq!(f.json("boards", &["sync"])["written"], true);
+    let file = f.board_file();
+    let text = read(&file);
     assert!(
-        text[done_at..]
-            .contains("- [ ] Write the plan #work @{2026-12-24}\n  with notes under it\n"),
+        text.starts_with("---\nluuna: board\nproject: app\nrendered: 1\n---\n"),
         "{text}"
     );
-    assert!(!text[..done_at].contains("Write the plan"));
-    assert!(text.ends_with("%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%\n"));
-    assert_eq!(f.card("work", "Done", "Write the plan"), moved);
-    // Moved back to the top of an existing column, it lands after its last card.
-    f.json("boards", &["move", &moved, "todo"]);
-    let back = read(&path);
     assert!(
-        back.contains("- [ ] Second card\n- [ ] Write the plan #work"),
-        "{back}"
+        text.contains(&format!("- [ ] Write the plan <!-- lu:{a} -->\n")),
+        "{text}"
     );
-}
+    assert_eq!(
+        read(&f.project.join(".luuna/board/.gitignore"))
+            .lines()
+            .last(),
+        Some("*")
+    );
 
-#[test]
-fn a_stale_card_is_refused_and_edits_touch_only_their_card() {
-    let f = Fixture::new();
-    f.json("links", &["add", "notes"]);
-    let path = f.root.join("notes/boards/work.md");
-    let card = f.card("work", "Todo", "Second card");
-    // Someone edits that card in their editor.
+    // Move a card under In progress, tick and retitle another, delete one and add one.
+    let edited = text
+        .replace(&format!("- [ ] Write the plan <!-- lu:{a} -->\n"), "")
+        .replace(
+            "## In progress\n",
+            &format!("## In progress\n\n- [ ] Write the plan <!-- lu:{a} -->\n"),
+        )
+        .replace(
+            &format!("- [ ] Fix login <!-- lu:{b} -->"),
+            &format!("- [x] Fix login now <!-- lu:{b} -->\n- [ ] Brand new card"),
+        )
+        .replace(&format!("- [ ] Old idea <!-- lu:{c} -->\n"), "");
+    fs::write(&file, &edited).unwrap();
+    let synced = f.json("boards", &["sync"]);
+    let changes = synced["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4, "{changes:?}");
+    assert_eq!(
+        f.column("In progress"),
+        [(a.clone(), "Write the plan".into())]
+    );
+    assert_eq!(f.column("Closed"), [(b.clone(), "Fix login now".into())]);
+    let open = f.column("Open");
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!(
+        open.iter().any(|(id, t)| id == &c && t == "Old idea"),
+        "a deleted line changes nothing"
+    );
+    assert!(open.iter().any(|(_, t)| t == "Brand new card"));
+    // The board was written again from the tickets: the new card has its marker.
+    let text = read(&file);
+    assert!(
+        text.contains(&format!("- [x] Fix login now <!-- lu:{b} -->")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("- [ ] Old idea <!-- lu:{c} -->")),
+        "{text}"
+    );
+    assert!(!text.contains("- [ ] Brand new card\n"), "{text}");
+    // Unticking a closed card reopens it.
     fs::write(
-        &path,
-        read(&path).replace("Second card", "Second card, edited"),
+        &file,
+        text.replace(
+            &format!("- [x] Fix login now <!-- lu:{b} -->"),
+            &format!("- [ ] Fix login now <!-- lu:{b} -->"),
+        ),
     )
     .unwrap();
-    let out = f.lu("boards", &["done", &card]);
-    assert_eq!(out.code, 1);
-    assert!(out.stderr.contains("changed since"), "{}", out.stderr);
-    // An unrelated line moving does not make a card stale.
-    let third = f.card("work", "Doing", "Third card");
+    f.json("boards", &["sync"]);
+    assert!(f.column("Open").iter().any(|(id, _)| id == &b));
+}
+
+#[test]
+fn an_old_board_never_undoes_a_newer_ticket_change() {
+    let f = Fixture::new();
+    let a = f.add("Open", "Write the plan");
+    f.json("boards", &["sync"]);
+    let stale = read(&f.board_file());
+    // An agent closes the ticket through Missions; the board file still says Open.
+    let out = luuna_missions::command::run(
+        &luuna_missions::command::Invocation::new(&f.project, ["close", a.as_str()])
+            .with_env(f.env.clone()),
+    )
+    .unwrap();
+    assert_eq!(out.exit_code, 0);
+    let synced = f.json("boards", &["sync"]);
+    assert!(synced["changes"].as_array().unwrap().is_empty(), "{synced}");
+    assert_eq!(f.column("Closed")[0].0, a);
+    assert!(read(&f.board_file()).contains(&format!("- [x] Write the plan <!-- lu:{a} -->")));
+    // A board edited before it was read again still applies only what the person changed.
     fs::write(
-        &path,
-        read(&path).replacen("## Todo\n", "## Todo\n\nA note above the cards.\n", 1),
+        f.board_file(),
+        stale.replace("Write the plan", "Write the plan today"),
     )
     .unwrap();
-    let before = read(&path);
-    f.json("boards", &["done", &third]);
-    let after = read(&path);
+    f.json("boards", &["sync"]);
     assert_eq!(
-        after,
-        before.replace("- [ ] Third card", "- [x] Third card")
+        f.column("Closed"),
+        [(a.clone(), "Write the plan today".into())]
     );
-    let renamed = f.json(
-        "boards",
-        &[
-            "rename",
-            &f.card("work", "Doing", "Third card"),
-            "Third,",
-            "renamed",
-        ],
-    );
-    assert!(read(&path).contains("- [x] Third, renamed\n"));
-    assert!(renamed["card"]
-        .as_str()
+    // Moving it back to Open on the latest copy reopens it, though Open was shown before.
+    let latest = read(&f.board_file());
+    let moved = latest
+        .replace(&format!("- [x] Write the plan today <!-- lu:{a} -->\n"), "")
+        .replace(
+            "## Open\n",
+            &format!("## Open\n\n- [ ] Write the plan today <!-- lu:{a} -->\n"),
+        );
+    fs::write(f.board_file(), moved).unwrap();
+    f.json("boards", &["sync"]);
+    assert_eq!(f.column("Open"), [(a, "Write the plan today".into())]);
+}
+
+#[test]
+fn the_board_is_linked_into_the_notes_vault() {
+    let f = Fixture::new();
+    assert_eq!(f.lu("links", &["project"]).code, 1, "no vault yet");
+    let vault = f.json("links", &["vault", "../../notes"]);
+    assert_eq!(vault["dir"], "Projects");
+    let linked = f.json("links", &["project"]);
+    assert_eq!(linked["created"], true);
+    let link = f.root.join("notes/Projects/app/board.md");
+    assert!(fs::symlink_metadata(&link)
         .unwrap()
-        .starts_with("notes/boards/work.md#L"));
-    f.json("boards", &["add", "work", "Done", "Brand new"]);
-    f.lu("boards", &["column-add", "work", "Later"]);
-    f.lu("boards", &["column-rename", "work", "Later", "Someday"]);
-    let text = read(&path);
-    assert!(text.contains("## Done\n\n- [ ] Brand new\n"), "{text}");
-    assert!(text.contains("- [ ] Brand new\n\n## Someday\n\n"), "{text}");
-    assert!(text.ends_with("%%\n"));
-    assert_eq!(f.board("work")["columns"].as_array().unwrap().len(), 4);
-}
-
-#[test]
-fn tasks_and_card_notes_are_written_in_place() {
-    let f = Fixture::new();
-    f.json("links", &["add", "notes", "--cards", "projects"]);
-    let daily = f.root.join("notes/daily.md");
-    let call = f.card("notes:tasks", "Open", "Call the bank");
-    f.json("boards", &["move", &call, "Done"]);
-    assert_eq!(
-        read(&daily),
-        "# Today\n\n- [x] Call the bank\n- [x] Gym\n\n```\n- [ ] not a task\n```\n"
-    );
-    let added = f.json("boards", &["add", "notes:tasks", "Open", "Buy milk"]);
-    assert!(added["card"]
-        .as_str()
-        .unwrap()
-        .starts_with("notes:tasks#inbox.md:L1-"));
-    assert_eq!(read(&f.root.join("notes/inbox.md")), "- [ ] Buy milk\n");
-
-    let garden = f.card("projects", "idea", "garden");
-    f.json("boards", &["move", &garden, "In progress"]);
-    assert_eq!(
-        read(&f.root.join("notes/projects/garden.md")),
-        "---\nstatus: In progress\n---\nPlant things\n"
-    );
-    f.json("boards", &["rename", &garden, "Garden: spring"]);
-    assert_eq!(
-        read(&f.root.join("notes/projects/garden.md")),
-        "---\nstatus: In progress\ntitle: \"Garden: spring\"\n---\nPlant things\n"
-    );
-    let new = f.json("boards", &["add", "projects", "idea", "Learn Zig!"]);
-    assert_eq!(new["card"], "notes/projects#learn-zig.md");
-    assert_eq!(
-        read(&f.root.join("notes/projects/learn-zig.md")),
-        "---\nstatus: idea\n---\n\n# Learn Zig!\n"
-    );
-    let out = f.lu("boards", &["done", "notes/projects#learn-zig.md"]);
-    assert_eq!(out.code, 1, "no done column yet");
-    let out = f.lu("boards", &["move", "notes/projects#../daily.md", "x"]);
-    assert_eq!(out.code, 1);
-}
-
-#[test]
-fn a_projects_tickets_are_a_board_changed_through_missions() {
-    let f = Fixture::new();
-    let project = f.root.join("app");
-    fs::create_dir_all(&project).unwrap();
-    let init = luuna_missions::command::run(
-        &luuna_missions::command::Invocation::new(&project, ["init"]).with_env(f.env.clone()),
-    )
-    .unwrap();
-    assert_eq!(
-        init.exit_code,
-        0,
-        "{}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-    // Inside the project, its tickets show without a link.
-    let out = run(
-        "boards",
-        &["list".into(), "--json".into()],
-        &project,
-        &f.env,
-    );
-    assert_eq!(out.code, 0, "{}", out.stderr);
-    let list: Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(list["boards"][0]["id"], "app:tickets");
-    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let added = run(
-        "boards",
-        &args(&[
-            "add",
-            "app:tickets",
-            "In progress",
-            "Fix",
-            "login",
-            "--json",
-        ]),
-        &project,
-        &f.env,
-    );
-    assert_eq!(added.code, 0, "{}", added.stderr);
-    let card: Value = serde_json::from_str(&added.stdout).unwrap();
-    let card = card["card"].as_str().unwrap().to_string();
-    let shown = run(
-        "boards",
-        &args(&["show", "tickets", "--json"]),
-        &project,
-        &f.env,
-    );
-    let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
-    assert_eq!(
-        shown["board"]["columns"][1]["cards"][0]["title"],
-        "Fix login"
-    );
-    assert_eq!(shown["board"]["columns"][1]["cards"][0]["id"], card);
-    let done = run("boards", &args(&["done", &card]), &project, &f.env);
-    assert_eq!(done.code, 0, "{}", done.stderr);
-    let shown = run(
-        "boards",
-        &args(&["show", "app:tickets", "--json"]),
-        &project,
-        &f.env,
-    );
-    let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
-    assert_eq!(
-        shown["board"]["columns"][2]["cards"][0]["title"],
-        "Fix login"
-    );
-    assert!(shown["board"]["columns"][2]["cards"][0]["done"]
-        .as_bool()
-        .unwrap());
-}
-
-#[test]
-fn links_are_listed_and_removed_without_touching_files() {
-    let f = Fixture::new();
-    f.json("links", &["add", "notes", "--name", "brain"]);
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&link), read(&f.board_file()));
+    assert_eq!(f.json("links", &["project"])["created"], false);
     let list = f.json("links", &["list"]);
-    assert_eq!(list["links"][0]["name"], "brain");
-    assert_eq!(f.lu("links", &["add", "notes/boards"]).code, 1, "overlaps");
-    f.json("links", &["remove", "brain"]);
-    assert!(f.root.join("notes/boards/work.md").exists());
-    assert!(f.json("links", &["list"])["links"]
-        .as_array()
+    assert_eq!(list["projects"][0]["name"], "app");
+    // Editing through the link and syncing changes the tickets; the link survives the rewrite.
+    fs::write(
+        &link,
+        read(&link).replace("## Open\n", "## Open\n\n- [ ] From my notes\n"),
+    )
+    .unwrap();
+    f.json("boards", &["sync"]);
+    assert_eq!(f.column("Open")[0].1, "From my notes");
+    assert!(fs::symlink_metadata(&link)
         .unwrap()
-        .is_empty());
+        .file_type()
+        .is_symlink());
+    assert!(read(&link).contains("From my notes <!-- lu:"));
+    // A file of the developer's at the link's place is never replaced.
+    fs::create_dir_all(f.root.join("notes/Projects/mine")).unwrap();
+    fs::write(f.root.join("notes/Projects/mine/board.md"), "my own").unwrap();
+    assert_eq!(f.lu("links", &["project", "--name", "mine"]).code, 1);
+    assert_eq!(read(&f.root.join("notes/Projects/mine/board.md")), "my own");
+    f.json("links", &["project", "--remove"]);
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert!(f.board_file().exists());
     assert!(f
         .lu("boards", &["--help"])
         .stdout
-        .contains("lu boards move"));
+        .contains("lu boards sync"));
 }

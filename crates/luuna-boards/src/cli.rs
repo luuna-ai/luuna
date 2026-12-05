@@ -1,9 +1,8 @@
 //! `lu links …` and `lu boards …`: the words, the output, and `--json` for every client.
 use crate::board::Board;
-use crate::edit::{self, Change};
 use crate::links::Links;
-use crate::scan::{all_boards, find_board};
-use crate::tickets::CLOSED_SHOWN;
+use crate::project::{self, Project};
+use crate::tickets;
 use crate::Result;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -19,36 +18,37 @@ pub struct Output {
 }
 
 pub const LINKS_HELP: &str = "\
-lu links: folders whose boards and tasks Luuna reads (ADR 0101)
+lu links: your notes vault, and this project's board linked into it (ADR 0101)
 
-  lu links list [--json]                 Every linked folder and what it holds
-  lu links add <folder> [--name <n>] [--cards <subfolder>]… [--tasks|--no-tasks]
-                                         Link a notes folder or a project folder
-  lu links remove <name>                 Forget a link (no file is touched)
+  lu links vault [<folder>] [--dir <folder>] [--json]
+                                   Name your notes folder once (no folder: show it).
+                                   --dir is where project boards go inside it (Projects)
+  lu links project [--name <n>] [--remove] [--json]
+                                   Link this project's board into the vault as
+                                   <vault>/Projects/<project>/board.md (a symbolic link to
+                                   .luuna/board/board.md); --remove takes the link away
+  lu links list [--json]           The vault and every project board linked into it
 
-A notes folder is any folder of markdown files. Board files (front matter `kanban-plugin: board`
-or `luuna: board`, `## Column` headings, `- [ ] card` items) are found anywhere in it. --cards
-names a subfolder whose notes are cards, grouped by their front matter `status:`. Loose
-checkboxes make a Tasks board (on by default, except in project folders). The current folder's
-project is always included. Links are kept in ~/.config/luuna/links.toml.
+The vault is kept in ~/.config/luuna/links.toml. Nothing in the vault is ever replaced or
+deleted except a board link that lu links made.
 ";
 
 pub const BOARDS_HELP: &str = "\
-lu boards: every board in every linked folder, read and edited in its own format (ADR 0101)
+lu boards: this project's tickets as a kanban board, and its board file (ADR 0101)
 
-  lu boards list [--json]                         Every board, with its id and card count
-  lu boards show <board> [--all] [--json]         Columns and cards (--all: every closed ticket)
-  lu boards find <text…> [--json]                 Cards whose title or tags contain the text
-  lu boards move <card> <column> [--json]         Move a card to another column
-  lu boards add <board> <column> <title…> [--json]   Add a card
-  lu boards rename <card> <title…> [--json]       Retitle a card
-  lu boards done <card> [--json]                  Mark a card done (a ticket is closed)
-  lu boards reopen <card> [--json]                Mark a card not done
-  lu boards column-add <board> <name>             Add a column to a board file
-  lu boards column-rename <board> <from> <to>     Rename a board file's column
+  lu boards show [--all] [--json]           Open, In progress and Closed (--all: every closed ticket)
+  lu boards sync [--json]                   Apply edits made in .luuna/board/board.md to the
+                                            tickets, then write the board again
+  lu boards path                            The board file's path
+  lu boards move <ticket> <column> [--json] Move a ticket to Open, In progress or Closed
+  lu boards add <column> <title…> [--json]  File a ticket in a column
+  lu boards rename <ticket> <title…> [--json]  Retitle a ticket
+  lu boards done <ticket> [--json]          Close a ticket
+  lu boards reopen <ticket> [--json]        Reopen a ticket
 
-<board> is an id from lu boards list, or a unique end of one (work, notes:tasks). <card> is an
-id from lu boards show. A write is refused if the card changed since it was read.
+The board file is plain markdown: move a card under another heading, tick it, retitle it or
+add a \"- [ ] new card\" line, then lu boards sync (luuna.nvim runs it when you save). Deleting a
+line changes nothing. The file is git-ignored; the tickets are the record.
 ";
 
 struct Args {
@@ -173,118 +173,129 @@ fn help(group: &str) -> &'static str {
     }
 }
 
-fn load(cwd: &Path, env: &BTreeMap<String, String>) -> Result<Links> {
-    let file = Links::default_file(&|k| env.get(k).cloned())?;
-    Ok(Links::load(&file)?.with_current_project(cwd))
+fn links_file(env: &BTreeMap<String, String>) -> Result<Links> {
+    Links::load(&Links::default_file(&|k| env.get(k).cloned())?)
+}
+
+fn ok_json(value: serde_json::Value) -> String {
+    let mut value = value;
+    value["ok"] = json!(true);
+    format!("{value}\n")
 }
 
 fn links(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result<String> {
     let verb = args[0].as_str();
-    let rest = Args::parse(&args[1..], &["name", "cards"])?;
+    let a = Args::parse(&args[1..], &["name", "dir"])?;
+    let json_out = a.has("json");
     match verb {
-        "list" => {
-            rest.only(&["json"])?;
-            let links = load(cwd, env)?;
-            if rest.has("json") {
-                let list: Vec<_> = links
-                    .links
-                    .iter()
-                    .map(|l| {
-                        json!({
-                            "name": l.name, "path": l.path, "cards": l.cards, "project": l.is_project(),
-                            "tasks": l.wants_tasks(), "implicit": l.implicit, "present": l.path.is_dir(),
-                        })
-                    })
-                    .collect();
-                return Ok(format!(
-                    "{}\n",
-                    json!({"ok": true, "file": links.file, "links": list})
+        "vault" => {
+            a.only(&["dir", "json"])?;
+            let mut links = links_file(env)?;
+            if let Some(folder) = a.positional.first() {
+                links.set_vault(&cwd.join(folder), a.values("dir").pop())?;
+                links.save()?;
+            } else if a.has("dir") {
+                return crate::fail("usage: lu links vault <folder> --dir <folder>");
+            }
+            let vault = links.vault()?;
+            if json_out {
+                return Ok(ok_json(
+                    json!({"path": vault.path, "dir": vault.dir(), "file": links.file}),
                 ));
             }
-            let mut out = String::new();
-            if links.links.is_empty() {
-                out.push_str("No links yet. Link a notes folder with: lu links add <folder>\n");
+            Ok(format!(
+                "Notes vault: {}\nProject boards go in: {}\n",
+                vault.path.display(),
+                vault.path.join(vault.dir()).display()
+            ))
+        }
+        "project" => {
+            a.only(&["name", "remove", "json"])?;
+            let links = links_file(env)?;
+            let vault = links.vault()?;
+            let mut project = Project::discover(cwd)?;
+            if let Some(name) = a.values("name").pop() {
+                if !crate::links::safe_relative(&name) || name.contains(['/', '\\']) {
+                    return crate::fail(format!("{name} cannot be a folder name"));
+                }
+                project.name = name;
             }
-            for l in &links.links {
-                let mut what = Vec::new();
-                if l.is_project() {
-                    what.push("tickets".to_string());
+            let target = project.board_file();
+            let link = vault.board_link(&project);
+            if a.has("remove") {
+                crate::links::unlink_board(&link, &target)?;
+                if json_out {
+                    return Ok(ok_json(json!({"link": link, "removed": true})));
                 }
-                if !l.cards.is_empty() {
-                    what.push(format!("cards in {}", l.cards.join(", ")));
+                return Ok(format!(
+                    "Removed {} (the board file in the project is kept).\n",
+                    link.display()
+                ));
+            }
+            project::sync(&Project::discover(cwd)?, env)?;
+            let made = crate::links::link_board(&link, &target)?;
+            if json_out {
+                return Ok(ok_json(
+                    json!({"link": link, "target": target, "created": made}),
+                ));
+            }
+            Ok(format!(
+                "{} {}\n  -> {}\nOpen it from your notes; saving it in luuna.nvim updates the tickets.\n",
+                if made { "Linked" } else { "Already linked:" },
+                link.display(),
+                target.display()
+            ))
+        }
+        "list" => {
+            a.only(&["json"])?;
+            let links = links_file(env)?;
+            let Some(vault) = &links.vault else {
+                if json_out {
+                    return Ok(ok_json(json!({"vault": null, "projects": []})));
                 }
-                if l.wants_tasks() {
-                    what.push("tasks".into());
+                return Ok("No notes vault yet: lu links vault <folder>\n".into());
+            };
+            let mut found = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(vault.path.join(vault.dir())) {
+                let mut entries: Vec<_> = entries.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let link = entry.path().join("board.md");
+                    if let Ok(meta) = std::fs::symlink_metadata(&link) {
+                        if meta.file_type().is_symlink() {
+                            let to = std::fs::read_link(&link).unwrap_or_default();
+                            found.push((
+                                entry.file_name().to_string_lossy().into_owned(),
+                                link.clone(),
+                                to.clone(),
+                                link.exists(),
+                            ));
+                        }
+                    }
                 }
-                let note = if l.implicit {
-                    " (this folder's project)"
-                } else if !l.path.is_dir() {
-                    " (missing)"
-                } else {
-                    ""
-                };
+            }
+            if json_out {
+                let list: Vec<_> = found
+                    .iter()
+                    .map(|(name, link, to, ok)| json!({"name": name, "link": link, "target": to, "present": ok}))
+                    .collect();
+                return Ok(ok_json(
+                    json!({"vault": vault.path, "dir": vault.dir(), "projects": list}),
+                ));
+            }
+            let mut out = format!("Notes vault: {}\n", vault.path.display());
+            if found.is_empty() {
+                out.push_str("No project boards linked yet: lu links project (in a project)\n");
+            }
+            for (name, _, to, ok) in found {
                 let _ = writeln!(
                     out,
-                    "{:<16} {}{note}\n{:<16} {}",
-                    l.name,
-                    l.path.display(),
-                    "",
-                    what.join(", ")
+                    "  {name:<20} -> {}{}",
+                    to.display(),
+                    if ok { "" } else { "  (missing)" }
                 );
             }
             Ok(out)
-        }
-        "add" => {
-            rest.only(&["name", "cards", "tasks", "no-tasks", "json"])?;
-            rest.need(
-                1,
-                "lu links add <folder> [--name <n>] [--cards <subfolder>]",
-            )?;
-            let file = Links::default_file(&|k| env.get(k).cloned())?;
-            let mut links = Links::load(&file)?;
-            let path = cwd.join(&rest.positional[0]);
-            let name = rest.values("name").pop();
-            let link = links
-                .add(&path, name.as_deref(), rest.values("cards"))?
-                .clone();
-            if rest.has("tasks") || rest.has("no-tasks") {
-                links.links.last_mut().expect("added").tasks = Some(rest.has("tasks"));
-            }
-            links.save()?;
-            let boards = crate::scan::link_boards(
-                links.get(&link.name).expect("added"),
-                Some(CLOSED_SHOWN),
-            )?;
-            if rest.has("json") {
-                let ids: Vec<_> = boards.iter().map(|b| &b.id).collect();
-                return Ok(format!(
-                    "{}\n",
-                    json!({"ok": true, "name": link.name, "path": link.path, "boards": ids})
-                ));
-            }
-            Ok(format!(
-                "Linked {} as {} ({} board{}). See them with: lu boards list\n",
-                link.path.display(),
-                link.name,
-                boards.len(),
-                if boards.len() == 1 { "" } else { "s" }
-            ))
-        }
-        "remove" => {
-            rest.only(&["json"])?;
-            rest.need(1, "lu links remove <name>")?;
-            let file = Links::default_file(&|k| env.get(k).cloned())?;
-            let mut links = Links::load(&file)?;
-            let gone = links.remove(&rest.positional[0])?;
-            links.save()?;
-            if rest.has("json") {
-                return Ok(format!("{}\n", json!({"ok": true, "name": gone.name})));
-            }
-            Ok(format!(
-                "Forgot the link {} ({}); no file was touched.\n",
-                gone.name,
-                gone.path.display()
-            ))
         }
         other => crate::fail(format!("no verb {other} (lu links --help)")),
     }
@@ -293,180 +304,109 @@ fn links(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result<
 fn boards(args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> Result<String> {
     let (verb, rest) = match args.first() {
         Some(v) if !v.starts_with("--") => (v.as_str(), &args[1..]),
-        _ => ("list", args),
+        _ => ("show", args),
     };
     let a = Args::parse(rest, &[])?;
     let json_out = a.has("json");
-    let links = load(cwd, env)?;
-    let written = |card: String| -> Result<String> {
+    let project = Project::discover(cwd)?;
+    let written = |id: String| -> Result<String> {
+        project::refresh(&project, env)?;
         if json_out {
-            Ok(format!("{}\n", json!({"ok": true, "card": card})))
+            Ok(ok_json(json!({"card": id})))
         } else {
-            Ok(format!("{card}\n"))
+            Ok(format!("{id}\n"))
         }
     };
     match verb {
-        "list" => {
-            a.only(&["json"])?;
-            let boards = all_boards(&links, Some(CLOSED_SHOWN))?;
-            if json_out {
-                let list: Vec<_> = boards
-                    .iter()
-                    .map(|b| {
-                        json!({
-                            "id": b.id, "link": b.link, "name": b.name, "shape": b.shape, "path": b.path,
-                            "columns": b.columns.iter().map(|c| json!({"name": c.name, "count": c.cards.len() + c.hidden})).collect::<Vec<_>>(),
-                            "cards": b.card_count(),
-                        })
-                    })
-                    .collect();
-                return Ok(format!("{}\n", json!({"ok": true, "boards": list})));
-            }
-            if boards.is_empty() {
-                return Ok(
-                    "No boards yet. Link a notes folder with: lu links add <folder>\n".into(),
-                );
-            }
-            let mut out = String::new();
-            for b in &boards {
-                let counts: Vec<String> = b
-                    .columns
-                    .iter()
-                    .map(|c| format!("{} {}", c.name, c.cards.len() + c.hidden))
-                    .collect();
-                let _ = writeln!(
-                    out,
-                    "{:<40} {:<11} {}",
-                    b.id,
-                    b.shape.word(),
-                    counts.join(" · ")
-                );
-            }
-            Ok(out)
-        }
         "show" => {
             a.only(&["json", "all"])?;
-            a.need(1, "lu boards show <board> [--all] [--json]")?;
-            let limit = if a.has("all") {
-                None
-            } else {
-                Some(CLOSED_SHOWN)
-            };
-            let board = find_board(&links, &a.positional[0], limit)?;
+            let board = tickets::board(
+                &project,
+                if a.has("all") {
+                    None
+                } else {
+                    Some(tickets::CLOSED_SHOWN)
+                },
+            )?;
             if json_out {
-                return Ok(format!("{}\n", json!({"ok": true, "board": board})));
+                return Ok(ok_json(json!({"board": board})));
             }
             Ok(show(&board))
         }
-        "find" => {
+        "sync" => {
             a.only(&["json"])?;
-            a.need(1, "lu boards find <text…>")?;
-            let needle = a.positional.join(" ").to_lowercase();
-            let boards = all_boards(&links, None)?;
-            let mut hits = Vec::new();
-            for b in &boards {
-                for c in &b.columns {
-                    for card in &c.cards {
-                        let tags = card.tags.join(" ").to_lowercase();
-                        if card.title.to_lowercase().contains(&needle) || tags.contains(&needle) {
-                            hits.push((b, c.name.as_str(), card));
-                        }
-                    }
-                }
-            }
+            let report = project::sync(&project, env)?;
             if json_out {
-                let list: Vec<_> = hits
-                    .iter()
-                    .map(|(b, col, card)| json!({"board": b.id, "column": col, "card": card}))
-                    .collect();
-                return Ok(format!("{}\n", json!({"ok": true, "cards": list})));
+                return Ok(ok_json(
+                    json!({"changes": report.changes, "written": report.written, "file": report.file}),
+                ));
             }
             let mut out = String::new();
-            for (b, col, card) in hits {
-                let _ = writeln!(
-                    out,
-                    "{} {}  [{} / {}]\n    {}",
-                    mark(card.done),
-                    card.title,
-                    b.id,
-                    col,
-                    card.id
-                );
+            for change in &report.changes {
+                let _ = writeln!(out, "{change}");
             }
+            let _ = writeln!(
+                out,
+                "{} {}",
+                if report.written {
+                    "Wrote"
+                } else {
+                    "Up to date:"
+                },
+                report.file.display()
+            );
             Ok(out)
+        }
+        "path" => {
+            a.only(&["json"])?;
+            let file = project.board_file();
+            if json_out {
+                return Ok(ok_json(json!({"file": file, "exists": file.exists()})));
+            }
+            Ok(format!("{}\n", file.display()))
         }
         "move" => {
             a.only(&["json"])?;
-            a.need(2, "lu boards move <card> <column>")?;
-            written(edit::card(
-                &links,
+            a.need(2, "lu boards move <ticket> <column>")?;
+            tickets::move_to(
+                &project,
                 &a.positional[0],
-                &Change::Move {
-                    column: a.positional[1..].join(" "),
-                },
+                &a.positional[1..].join(" "),
                 env,
-            )?)
+            )?;
+            written(a.positional[0].clone())
         }
         "rename" => {
             a.only(&["json"])?;
-            a.need(2, "lu boards rename <card> <title…>")?;
-            written(edit::card(
-                &links,
-                &a.positional[0],
-                &Change::Rename {
-                    title: a.positional[1..].join(" "),
-                },
-                env,
-            )?)
+            a.need(2, "lu boards rename <ticket> <title…>")?;
+            let title = one_line(&a.positional[1..].join(" "))?;
+            tickets::rename(&project, &a.positional[0], &title, env)?;
+            written(a.positional[0].clone())
         }
         "done" | "reopen" => {
             a.only(&["json"])?;
-            a.need(1, &format!("lu boards {verb} <card>"))?;
-            written(edit::card(
-                &links,
-                &a.positional[0],
-                &Change::Done(verb == "done"),
-                env,
-            )?)
+            a.need(1, &format!("lu boards {verb} <ticket>"))?;
+            let column = if verb == "done" { "Closed" } else { "Open" };
+            tickets::move_to(&project, &a.positional[0], column, env)?;
+            written(a.positional[0].clone())
         }
         "add" => {
             a.only(&["json"])?;
-            a.need(3, "lu boards add <board> <column> <title…>")?;
-            written(edit::add(
-                &links,
-                &a.positional[0],
-                &a.positional[1],
-                &a.positional[2..].join(" "),
-                env,
-            )?)
-        }
-        "column-add" => {
-            a.only(&["json"])?;
-            a.need(2, "lu boards column-add <board> <name>")?;
-            edit::add_column(&links, &a.positional[0], &a.positional[1..].join(" "))?;
-            Ok(if json_out {
-                format!("{}\n", json!({"ok": true}))
-            } else {
-                String::new()
-            })
-        }
-        "column-rename" => {
-            a.only(&["json"])?;
-            a.need(3, "lu boards column-rename <board> <from> <to>")?;
-            edit::rename_column(
-                &links,
-                &a.positional[0],
-                &a.positional[1],
-                &a.positional[2..].join(" "),
-            )?;
-            Ok(if json_out {
-                format!("{}\n", json!({"ok": true}))
-            } else {
-                String::new()
-            })
+            a.need(2, "lu boards add <column> <title…>")?;
+            let title = one_line(&a.positional[1..].join(" "))?;
+            let id = tickets::add(&project, &a.positional[0], &title, env)?;
+            written(id)
         }
         other => crate::fail(format!("no verb {other} (lu boards --help)")),
     }
+}
+
+fn one_line(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\n', '\r']) {
+        return crate::fail("a title is one line of text");
+    }
+    Ok(text.to_string())
 }
 
 fn mark(done: bool) -> &'static str {
@@ -479,35 +419,19 @@ fn mark(done: bool) -> &'static str {
 
 fn show(board: &Board) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{}  ({}, {})",
-        board.name,
-        board.shape.word(),
-        board.id
-    );
+    let _ = writeln!(out, "{} board", board.project);
     for column in &board.columns {
         let total = column.cards.len() + column.hidden;
         let _ = writeln!(out, "\n{} ({total})", column.name);
         for card in &column.cards {
-            let mut extra = Vec::new();
-            if let Some(p) = card.priority {
-                extra.push(format!("P{p}"));
-            }
-            if let Some(d) = &card.due {
-                extra.push(format!("due {d}"));
-            }
+            let mut extra = vec![format!("P{}", card.priority)];
             extra.extend(card.tags.iter().map(|t| format!("#{t}")));
-            let extra = if extra.is_empty() {
-                String::new()
-            } else {
-                format!("  {}", extra.join(" "))
-            };
             let _ = writeln!(
                 out,
-                "  {} {}{extra}\n      {}",
+                "  {} {}  {}  {}",
                 mark(card.done),
                 card.title,
+                extra.join(" "),
                 card.id
             );
         }
