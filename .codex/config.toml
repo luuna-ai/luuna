@@ -9,3 +9,26 @@ type = "command"
 command = "lu prime"
 statusMessage = "Loading Luuna context"
 # luuna-atlas:end
+
+[[hooks.PreToolUse]]
+matcher = "Write|Edit|MultiEdit|NotebookEdit"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "lu tickets guard"
+
+[[hooks.PreToolUse]]
+matcher = "Read|Edit|Write|MultiEdit|NotebookEdit|Bash"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "lu memory hook"
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "lu tickets prime --compact"
+
+[[hooks.SessionStart]]
+matcher = ""
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "lu memory prime"
