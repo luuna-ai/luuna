@@ -1361,21 +1361,22 @@ fn merge_changes(
 /// The service token and URL of the local runtime, starting the installed
 /// runtime with the private settings when nothing answers on the URL.
 pub async fn start_runtime(vars: &BTreeMap<String, String>) -> io::Result<Client> {
-    start_runtime_with_path(vars, None).await
+    start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL).await
 }
 
 async fn start_runtime_with_path(
     vars: &BTreeMap<String, String>,
     path: Option<std::ffi::OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+    default_url: &str,
 ) -> io::Result<Client> {
     let value = |name: &str| {
-        std::env::var(name)
-            .ok()
+        env(name)
             .filter(|v| !v.trim().is_empty())
             .or_else(|| vars.get(name).cloned())
     };
     let token = value("LUUNA_API_TOKEN").unwrap_or_default();
-    let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
+    let url = value("LUUNA_URL").unwrap_or_else(|| default_url.into());
     let client = Client::new(&url, &token)
         .map_err(|_| io::Error::other("Invalid runtime URL or service token"))?;
     let health = || async {
@@ -1498,10 +1499,20 @@ fn desktop_search_path() -> std::ffi::OsString {
 /// saved and prints one JSON line with the URL and service token on stdout,
 /// which the desktop reads over an anonymous pipe. Nothing else is printed there.
 pub async fn desktop_connection() -> io::Result<String> {
-    let mut vars = load(&directory()?.join("environment.json"))?;
-    ensure_service_token(&mut vars).await?;
-    let token = std::env::var("LUUNA_API_TOKEN")
-        .ok()
+    desktop_connection_with(&process_env, crate::cli::DEFAULT_URL, directory()?).await
+}
+
+/// [`desktop_connection`] with the environment, the default URL and the
+/// private directory given, for tests.
+#[doc(hidden)]
+pub async fn desktop_connection_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    default_url: &str,
+    private: PathBuf,
+) -> io::Result<String> {
+    let mut vars = load(&private.join("environment.json"))?;
+    mint_service_token(&mut vars, env, default_url, || Ok(private.clone())).await?;
+    let token = env("LUUNA_API_TOKEN")
         .filter(|token| !token.is_empty())
         .or_else(|| vars.get("LUUNA_API_TOKEN").cloned())
         .ok_or_else(|| {
@@ -1509,13 +1520,13 @@ pub async fn desktop_connection() -> io::Result<String> {
                 "A runtime someone started by hand already answers on the default port; stop it, or set LUUNA_API_TOKEN to its token",
             )
         })?;
-    let url = std::env::var("LUUNA_URL").unwrap_or_else(|_| crate::cli::DEFAULT_URL.into());
-    if url != crate::cli::DEFAULT_URL {
+    let url = env("LUUNA_URL").unwrap_or_else(|| default_url.into());
+    if url != default_url {
         return Err(io::Error::other(
             "The desktop starts only the default local runtime; unset LUUNA_URL",
         ));
     }
-    start_runtime_with_path(&vars, Some(desktop_search_path())).await?;
+    start_runtime_with_path(&vars, Some(desktop_search_path()), env, default_url).await?;
     // A token the running runtime rejects is never handed to the desktop
     // (ADR 0089); an unconfirmed check keeps the connection as before.
     if matches!(check_token(&url, &token).await, TokenCheck::Rejected) {

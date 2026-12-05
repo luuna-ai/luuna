@@ -1083,6 +1083,7 @@ dependencies = [
 name = "luuna-engine-pi"
 version = "0.1.0"
 dependencies = [
+ "luuna-process",
  "luuna-sandbox",
  "luuna-secrets",
  "serde",
@@ -1098,6 +1099,7 @@ dependencies = [
  "chrono",
  "libc",
  "luuna-domain",
+ "luuna-process",
  "luuna-secrets",
  "serde",
  "serde_json",
@@ -1162,6 +1164,7 @@ name = "luuna-process"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 
@@ -1183,6 +1186,7 @@ dependencies = [
  "luuna-executor",
  "luuna-git",
  "luuna-intent",
+ "luuna-process",
  "luuna-sandbox",
  "luuna-secrets",
  "luuna-storage",

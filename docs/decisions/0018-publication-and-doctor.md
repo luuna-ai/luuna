@@ -345,3 +345,12 @@ The developer checkouts are byte identical throughout.
 What remains unchanged from "What remains": real GitHub evidence (a genuine
 push, pull request, CI run and human merge) has still not been produced;
 repair of a multi-repository set, CI-failed or not, is still re-planning.
+
+## Amendment (2026-12-05): polls change only what they observed
+
+`GET …/publication` read the stored record, asked GitHub for a few seconds, then saved its whole copy back. With the terminal and the desktop both open, a poll that overlapped a CI repair saved its older copy over the repair's `superseded_by_repair` mark, and two overlapping polls could both record `publication.integrated`, or an older poll saved last could move the record back to `pr_open`.
+
+- After the GitHub calls, `Store::record_publication_observation` re-reads the record in one immediate transaction and applies only what the poll observed: each repository's CI and merge observation (skipped when the stored one is newer; a merge is final, so an observation never unsets it) and `observed_at` (never moved back). The record becomes `integrated`, with its `publication.integrated` event, only in the transaction that first sees every pull request merged. Nothing in a poll moves it back.
+- The CI repair marks the record through `Store::mark_publication_superseded`, which changes only `superseded_by_repair`, `superseded_reason` and `superseded_at` on the record as it stands, with `publication.repair_requested` in the same transaction.
+
+Evidence: `crates/luuna-storage/tests/publication_observation.rs` (a poll saved after a repair keeps the mark; two polls that see the merge record `integrated` once; an older poll saved last moves nothing back; a failed observation never unsets a merge), and the existing `tests/publication.rs` and `tests/publication_multirepo.rs` against the fake GitHub API.

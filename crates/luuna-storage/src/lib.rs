@@ -142,6 +142,9 @@ pub(crate) fn undecodable(error: &serde_json::Error) -> String {
     )
 }
 
+/// Events that start a Pi session and may record its process tree.
+pub const PI_STARTS: [&str; 3] = ["pi.spawned", "review.started", "explorer.started"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub id: String,
@@ -285,6 +288,8 @@ impl Store {
 
     /// Startup-only process evidence, independent of damaged run metadata or
     /// unrelated malformed events. Never infer ownership from an undecodable row.
+    /// Each check's `check.spawned`, and each Pi session's start event that
+    /// recorded a `process_group` (writer, explorer, reviewer).
     pub fn recovery_check_events(&self) -> Result<Vec<(String, EventEnvelope)>> {
         let mut query = self.connection.prepare(
             "SELECT e.run_id,e.sequence,e.envelope FROM events e JOIN runs r ON r.id=e.run_id
@@ -301,7 +306,9 @@ impl Store {
             let (run_id, sequence, encoded) = row?;
             match serde_json::from_str::<EventEnvelope>(&encoded) {
                 Ok(event)
-                    if event.event_type == "check.spawned"
+                    if (event.event_type == "check.spawned"
+                        || (PI_STARTS.contains(&event.event_type.as_str())
+                            && event.payload["process_group"].is_object()))
                         && event.run_id == run_id
                         && event.sequence == sequence =>
                 {
@@ -376,8 +383,10 @@ impl Store {
     }
 
     /// Settle a workflow that has no worker running (ADR 0083): `discovered`,
-    /// `plan_ready`, `approved`, `paused` or `testing_blocked` becomes
-    /// `cancelled` with a `run.cancelled` event carrying a reason. A terminal
+    /// `plan_ready`, `approved`, `paused` or `testing_blocked`, or
+    /// `validating` with a candidate still pending, becomes `cancelled` with a
+    /// `run.cancelled` event carrying a reason; the pending candidate is
+    /// cancelled with it. A terminal
     /// run is returned unchanged and writes nothing; any other state is
     /// refused because only the worker that owns it can stop it.
     pub fn cancel_idle_run(&mut self, run_id: &str) -> Result<RunRecord> {
@@ -389,10 +398,23 @@ impl Store {
             return Ok(run);
         }
         let words = state_json(run.state)?.trim_matches('"').replace('_', " ");
-        if !run.state.cancellable_without_worker() {
+        let pending = validation::idle_pending_candidate(&tx, &run)?;
+        if !run.state.cancellable_without_worker() && pending.is_none() {
             return Err(StorageError::Invalid(format!(
                 "this run is {words}; only the worker that owns it can stop it"
             )));
+        }
+        let words = if pending.is_some() {
+            "validating with a candidate whose checks never started".to_owned()
+        } else {
+            words
+        };
+        if let Some(candidate) = pending {
+            validation::cancel_pending_candidate(
+                &tx,
+                candidate,
+                "the workflow was cancelled before its checks started",
+            )?;
         }
         transition(
             &tx,

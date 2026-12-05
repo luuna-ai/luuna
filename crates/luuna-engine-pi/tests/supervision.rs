@@ -288,3 +288,66 @@ async fn writer_instructions_beyond_argument_limits_reach_pi_through_a_private_f
     assert_eq!(seen["system_prompt_from_file"], true);
     assert_eq!(seen["system_prompt_bytes"], prompt.len());
 }
+
+/// Whether `pid` is still a running (not zombie) process.
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // A zombie has exited; it only waits for its parent to reap it.
+        Ok(stat) => !stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        // Without procfs (macOS), signal 0 tells whether it still exists.
+        Err(_) => unsafe { libc_kill(pid as i32, 0) == 0 },
+    }
+}
+
+#[cfg(unix)]
+extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, signal: i32) -> i32;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_pi_stops_the_tool_processes_it_started() {
+    // Pi leads its own process group, as checks do, so a cancel during a
+    // search leaves no `rg` or `fd` running behind it.
+    let base = config("helper", &[]);
+    std::fs::create_dir_all(&base.cwd).unwrap();
+    let pid_file = base.cwd.join("helper.pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let mut config = config("helper", &["--spawn-helper", pid_file.to_str().unwrap()]);
+    config.cwd = base.cwd.clone();
+    let mut process = PiProcess::spawn(&config).await.unwrap();
+    let group = process.process_group().cloned().unwrap();
+    assert_eq!(Some(group.pid), process.pid());
+    assert!(!group.marker.is_empty());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let helper: u32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "helper never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(running(helper));
+    if let Ok(environment) = std::fs::read(format!("/proc/{helper}/environ")) {
+        let expected = format!("LUUNA_CHECK_GROUP={}", group.marker);
+        assert!(
+            environment
+                .split(|byte| *byte == 0)
+                .any(|entry| entry == expected.as_bytes()),
+            "the helper inherits the tree's marker for restart recovery"
+        );
+    }
+    process.stop().await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while running(helper) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!running(helper), "helper {helper} outlived Pi's stop");
+}

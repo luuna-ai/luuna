@@ -6,6 +6,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
+luuna-process = { path = "../luuna-process", features = ["tokio"] }
 luuna-sandbox = { path = "../luuna-sandbox" }
 luuna-secrets = { path = "../luuna-secrets" }
 serde = "1"

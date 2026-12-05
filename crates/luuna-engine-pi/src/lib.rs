@@ -1,5 +1,6 @@
 //! Supervised JSONL transport for pinned Pi. A response acknowledges a command;
 //! only `agent_settled` finishes all automatic work in Pi 1.3.0. No shell is used.
+use luuna_process::tree;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use std::{
@@ -1151,8 +1152,26 @@ fn summarize(
     Ok(summary)
 }
 
+/// The process tree a Pi session leads, for the runtime to record so restart
+/// recovery can find what a hard-killed runtime left running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PiProcessGroup {
+    /// The process-group ID on Unix (Pi's PID); Pi's PID elsewhere.
+    pub pid: u32,
+    /// The value of `luuna_process::tree::GROUP_MARKER_VARIABLE` in Pi's
+    /// environment, inherited by every tool process it starts.
+    pub marker: String,
+    /// The operating system ends the tree if the runtime dies (Windows job).
+    pub contained_on_exit: bool,
+}
+
 pub struct PiProcess {
     child: Child,
+    /// Pi leads its own process group (Unix) or kill-on-close job (Windows),
+    /// so stopping it also stops the tools it started (`rg`, `fd`, shells),
+    /// as for checks. Dropping it kills the tree.
+    tree: tree::Owner,
+    group: Option<PiProcessGroup>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     /// Taken once it has finished, so it is never polled again.
@@ -1260,16 +1279,26 @@ impl PiProcess {
         for (name, value) in wrapped.iter().flat_map(|w| w.environment.iter()) {
             command.env(name, value);
         }
+        let marker = tree::group_marker("pi");
         command
             .env("HOME", &config.config_dir)
             .env("USERPROFILE", &config.config_dir)
             .env("PI_CODING_AGENT_DIR", &config.config_dir)
+            .env(tree::GROUP_MARKER_VARIABLE, &marker)
             .current_dir(&config.cwd)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
+        // The same ownership checks have: Pi's own process group (Unix) or a
+        // kill-on-close job (Windows), and on Linux death with the runtime.
+        tree::die_with_parent(&mut command);
+        let (mut child, tree) = tree::spawn(&mut command).await?;
+        let group = child.id().map(|pid| PiProcessGroup {
+            pid,
+            marker,
+            contained_on_exit: tree.contained_on_exit(),
+        });
         let stdin = child
             .stdin
             .take()
@@ -1290,6 +1319,8 @@ impl PiProcess {
         let stderr_drain = tokio::spawn(keep_tail(stderr, stderr_tail.clone()));
         Ok(Self {
             child,
+            tree,
+            group,
             stdin,
             stdout,
             stderr_drain: Some(stderr_drain),
@@ -1308,6 +1339,12 @@ impl PiProcess {
     /// Operating-system process ID of the owned child while it has not been reaped.
     pub fn pid(&self) -> Option<u32> {
         self.child.id()
+    }
+
+    /// The process tree this session leads, recorded so restart recovery can
+    /// stop what a hard-killed runtime left behind.
+    pub fn process_group(&self) -> Option<&PiProcessGroup> {
+        self.group.as_ref()
     }
 
     /// The tools declared to this session and those left out, with reasons.
@@ -1470,7 +1507,8 @@ impl PiProcess {
         diagnostics
     }
 
-    /// Abort is a request, not proof the process has stopped. Always reap it.
+    /// Abort is a request, not proof the process has stopped. Always reap it,
+    /// and kill the whole process tree, so no tool Pi started outlives it.
     pub async fn stop(&mut self) -> Result<(), EngineError> {
         let _ = tokio::time::timeout(
             Duration::from_secs(1),
@@ -1479,6 +1517,9 @@ impl PiProcess {
         .await;
         let _ = tokio::time::timeout(Duration::from_secs(1), self.stdin.shutdown()).await;
         let _ = tokio::time::timeout(Duration::from_millis(150), self.child.wait()).await;
+        // Whether or not Pi itself has exited, a tool it started (a search,
+        // a shell) may still run in its group: stop the whole tree.
+        self.tree.stop();
         if self.child.try_wait()?.is_none() {
             self.child.kill().await?;
         }

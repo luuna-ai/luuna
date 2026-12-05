@@ -3179,7 +3179,7 @@ pub(crate) async fn writer_worker(
     let _ = state.event(
         &job.run_id,
         "pi.spawned",
-        json!({"pid": process.pid(), "pi_version": process.version(), "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
+        json!({"pid": process.pid(), "process_group": crate::pi_process_group(&process), "pi_version": process.version(), "tools": process.tools().declared, "omitted_tools": process.tools().omitted_json(), "scope_guard": guard.to_string_lossy(), "scope": scope, "provider_credentials": crate::doctor::provider_keys().configured, "sandbox": sandbox_status}),
     );
     let budgets = job.plan.budgets.clone();
     let previous_usage = match state

@@ -10,6 +10,7 @@
 //! operating-system sandbox.
 use chrono::{SecondsFormat, Utc};
 use luuna_domain::CheckStatus;
+use luuna_process::tree as process;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +18,6 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use thiserror::Error;
@@ -26,7 +26,6 @@ use tokio::{
     process::{Child, Command},
     sync::{mpsc, watch},
 };
-mod process;
 
 /// Display-only progress is bounded and never backpressures a child's pipes.
 pub const PROGRESS_CAPACITY: usize = 64;
@@ -42,7 +41,7 @@ pub const EXCERPT_BYTES: usize = 4096;
 /// Environment variable carrying a check's process-group marker. Descendants
 /// inherit it, so restart recovery can tell a surviving check process from an
 /// unrelated one that reused its process-group ID.
-pub const GROUP_MARKER_VARIABLE: &str = "LUUNA_CHECK_GROUP";
+pub use luuna_process::tree::{group_marker as process_group_marker, GROUP_MARKER_VARIABLE};
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bytes of version output read per stream; more fails the probe.
 const VERSION_PROBE_OUTPUT_LIMIT: u64 = 64 * 1024;
@@ -763,14 +762,7 @@ impl Executor {
         // If the runtime itself dies, Linux delivers SIGKILL to the direct child so
         // a check cannot outlive its supervisor; grandchildren are found through
         // the recorded process group when the runtime restarts.
-        #[cfg(target_os = "linux")]
-        // SAFETY: prctl only changes this child's parent-death signal before exec.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                Ok(())
-            });
-        }
+        process::die_with_parent(&mut command);
         let (mut child, owner) = match process::spawn(&mut command).await {
             Ok(owned) => owned,
             Err(error) => {
@@ -1057,21 +1049,13 @@ fn resolve_cwd(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 /// A fresh, unguessable-enough marker per execution; it identifies, it does not authorize.
 fn group_marker(recipe_id: &str) -> String {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
-    let seed = format!(
-        "{}:{nanos}:{}:{recipe_id}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    );
-    sha256_hex(seed.as_bytes())[7..39].to_owned()
+    process::group_marker(recipe_id)
 }
 
 impl ProcessGroup {
-    fn capture(pid: u32, marker: String, contained_on_exit: bool) -> Self {
+    /// Describe the tree an owned child leads, for restart recovery
+    /// ([`reconcile_process_group`]).
+    pub fn capture(pid: u32, marker: String, contained_on_exit: bool) -> Self {
         Self {
             pgid: pid,
             leader_start: process_start(pid),
@@ -1116,14 +1100,7 @@ impl Tree {
 
     /// Whether the operating system ends the tree if the runtime itself dies.
     fn contained_on_exit(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.owner.job().is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        self.owner.contained_on_exit()
     }
 
     /// How the record describes stopping the tree, truthfully per platform.
@@ -1487,93 +1464,6 @@ mod libproc {
         members.sort_by_key(|member| member.pid);
         members.dedup_by_key(|member| member.pid);
         Some(members)
-    }
-}
-
-#[cfg(windows)]
-mod job {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE},
-        System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        },
-    };
-
-    /// A kill-on-close job object holding one check's process tree. Closing
-    /// its handle, when the execution ends or when the runtime itself dies,
-    /// terminates every process still assigned to it. The child is created
-    /// suspended and assigned before it runs (see `process::spawn`), so every
-    /// descendant it starts is contained.
-    pub(super) struct Job(HANDLE);
-
-    // SAFETY: a job handle may be used and closed from any thread.
-    unsafe impl Send for Job {}
-    unsafe impl Sync for Job {}
-
-    impl Job {
-        /// Assign `process` to a new kill-on-close job; `None` when Windows refuses.
-        pub(super) fn contain(process: std::os::windows::io::RawHandle) -> Option<Self> {
-            // SAFETY: Win32 calls on a handle this function owns and on the
-            // live child's process handle, with correctly sized structures.
-            unsafe {
-                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if handle.is_null() {
-                    return None;
-                }
-                let job = Self(handle);
-                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let configured = SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-                if configured == 0 || AssignProcessToJobObject(handle, process as HANDLE) == 0 {
-                    return None;
-                }
-                Some(job)
-            }
-        }
-
-        /// Processes currently running in the job.
-        pub(super) fn active_processes(&self) -> u32 {
-            // SAFETY: the structure is the size the information class expects.
-            unsafe {
-                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-                let queried = QueryInformationJobObject(
-                    self.0,
-                    JobObjectBasicAccountingInformation,
-                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    std::ptr::null_mut(),
-                );
-                if queried == 0 {
-                    0
-                } else {
-                    info.ActiveProcesses
-                }
-            }
-        }
-
-        pub(super) fn terminate(&self) {
-            // SAFETY: terminating processes in a job this executor created.
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: the handle is owned by this value and closed once.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
     }
 }
 

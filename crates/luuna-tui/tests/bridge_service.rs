@@ -266,3 +266,40 @@ async fn guides_and_protocol_errors_are_refused_before_anything_runs() {
     assert_eq!(next(&mut bridge, "s2").await.fields["code"], "closed");
     bridge.shutdown().await;
 }
+
+/// Finding 15: the connection probe needs the token, so a runtime that restarted with a
+/// different token shows "token rejected" instead of "connected", and recovers once it is
+/// accepted again.
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_probe_reports_a_rejected_token() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let accepted = Arc::new(AtomicBool::new(false));
+    let flag = accepted.clone();
+    let mock = serve(move |request: &Request| {
+        match (request.method.as_str(), request.path.as_str()) {
+            // The open health route always answers; it must not decide the connection state.
+            ("GET", "/api/v1/health") => json(json!({"status":"ok"})),
+            ("GET", "/api/v1/runs") if !flag.load(Ordering::SeqCst) => {
+                status(401, r#"{"error":"unauthorized"}"#)
+            }
+            _ => json(json!([])),
+        }
+    });
+    let mut bridge = Bridge::start(TOKEN, Some(&mock.url()));
+    let rejected = next(&mut bridge, "connection").await;
+    assert_eq!(rejected.fields["state"], "token rejected");
+    assert!(rejected.fields["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Token rejected"));
+    let probes = mock.take();
+    assert!(probes.iter().any(|r| r.path == "/api/v1/runs"
+        && r.query == "limit=1"
+        && r.header("authorization") == Some(&format!("Bearer {TOKEN}"))));
+    assert!(probes.iter().all(|r| r.path != "/api/v1/health"));
+    accepted.store(true, Ordering::SeqCst);
+    let restored = next(&mut bridge, "connection").await;
+    assert_eq!(restored.fields["state"], "connected");
+    bridge.send(&request("s", "shutdown", json!({}))).unwrap();
+}

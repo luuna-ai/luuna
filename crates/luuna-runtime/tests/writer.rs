@@ -495,15 +495,14 @@ async fn an_approved_writer_changes_only_its_worktree_and_records_a_candidate() 
         fs::read_to_string(repo.path().join("src/main.py")).unwrap(),
         "print('fixture')\n"
     );
-    // A validating run has no active process to cancel and cannot be implemented again.
-    assert_eq!(
-        harness
-            .request("POST", &format!("/api/v1/runs/{run_id}/cancel"), None)
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
+    // A validating run cannot be implemented again. Its checks never started,
+    // so no worker owns it and cancel settles it (ADR 0083 amendment).
     assert_eq!(harness.implement(&run_id).await.0, StatusCode::CONFLICT);
+    let (status, cancelled) = harness
+        .request("POST", &format!("/api/v1/runs/{run_id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled");
 }
 
 #[tokio::test]
@@ -858,6 +857,100 @@ async fn store_only_commits_after_the_base_do_not_move_it() {
         base,
         "the candidate is built on the planned base, not on the store commit"
     );
+}
+
+/// Commit a store-only change, as Luuna does after a ticket write (ADR 0068).
+fn store_commit(repo: &Path, line: &str) {
+    fs::create_dir_all(repo.join(".luuna/missions")).unwrap();
+    let path = repo.join(".luuna/missions/issues.jsonl");
+    let mut body = fs::read_to_string(&path).unwrap_or_default();
+    body.push_str(line);
+    body.push('\n');
+    fs::write(&path, body).unwrap();
+    git(repo, &["add", "--", ".luuna"]);
+    git(repo, &["commit", "-q", "-m", "luuna: missions create"]);
+}
+
+#[tokio::test]
+async fn a_store_commit_before_the_baseline_does_not_block_implementation() {
+    // Confirm the manifest, write a ticket (Luuna commits it, so HEAD moves),
+    // run the baseline, plan, approve and implement. The baseline is recorded
+    // against the confirmed base, so the implement gate accepts it (ADR 0077).
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    let base = git(repo.path(), &["rev-parse", "HEAD"]);
+    store_commit(repo.path(), "{}");
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(head, base);
+    harness.baseline().await;
+    let (_, baselines) = harness
+        .request("GET", "/api/v1/projects/fixture/baselines", None)
+        .await;
+    let recorded = serde_json::to_string(&baselines).unwrap();
+    assert!(recorded.contains(&base), "{baselines}");
+    assert!(
+        !recorded.contains(&format!("\"commit\":\"{head}\"")),
+        "{baselines}"
+    );
+    let ticket = harness.ticket("write_in_scope").await;
+    let opened = harness
+        .plan(ticket["id"].as_str().unwrap(), json!({}))
+        .await;
+    assert_eq!(opened["plan"]["base_commits"]["app"], base);
+    harness.approve(&opened["plan"]).await;
+    let run_id = opened["run"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = harness.implement(&run_id).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(harness.settled(&run_id).await["state"], "validating");
+}
+
+#[tokio::test]
+async fn a_validating_run_whose_checks_never_started_can_be_cancelled() {
+    // After the writer finishes, the run waits in `validating` with a pending
+    // candidate and no worker. Cancel settles it instead of answering 409.
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    ready(&harness, repo.path()).await;
+    let (run_id, _) = harness
+        .approved(repo.path(), "write_in_scope", json!({}))
+        .await;
+    assert_eq!(harness.implement(&run_id).await.0, StatusCode::ACCEPTED);
+    assert_eq!(harness.settled(&run_id).await["state"], "validating");
+    let (status, run) = harness
+        .request("POST", &format!("/api/v1/runs/{run_id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["state"], "cancelled");
+    let (status, _) = harness
+        .request("POST", &format!("/api/v1/runs/{run_id}/dismiss"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_code_commit_before_the_baseline_still_binds_it_to_head() {
+    // Only store commits keep the base. A developer commit is recorded at HEAD
+    // and the implement gate refuses it as before.
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    fs::write(repo.path().join("extra.txt"), "developer change\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "developer change"]);
+    harness.baseline().await;
+    let ticket = harness.ticket("write_in_scope").await;
+    let opened = harness
+        .plan(ticket["id"].as_str().unwrap(), json!({}))
+        .await;
+    harness.approve(&opened["plan"]).await;
+    let run_id = opened["run"]["id"].as_str().unwrap().to_owned();
+    let (status, body) = harness.implement(&run_id).await;
+    assert_ne!(status, StatusCode::ACCEPTED, "{body}");
 }
 
 #[tokio::test]

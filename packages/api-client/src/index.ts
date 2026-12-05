@@ -2417,11 +2417,23 @@ export class EventWindow {
     });
     if (!incoming.length) return this.records;
     this.runId = runId;
+    // One assistant message at a time: a new message clears the previous finished text, and a
+    // finished message replaces its streamed pieces, so later turns never show an earlier one.
     for (const event of incoming) {
-      if (event.type === "pi.message_update") this.deltas = this.clip(this.deltas + assistantText([event]));
-      if (event.type === "pi.message_end") {
+      if (event.type === "pi.message_start" && messageRole(event) === "assistant") {
+        this.deltas = "";
+        this.finalText = "";
+      }
+      if (event.type === "pi.message_update") {
         const text = assistantText([event]);
-        if (text) this.finalText = this.clip(text);
+        // Without a start event, the first streamed text of the next message still replaces the old one.
+        if (text && this.finalText) this.finalText = "";
+        this.deltas = this.clip(this.deltas + text);
+      }
+      if (event.type === "pi.message_end" && messageRole(event) === "assistant") {
+        const text = assistantText([event]);
+        this.deltas = "";
+        this.finalText = this.clip(text);
       }
     }
     this.cursor = incoming[incoming.length - 1].sequence;
@@ -2440,6 +2452,11 @@ export class EventWindow {
     const suffix = "\n[Display limit reached. Full output remains in durable events.]";
     return text.length > this.textLimit ? text.slice(0, this.textLimit - suffix.length) + suffix : text;
   }
+}
+
+function messageRole(event: EventEnvelope): unknown {
+  const message = event.payload.message;
+  return message && typeof message === "object" ? (message as Record<string, unknown>).role : undefined;
 }
 
 export function assistantText(events: EventEnvelope[]): string {
