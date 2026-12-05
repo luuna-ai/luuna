@@ -1,0 +1,22 @@
+BOARD
+  The project's tickets as a kanban board, and as a markdown board file you can edit in your notes
+  (ADR 0101).
+
+  luuna-tui boards show [--all] [--json]    Open, In progress and Closed tickets
+  luuna-tui boards sync [--json]            Apply the board file's edits to the tickets, then write
+                                            it again
+  luuna-tui boards path [--json]            The board file's path
+  luuna-tui boards move <ticket> <column> [--json]
+                                            Move a ticket to Open, In progress or Closed
+  luuna-tui boards add <column> <title…> [--json]
+                                            File a ticket in a column
+  luuna-tui boards rename <ticket> <title…> [--json]
+                                            Retitle a ticket
+  luuna-tui boards done <ticket> [--json]   Close a ticket
+  luuna-tui boards reopen <ticket> [--json] Reopen a ticket
+
+luuna-tui boards <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
+where their page lists it.
+The board file is .luuna/board/board.md (git-ignored): move a card under another heading, tick it,
+retitle it or add a "- [ ] new card" line, then boards sync. Deleting a line changes nothing. lu
+links project links the file into your notes vault.

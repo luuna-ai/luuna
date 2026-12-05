@@ -88,6 +88,22 @@ const fn intent(
 ) -> Verb {
     component(word, "intent", command, args, summary)
 }
+const fn boards(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "boards", command, args, summary)
+}
+const fn links(
+    word: &'static str,
+    command: &'static [&'static str],
+    args: &'static str,
+    summary: &'static str,
+) -> Verb {
+    component(word, "links", command, args, summary)
+}
 const fn component(
     word: &'static str,
     component: &'static str,
@@ -309,6 +325,40 @@ pub const GROUPS: &[Group] = &[
             intent("log", &["log"], " [id]", "Event history, for everything or one idea"),
             intent("view", &["view"], "", "The whole picture: anchors, what serves them, tensions, questions"),
             intent("verify", &["verify"], "", "Check the human/agent boundary and the graph"),
+        ],
+    },
+    Group {
+        word: "boards",
+        title: "Board",
+        blurb: "The project's tickets as a kanban board, and as a markdown board file you can edit in \
+                your notes (ADR 0101).",
+        aliases: &[],
+        note: "The board file is .luuna/board/board.md (git-ignored): move a card under another heading, \
+               tick it, retitle it or add a \"- [ ] new card\" line, then boards sync. Deleting a line \
+               changes nothing. lu links project links the file into your notes vault.",
+        verbs: &[
+            boards("show", &["show"], " [--all] [--json]", "Open, In progress and Closed tickets"),
+            boards("sync", &["sync"], " [--json]", "Apply the board file's edits to the tickets, then write it again"),
+            boards("path", &["path"], " [--json]", "The board file's path"),
+            boards("move", &["move"], " <ticket> <column> [--json]", "Move a ticket to Open, In progress or Closed"),
+            boards("add", &["add"], " <column> <title…> [--json]", "File a ticket in a column"),
+            boards("rename", &["rename"], " <ticket> <title…> [--json]", "Retitle a ticket"),
+            boards("done", &["done"], " <ticket> [--json]", "Close a ticket"),
+            boards("reopen", &["reopen"], " <ticket> [--json]", "Reopen a ticket"),
+        ],
+    },
+    Group {
+        word: "links",
+        title: "Notes vault",
+        blurb: "Your notes folder, and this project's board linked into it, kept per person in \
+                ~/.config/luuna/links.toml (ADR 0101).",
+        aliases: &[],
+        note: "project puts a symbolic link at <vault>/Projects/<project>/board.md to the project's \
+               .luuna/board/board.md. Nothing in the vault is replaced or deleted except a link lu links made.",
+        verbs: &[
+            links("vault", &["vault"], " [<folder>] [--dir <folder>] [--json]", "Name your notes folder (no folder: show it)"),
+            links("project", &["project"], " [--name <n>] [--remove] [--json]", "Link this project's board into the vault"),
+            links("list", &["list"], " [--json]", "The vault and the project boards linked into it"),
         ],
     },
     Group {

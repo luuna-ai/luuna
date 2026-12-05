@@ -1043,6 +1043,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luuna-boards"
+version = "0.1.0"
+dependencies = [
+ "luuna-fs",
+ "luuna-missions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "luuna-components"
 version = "0.1.0"
 dependencies = [
@@ -1253,6 +1265,7 @@ dependencies = [
  "crossterm",
  "getrandom 0.3.4",
  "libc",
+ "luuna-boards",
  "luuna-components",
  "luuna-engine-pi",
  "luuna-fs",

@@ -244,6 +244,30 @@ INTENT
                                     questions
   intent verify                     Check the human/agent boundary and the graph
 
+BOARD
+  The project's tickets as a kanban board, and as a markdown board file you can edit in your notes
+  (ADR 0101).
+  boards show [--all] [--json]      Open, In progress and Closed tickets
+  boards sync [--json]              Apply the board file's edits to the tickets, then write it again
+  boards path [--json]              The board file's path
+  boards move <ticket> <column> [--json]
+                                    Move a ticket to Open, In progress or Closed
+  boards add <column> <title…> [--json]
+                                    File a ticket in a column
+  boards rename <ticket> <title…> [--json]
+                                    Retitle a ticket
+  boards done <ticket> [--json]     Close a ticket
+  boards reopen <ticket> [--json]   Reopen a ticket
+
+NOTES VAULT
+  Your notes folder, and this project's board linked into it, kept per person in
+  ~/.config/luuna/links.toml (ADR 0101).
+  links vault [<folder>] [--dir <folder>] [--json]
+                                    Name your notes folder (no folder: show it)
+  links project [--name <n>] [--remove] [--json]
+                                    Link this project's board into the vault
+  links list [--json]               The vault and the project boards linked into it
+
 REPOSITORIES  Every repository of a project at once, and a shell that reaches only them (ADR 0036).
   repos list [project]              Show every registered checkout of a project: branch, upstream,
                                     dirty state and recipes

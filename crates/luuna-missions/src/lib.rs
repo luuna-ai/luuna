@@ -34,3 +34,13 @@ pub mod store;
 pub use error::{Error, Result};
 pub use model::Ticket;
 pub use store::{DataFile, Store, StoreLock};
+
+/// The `.luuna/missions` store that Missions commands run from `start` use: the nearest one
+/// found walking up, or the main checkout's when `start` is in a linked git worktree. `git`
+/// is looked up on `env`'s `PATH`.
+pub fn store_dir(
+    start: &std::path::Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<std::path::PathBuf> {
+    config::find_dir(start, config::ProcessEnv::Exactly(env))
+}
