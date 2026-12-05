@@ -321,7 +321,9 @@ fn next_plan_summary(app: &AppState, theme: Theme) -> Vec<Line<'static>> {
                 .count()
         })
     };
-    let (memory_known, prompts_known) = (saved("memory"), saved("prompts"));
+    // A searched Expert memory list holds only the matches, so its length is not the total.
+    let memory_known = saved("memory").filter(|_| app.workbench.query.is_empty());
+    let prompts_known = saved("prompts");
     let saved_memory = memory_known.unwrap_or(0);
     let saved_prompts = prompts_known.unwrap_or(0);
     let picked = app.workbench.memory_ids.len();
@@ -332,7 +334,8 @@ fn next_plan_summary(app: &AppState, theme: Theme) -> Vec<Line<'static>> {
         (0, n) => format!("{n} memories saved, none picked"),
         (1, 0) => "1 memory picked".to_string(),
         (p, 0) => format!("{p} memories picked"),
-        (p, n) => format!("{p} of {n} memories picked"),
+        (p, n) if p <= n => format!("{p} of {n} memories picked"),
+        (p, _) => format!("{p} memories picked"),
     };
     let prompt = match (&app.workbench.prompt_selection, saved_prompts) {
         (Some(chosen), _) => format!(
@@ -347,7 +350,10 @@ fn next_plan_summary(app: &AppState, theme: Theme) -> Vec<Line<'static>> {
     let could_pick_memory = picked == 0 && memory_known != Some(0);
     let could_pick_prompt = app.workbench.prompt_selection.is_none() && prompts_known != Some(0);
     if could_pick_memory || could_pick_prompt {
-        lines.push(Line::styled("Press s on one to add it", theme.muted()));
+        lines.push(Line::styled(
+            "Open one with Enter, then press s",
+            theme.muted(),
+        ));
     }
     lines
 }

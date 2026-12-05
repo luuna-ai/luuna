@@ -29,7 +29,7 @@
 ║NEXT PLAN USES               ║║                                   ║                                                   ║
 ║1 memory saved, none picked  ║║                                   ║                                                   ║
 ║No prompt picked (1 saved)   ║║                                   ║                                                   ║
-║Press s on one to add it     ║║                                   ║                                                   ║
+║Open one with Enter, then    ║║                                   ║                                                   ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
  Enter open  n new  s starter set  / search  u user memory  m menu  ? help
