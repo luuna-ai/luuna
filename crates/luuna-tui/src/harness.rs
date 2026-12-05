@@ -83,12 +83,6 @@ and the prompt workflow. Use it for the rest of the session, and run `lu prime` 
 the conversation is compacted.\n\n\
 !`lu prime`\n";
 
-/// The `.claude/CLAUDE.md` that imports AGENTS.md from the folder above.
-pub const NESTED_POINTER: &str = "# CLAUDE.md\n\n\
-Claude Code reads this file. The instructions for every coding agent in this repository\n\
-(Claude Code, Codex, Pi, OpenCode) live in AGENTS.md, imported here:\n\n\
-@../AGENTS.md\n";
-
 /// What setting up the instruction files will do in a checkout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -96,7 +90,7 @@ pub struct Plan {
     pub agents: bool,
     /// Neither CLAUDE.md nor .claude/CLAUDE.md exists, so a pointer CLAUDE.md will be created.
     pub pointer: bool,
-    /// This CLAUDE.md holds the project's own instructions and AGENTS.md does not exist: its
+    /// The root CLAUDE.md holds the project's own instructions and AGENTS.md does not exist: its
     /// text moves, unchanged, into the new AGENTS.md and it becomes a pointer, so Pi and
     /// OpenCode (which prefer AGENTS.md) keep reading the project's rules.
     pub moved: Option<&'static str>,
@@ -120,11 +114,15 @@ pub fn plan(root: &Path) -> Plan {
         },
         Some(_) if agents => Plan::default(),
         Some(name) => {
-            let regular = fs::symlink_metadata(join(root, name)).is_ok_and(|m| m.is_file());
+            // Only a root CLAUDE.md moves: it sits beside AGENTS.md, so its relative imports
+            // keep their meaning, and it has no parent folder that could be a link out of the
+            // checkout. A .claude/CLAUDE.md is left to rule R86.
+            let regular =
+                name == CLAUDE && fs::symlink_metadata(join(root, name)).is_ok_and(|m| m.is_file());
             let exists = |p: &Path| p.exists();
             let points = crate::components::instructions_file(root, &exists).0 == AGENTS;
             if !regular {
-                // A link or folder is left to rule R86 as it is.
+                // A nested file, a link or a folder is left to rule R86 as it is.
                 Plan::default()
             } else if points {
                 Plan {
@@ -159,7 +157,7 @@ pub fn predicted_targets(root: &Path) -> String {
 }
 
 /// Makes AGENTS.md the one instructions file in `root`. With no CLAUDE.md it creates AGENTS.md
-/// (when missing) and a CLAUDE.md that imports it. With a CLAUDE.md of the project's own and no
+/// (when missing) and a CLAUDE.md that imports it. With a root CLAUDE.md of the project's own and no
 /// AGENTS.md, it moves that file's text unchanged into a new AGENTS.md and makes CLAUDE.md
 /// import it, so nothing the project wrote is lost or hidden from Pi and OpenCode. A CLAUDE.md
 /// beside an existing AGENTS.md is left as it is; rule R86 then writes the Luuna section to
@@ -176,12 +174,7 @@ pub fn instructions(root: &Path) -> io::Result<Plan> {
         let path = join(root, name);
         let text = fs::read(&path)?;
         create_new_bytes(&join(root, AGENTS), &text)?;
-        let pointer = if name == CLAUDE {
-            POINTER
-        } else {
-            NESTED_POINTER
-        };
-        fs::write(&path, pointer)?;
+        fs::write(&path, POINTER)?;
         return Ok(plan);
     }
     if plan.agents {
@@ -337,23 +330,30 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_claude_md_moves_too_and_imports_from_above() {
+    fn a_nested_claude_md_is_left_to_rule_r86() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir(root.join(".claude")).unwrap();
-        fs::write(root.join(".claude/CLAUDE.md"), "rules\n").unwrap();
-        instructions(root).unwrap();
-        assert_eq!(
-            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
-            "rules\n"
-        );
+        fs::write(root.join(".claude/CLAUDE.md"), "@guidance.md\n").unwrap();
+        assert_eq!(instructions(root).unwrap(), Plan::default());
+        assert!(!root.join("AGENTS.md").exists());
         assert_eq!(
             fs::read_to_string(root.join(".claude/CLAUDE.md")).unwrap(),
-            NESTED_POINTER
+            "@guidance.md\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_claude_folder_is_never_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        fs::write(shared.path().join("CLAUDE.md"), "shared\n").unwrap();
+        std::os::unix::fs::symlink(shared.path(), dir.path().join(".claude")).unwrap();
+        instructions(dir.path()).unwrap();
         assert_eq!(
-            crate::components::instructions_file(root, &|p: &Path| p.exists()).0,
-            "AGENTS.md"
+            fs::read_to_string(shared.path().join("CLAUDE.md")).unwrap(),
+            "shared\n"
         );
     }
 
