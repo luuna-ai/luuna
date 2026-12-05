@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 pub struct Report {
     pub code: i32,
@@ -336,46 +336,49 @@ pub async fn watch(args: &[String], program: &str) -> Report {
             };
         }
     };
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
-    let out = child.stdout.take().map(|s| {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(s).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send((false, line)).is_err() {
-                    break;
-                }
-            }
-        })
-    });
-    let err = child.stderr.take().map(|s| {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(s).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send((true, line)).is_err() {
-                    break;
-                }
-            }
-        })
-    });
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(bool, Vec<u8>)>();
+    let out = child
+        .stdout
+        .take()
+        .map(|s| tokio::spawn(drain(s, false, tx.clone())));
+    let err = child
+        .stderr
+        .take()
+        .map(|s| tokio::spawn(drain(s, true, tx.clone())));
     drop(tx);
 
-    let mut triage = Triage::new();
+    let mut triage = Triage::with_secrets(filing.known.clone());
     let mut found: Vec<(Incident, Filed)> = Vec::new();
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+    let mut last_line = std::time::Instant::now();
     let mut interrupted = false;
     loop {
         tokio::select! {
             line = rx.recv() => match line {
-                Some((is_err, line)) => {
-                    if is_err { eprintln!("{line}"); } else { println!("{line}"); }
-                    let _ = writeln!(log, "{}{line}", if is_err { "E| " } else { "O| " });
-                    triage.feed(&line);
+                Some((is_err, bytes)) => {
+                    // Output passes through as the bytes the app wrote; triage reads a
+                    // tolerant decoding, so invalid UTF-8 never stops the capture.
+                    if is_err {
+                        let mut e = std::io::stderr().lock();
+                        let _ = e.write_all(&bytes).and_then(|_| e.write_all(b"\n"));
+                    } else {
+                        let mut o = std::io::stdout().lock();
+                        let _ = o.write_all(&bytes).and_then(|_| o.write_all(b"\n")).and_then(|_| o.flush());
+                    }
+                    let _ = log
+                        .write_all(if is_err { b"E| " } else { b"O| " })
+                        .and_then(|_| log.write_all(&bytes))
+                        .and_then(|_| log.write_all(b"\n"));
+                    triage.feed(&String::from_utf8_lossy(&bytes));
+                    last_line = std::time::Instant::now();
                 }
                 None => break,
             },
             _ = tick.tick() => {
+                // An incident with nothing logged after it for two seconds is complete.
+                if last_line.elapsed() >= std::time::Duration::from_secs(2) {
+                    triage.flush_idle();
+                }
                 file_new(&mut triage, &mut filing, &mut found).await;
             }
             _ = tokio::signal::ctrl_c(), if !interrupted => {
@@ -410,10 +413,12 @@ pub async fn watch(args: &[String], program: &str) -> Report {
         found.push((incident, filed));
     }
     let mut stderr = String::new();
-    if let Err(error) = store.save_state(&filing.state) {
-        stderr.push_str(&format!(
-            "jev: could not save .luuna/jev/state.json: {error}\n"
-        ));
+    if !filing.dry_run {
+        if let Err(error) = store.save_state(&filing.state) {
+            stderr.push_str(&format!(
+                "jev: could not save .luuna/jev/state.json: {error}\n"
+            ));
+        }
     }
     stderr.push_str(&summary(
         &found,
@@ -430,6 +435,30 @@ pub async fn watch(args: &[String], program: &str) -> Report {
         code,
         stdout: String::new(),
         stderr,
+    }
+}
+
+/// Sends each line of `stream` as raw bytes (without its line ending) until it closes or fails.
+async fn drain(
+    stream: impl AsyncRead + Unpin,
+    is_err: bool,
+    tx: tokio::sync::mpsc::UnboundedSender<(bool, Vec<u8>)>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(line.last(), Some(b'\n' | b'\r')) {
+                    line.pop();
+                }
+                if tx.send((is_err, line.clone())).is_err() {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -504,7 +533,7 @@ async fn sweep_runtime(store: &Store, dry_run: bool) -> String {
     }
     let fresh = String::from_utf8_lossy(&text[offset..]).to_string();
     let config = store.config();
-    let mut triage = Triage::new();
+    let mut triage = Triage::with_secrets(secret_env());
     for line in fresh.lines() {
         triage.feed(line);
     }
@@ -527,12 +556,16 @@ async fn sweep_runtime(store: &Store, dry_run: bool) -> String {
         let filed = filing.file(&incident).await;
         found.push((incident, filed));
     }
-    state = filing.state;
-    if !state["cursors"].is_object() {
-        state["cursors"] = json!({});
+    // A dry run previews: neither the cursor nor the incident counts move, so the next real
+    // sweep still files what it showed.
+    if !filing.dry_run {
+        state = filing.state;
+        if !state["cursors"].is_object() {
+            state["cursors"] = json!({});
+        }
+        state["cursors"][key.as_str()] = json!(text.len());
+        let _ = store.save_state(&state);
     }
-    state["cursors"][key.as_str()] = json!(text.len());
-    let _ = store.save_state(&state);
     if found.is_empty() {
         return format!(
             "jev: Luuna's runtime log: nothing new since the last sweep ({} lines read).\n",
@@ -679,7 +712,7 @@ pub async fn jev_main(args: &[String], program: &str) -> Report {
                 Ok(t) => t,
                 Err(message) => return fail(1, format!("jev: {message}")),
             };
-            let mut triage = Triage::new();
+            let mut triage = Triage::with_secrets(secret_env());
             for line in text.lines() {
                 triage.feed(strip_stream_prefix(line));
             }

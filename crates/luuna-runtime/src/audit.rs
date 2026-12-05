@@ -70,6 +70,7 @@ pub fn phase_of(event_type: &str) -> String {
 const FAILED_WORDS: &[&str] = &[
     "failed",
     "fail",
+    "testing_blocked",
     "failure",
     "error",
     "refused",
@@ -92,6 +93,9 @@ const PASSED_WORDS: &[&str] = &[
     "passed",
     "pass",
     "approved",
+    "approve",
+    "reviewing",
+    "reviewed",
     "succeeded",
     "success",
     "completed",
@@ -112,7 +116,7 @@ fn word_status(word: &str) -> Option<&'static str> {
         Some("failed")
     } else if PASSED_WORDS.contains(&word.as_str()) {
         Some("passed")
-    } else if word == "off" || word == "unavailable" || word == "skipped" {
+    } else if matches!(word.as_str(), "off" | "unavailable" | "skipped" | "paused") {
         Some("warning")
     } else if word == "cancelled" || word == "superseded" || word == "dismissed" {
         Some("stopped")
@@ -125,6 +129,16 @@ fn word_status(word: &str) -> Option<&'static str> {
 /// first, then the last word of its type.
 fn event_status(event: &EventEnvelope) -> Option<&'static str> {
     let payload = &event.payload;
+    // A finished review records its verdict under `review` (crates/luuna-storage validation).
+    if let Some(verdict) = payload
+        .get("review")
+        .and_then(|review| review.get("verdict"))
+        .and_then(Value::as_str)
+    {
+        if let Some(status) = word_status(verdict) {
+            return Some(status);
+        }
+    }
     for key in ["verdict", "outcome", "status", "state", "result"] {
         if let Some(word) = payload.get(key).and_then(Value::as_str) {
             if let Some(status) = word_status(word) {
@@ -640,6 +654,39 @@ mod tests {
                 json!({"reason": "validation failed"}),
             ),
         ]
+    }
+
+    #[test]
+    fn review_and_validation_events_are_read_as_the_storage_records_them() {
+        let events = vec![
+            event(
+                1,
+                "2026-12-05T10:00:00Z",
+                "candidate.validation_finished",
+                json!({"candidate_hash": "h", "reason": null, "state": "reviewing"}),
+            ),
+            event(
+                2,
+                "2026-12-05T10:00:01Z",
+                "candidate.review_finished",
+                json!({"review": {"verdict": "changes_required"}, "state": "reviewed"}),
+            ),
+            event(
+                3,
+                "2026-12-05T10:00:02Z",
+                "candidate.validation_finished",
+                json!({"reason": "blocked", "state": "testing_blocked"}),
+            ),
+        ];
+        let audit = build(&run(), &events);
+        let statuses: Vec<&str> = audit["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(statuses, ["passed", "failed", "failed"]);
+        assert_eq!(audit["phases"][1]["outcome"], "failed");
     }
 
     #[test]

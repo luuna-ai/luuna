@@ -339,6 +339,9 @@ pub struct Triage {
     tail: Vec<String>,
     lines: usize,
     by_fingerprint: BTreeMap<String, usize>,
+    /// Known secret values: every kept line is redacted whole before it is bounded, so no
+    /// prefix of a credential survives a cut.
+    known: Vec<String>,
 }
 
 impl Triage {
@@ -346,17 +349,26 @@ impl Triage {
         Triage::default()
     }
 
+    pub fn with_secrets(known: Vec<String>) -> Triage {
+        Triage {
+            known,
+            ..Triage::default()
+        }
+    }
+
     pub fn feed(&mut self, raw: &str) {
         self.lines += 1;
         let line = strip_ansi(raw.trim_end_matches(['\r', '\n']));
-        self.tail.push(line.clone());
+        // Levels are read from the line as logged; everything kept is the redacted line.
+        let kept = redact(&line, &self.known);
+        self.tail.push(one_line_keep_indent(&kept));
         if self.tail.len() > TAIL_LINES {
             self.tail.remove(0);
         }
         if let Some(current) = &mut self.current {
             if continues(&line) {
                 if current.lines.len() < CONTEXT_LINES {
-                    current.lines.push(one_line_keep_indent(&line));
+                    current.lines.push(one_line_keep_indent(&kept));
                 }
                 return;
             }
@@ -366,7 +378,7 @@ impl Triage {
                 .first()
                 .is_some_and(|l| l.to_ascii_lowercase().starts_with("traceback"));
             if traceback && current.lines.len() > 1 && classify(&line).is_some() {
-                current.lines.push(one_line_keep_indent(&line));
+                current.lines.push(one_line_keep_indent(&kept));
                 self.close();
                 return;
             }
@@ -374,18 +386,24 @@ impl Triage {
         match classify(&line) {
             Some(level) => {
                 self.close();
-                let message = message(&line);
+                let message = message(&kept);
                 self.current = Some(Incident {
                     level,
                     fingerprint: fingerprint(level, &message),
                     message,
-                    lines: vec![one_line_keep_indent(&line)],
+                    lines: vec![one_line_keep_indent(&kept)],
                     line_number: self.lines,
                     occurrences: 1,
                 });
             }
             None => self.close(),
         }
+    }
+
+    /// Finishes the open incident when no line arrived for a while, so a running
+    /// application's last error is filed without waiting for its next line or its exit.
+    pub fn flush_idle(&mut self) {
+        self.close();
     }
 
     fn close(&mut self) {
@@ -987,11 +1005,21 @@ mod tests {
         assert!(!body.contains("sk_live_abcdefghijklmnop"), "{body}");
         assert!(!body.contains('\u{1b}'), "{body}");
         let title = ticket_title(&incidents[0], "api");
-        assert!(
-            title.starts_with("jev: error in api: ERROR charge failed"),
-            "{title}"
-        );
+        assert!(title.starts_with("jev: error in api: "), "{title}");
+        assert!(!title.contains("sk_live_abcdefghijklmnop"), "{title}");
         assert_eq!(title.trim(), title);
+    }
+
+    #[test]
+    fn a_credential_cut_by_the_line_bound_leaves_no_prefix() {
+        let secret = "Zq9vLmT4pW2xRk8sYb3n".to_string();
+        let line = format!("ERROR {} {secret} tail", "x".repeat(LINE_CHARS - 12));
+        let mut triage = Triage::with_secrets(vec![secret.clone()]);
+        triage.feed(&line);
+        triage.finish();
+        let incidents = triage.take();
+        let kept = incidents[0].lines.join("\n") + &incidents[0].message;
+        assert!(!kept.contains(&secret[..6]), "{kept}");
     }
 
     #[test]

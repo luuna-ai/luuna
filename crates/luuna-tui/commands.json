@@ -1962,6 +1962,7 @@
       ],
       "flags": {
         "mermaid": {
+          "boolean": true,
           "description": "print only the Mermaid flowchart and gantt of the run's phases"
         }
       },

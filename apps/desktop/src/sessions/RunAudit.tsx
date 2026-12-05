@@ -30,7 +30,7 @@ export function RunAuditPanel({ client, runId }: { client: LuunaClient; runId: s
   const [loading, setLoading] = useState(false);
   const operation = useRef<AbortController | null>(null);
   useEffect(() => () => operation.current?.abort(), []);
-  useEffect(() => { operation.current?.abort(); setAudit(null); setError(""); }, [runId]);
+  useEffect(() => { operation.current?.abort(); setAudit(null); setError(""); setLoading(false); }, [runId]);
 
   async function load() {
     operation.current?.abort();
