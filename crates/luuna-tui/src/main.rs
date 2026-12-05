@@ -249,10 +249,8 @@ async fn main() -> std::process::ExitCode {
                 command
                     .args(&argv)
                     .env("LUUNA_PRIVATE_SETTINGS_LOADED", "1");
-                for (name, value) in vars {
-                    if luuna_tui::setup::unset(&name) {
-                        command.env(name, value);
-                    }
+                for (name, value) in luuna_tui::setup::relaunch_environment(vars) {
+                    command.env(name, value);
                 }
                 return command.status().await.map(Some);
             }

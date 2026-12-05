@@ -5,8 +5,10 @@ use crate::failures::Failure;
 use crate::js::J;
 use std::path::{Path, PathBuf};
 
-/// Variables a sandboxed process must never inherit: the runtime's credentials.
-pub const WITHHELD: [&str; 2] = ["LUUNA_API_TOKEN", "LUUNA_URL"];
+/// Variables a sandboxed process must never inherit: the runtime's credentials
+/// and Luuna's GitHub token, which can push (ADR 0090). Provider keys the
+/// developer exported themselves still pass, for an agent run by hand.
+pub const WITHHELD: [&str; 3] = ["LUUNA_API_TOKEN", "LUUNA_URL", "LUUNA_GITHUB_TOKEN"];
 
 /// Where `luuna-sbx` lives: `target/debug` (honoring CARGO_TARGET_DIR) in a source checkout, beside
 /// the terminal client in an installed layout; there is no PATH search. Returns the path and
@@ -114,12 +116,16 @@ mod tests {
             ("PATH".to_string(), "/usr/bin".to_string()),
             ("LUUNA_API_TOKEN".to_string(), "secret".to_string()),
             ("luuna_url".to_string(), "http://127.0.0.1:4242".to_string()),
+            (
+                "LUUNA_GITHUB_TOKEN".to_string(),
+                "ghp_synthetic".to_string(),
+            ),
         ];
         let plan = crate::obj![("project_id", "p")];
         let out = sandbox_environment(&env, &plan);
-        assert!(out
-            .iter()
-            .all(|(name, _)| name != "LUUNA_API_TOKEN" && name != "luuna_url"));
+        assert!(out.iter().all(|(name, _)| name != "LUUNA_API_TOKEN"
+            && name != "luuna_url"
+            && name != "LUUNA_GITHUB_TOKEN"));
         assert!(out.contains(&("PATH".into(), "/usr/bin".into())));
         assert!(out.contains(&("LUUNA_SBX_PLAN".into(), r#"{"project_id":"p"}"#.into())));
     }

@@ -325,6 +325,18 @@ pub fn unset(name: &str) -> bool {
     std::env::var_os(name).is_none_or(|v| v.to_string_lossy().trim().is_empty())
 }
 
+/// What `lu` relaunches itself with: the saved settings the environment does
+/// not already set, minus every credential (ADR 0090). The runtime receives
+/// provider keys and the GitHub token when it starts; nothing in the
+/// relaunched `lu` reads them, and what it starts (`lu sbx`, an editor, npm,
+/// hooks) would inherit them.
+pub fn relaunch_environment(vars: BTreeMap<String, String>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(name, _)| !crate::credentials::NAMES.contains(&name.as_str()))
+        .filter(|(name, _)| unset(name))
+        .collect()
+}
+
 /// An exclusive lock file in the private folder, held while a token is minted.
 struct MintLock(PathBuf);
 impl MintLock {
@@ -1605,6 +1617,28 @@ pub async fn git(root: &Path, args: &[&str]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_relaunch_carries_settings_but_no_credential() {
+        let mut vars: BTreeMap<String, String> = crate::credentials::NAMES
+            .iter()
+            .map(|name| ((*name).to_owned(), "synthetic".to_owned()))
+            .collect();
+        vars.insert("LUUNA_API_TOKEN".into(), "service".into());
+        vars.insert("LUUNA_DATA_DIR".into(), "/data".into());
+        vars.insert("LUUNA_PI_AUTH_FILE".into(), "/auth.json".into());
+        let names: Vec<String> = relaunch_environment(vars)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        for name in crate::credentials::NAMES {
+            assert!(!names.contains(&(*name).to_owned()), "{name} reached lu");
+        }
+        // Set in the test's environment or not, the others pass unless set.
+        for name in ["LUUNA_API_TOKEN", "LUUNA_DATA_DIR", "LUUNA_PI_AUTH_FILE"] {
+            assert_eq!(names.contains(&name.to_owned()), unset(name), "{name}");
+        }
+    }
 
     #[test]
     fn init_keeps_credentials_saved_while_it_waited() {
