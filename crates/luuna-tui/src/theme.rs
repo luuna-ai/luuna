@@ -324,9 +324,8 @@ pub fn state_tone(state: &str) -> &'static str {
         "running" | "exploring" | "implementing" | "validating" | "reviewing" | "active" => {
             "active"
         }
-        "failed" | "rejected" | "blocked" | "testing_blocked" | "changes_required" | "blocking" => {
-            "danger"
-        }
+        "failed" | "rejected" | "token rejected" | "blocked" | "testing_blocked"
+        | "changes_required" | "blocking" => "danger",
         "unconfirmed" | "approved" | "plan_ready" | "paused" | "warning" => "attention",
         "interrupted" | "reconnecting" | "abandoned" => "interrupted",
         _ => "neutral",

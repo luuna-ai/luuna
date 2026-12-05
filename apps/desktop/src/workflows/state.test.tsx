@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TaskGraph, TicketCard, Workflows, boundedMap, parseBudgets, planRequestFromRows, planRetryIdentity, readWorkflowReplay, readWorkflows, rowsFromProposal, setupTicketDraft, taskResumable } from "../Workflows";
+import { TaskGraph, TicketCard, Workflows, boundedMap, parseBudgets, planRequestFromRows, planRetryIdentity, readProjectRuns, readTicketDetail, readWorkflowReplay, readWorkflows, rowsFromProposal, setupTicketDraft, taskResumable } from "../Workflows";
 import { planRequestForTasks } from "@luuna/api-client";
 import type { CandidateView, EventEnvelope, LuunaClient, PlanRevision, RunState, TaskRecord, TaskState } from "@luuna/api-client";
 import { advanceWorkflowReplay, canCancel, settleAction, workflowReason } from "../workflow-state";
@@ -50,7 +50,7 @@ test("polling reads only what moved: events after each cursor, settled candidate
   let runs = [runOf("done", "paused", 4), runOf("live", "implementing", 2)];
   const settled: CandidateView = { evidence: null, active: false, repair_allowed: false, revalidate_allowed: false };
   const client = {
-    listRuns: vi.fn(async () => runs),
+    runsPage: vi.fn(async (_before?: string, _project?: string) => runs),
     listTickets: vi.fn(async () => [ticket]),
     ticket: vi.fn(async () => ticket),
     listPlans: vi.fn(async () => [planOf(1)]),
@@ -62,6 +62,10 @@ test("polling reads only what moved: events after each cursor, settled candidate
   const signal = new AbortController().signal;
   const first = (await readWorkflows(client as unknown as LuunaClient, "p", new Map(), true, signal))!;
   expect(first.tickets?.list).toEqual([ticket]);
+  // One project's runs through the paged list; tickets cost one plans read each, no usage or source scans.
+  expect(client.runsPage.mock.calls.map(([before, project]) => [before, project])).toEqual([[undefined, "p"]]);
+  expect(client.ticket).not.toHaveBeenCalled();
+  expect(client.ticketSource).not.toHaveBeenCalled();
   expect(first.snapshots.get("done")).toMatchObject({ cursor: 2, reason: "writer exceeded cost budget" });
   // Each read continues until an empty page: a short page is not the end of a bounded log.
   const reads = () => client.events.mock.calls.map(([id, after]) => [id, after]).sort((a, b) => String(a).localeCompare(String(b)));
@@ -87,6 +91,27 @@ test("polling reads only what moved: events after each cursor, settled candidate
   expect(reads()).toEqual([["done", 2], ["live", 2], ["live", 3]]);
   expect(moved.snapshots.get("done")?.reason).toBe("writer exceeded cost budget");
   expect(moved.snapshots.get("live")?.reason).toBe("candidate recorded");
+});
+
+test("project runs are read as keyset pages filtered to the project until a short page", async () => {
+  const page = (from: number, count: number) => Array.from({ length: count }, (_, index) => runOf(`run-${from + index}`, "paused", 1));
+  const runsPage = vi.fn(async (before?: string, _project?: string) => (before === undefined ? page(0, 200) : before === "run-199" ? page(200, 200) : page(400, 3)));
+  const runs = await readProjectRuns({ runsPage } as unknown as LuunaClient, "p", new AbortController().signal);
+  expect(runs.map((run) => run.id)).toEqual(Array.from({ length: 403 }, (_, index) => `run-${index}`));
+  expect(runsPage.mock.calls.map(([before, project]) => [before, project])).toEqual([[undefined, "p"], ["run-199", "p"], ["run-399", "p"]]);
+  const stuck = vi.fn(async () => page(0, 200));
+  await expect(readProjectRuns({ runsPage: stuck } as unknown as LuunaClient, "p", new AbortController().signal)).rejects.toThrow("advance");
+});
+
+test("only the selected ticket reads its usage, and only a Missions ticket its source", async () => {
+  const source = { reconciliation_required: true };
+  const client = { ticket: vi.fn(async (_id: string) => ({ ...ticket, usage: {} })), ticketSource: vi.fn(async () => source) };
+  const signal = new AbortController().signal;
+  expect(await readTicketDetail(client as unknown as LuunaClient, ticket, signal)).toEqual({ ticket: { ...ticket, usage: {} }, source: null });
+  expect(client.ticketSource).not.toHaveBeenCalled();
+  const missions = { ...ticket, source: "missions" as const };
+  expect((await readTicketDetail(client as unknown as LuunaClient, missions, signal)).source).toBe(source);
+  expect(client.ticket.mock.calls.map(([id]) => id)).toEqual(["ticket-1", "ticket-1"]);
 });
 
 test("an action that settles after a disconnect reports nothing into the current view", async () => {
