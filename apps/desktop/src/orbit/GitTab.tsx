@@ -40,8 +40,21 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
   const [tick, setTick] = useState(0);
   const operation = useRef<AbortController | null>(null);
 
+  // The project and runtime an answer belongs to: an answer for another one is never shown or acted on.
+  const scope = useRef({ client, projectId });
+  scope.current = { client, projectId };
+  const current = (asked: { client: LuunaClient | null; projectId: string }) => scope.current.client === asked.client && scope.current.projectId === asked.projectId;
+
   useEffect(() => () => operation.current?.abort(), []);
-  useEffect(() => { setRepository(undefined); setView(null); setDiff(null); }, [projectId, client]);
+  // Another project or runtime: a pending action stops waiting, and nothing of the old one stays.
+  useEffect(() => {
+    operation.current?.abort();
+    operation.current = null;
+    setBusy(false);
+    setRepository(undefined);
+    setView(null);
+    setDiff(null);
+  }, [projectId, client]);
 
   useEffect(() => {
     if (!client) return;
@@ -67,8 +80,9 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
       setError(describeFailure(refused));
       return;
     }
+    const asked = { client, projectId };
     sent.then((next) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !current(asked)) return;
       setView(next);
       setDiff(null);
       after?.();
@@ -78,7 +92,11 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
 
   const showDiff = (file: GitFile) => {
     if (!client || !view) return;
-    client.orbitGitDiff(projectId, view.repository_id, file.path, !hasUnstaged(file)).then(setDiff, (failure) => setError(describeFailure(failure)));
+    const asked = { client, projectId };
+    const repositoryId = view.repository_id;
+    client.orbitGitDiff(projectId, repositoryId, file.path, !hasUnstaged(file)).then(
+      (next) => { if (current(asked) && next.repository_id === repositoryId) setDiff(next); },
+      (failure) => { if (current(asked)) setError(describeFailure(failure)); });
   };
 
   if (!client) return <EmptyState boxed>Connect to the runtime to use Git here.</EmptyState>;

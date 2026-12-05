@@ -465,14 +465,21 @@ impl GitInspector {
             && self
                 .panel_git(
                     root,
-                    &["ls-files", "--others", "--exclude-standard", "--", path],
+                    &[
+                        "ls-files",
+                        "-z",
+                        "--others",
+                        "--exclude-standard",
+                        "--",
+                        path,
+                    ],
                     &overrides,
                     None,
                 )
                 .await?
                 .1
-                .lines()
-                .any(|line| line == path);
+                .split('\0')
+                .any(|entry| entry == path);
         let mut args = vec![
             "diff",
             "--no-color",
@@ -511,6 +518,98 @@ impl GitInspector {
         Ok(text)
     }
 
+    /// Where the current branch pushes, and the push arguments: an explicit
+    /// `refs/heads/<branch>:<destination>` refspec without `+`, to the tracked
+    /// branch when there is one, else to the same name on `origin` (setting it as
+    /// the upstream).
+    async fn push_plan(&self, root: &Path) -> Result<(String, Vec<String>), GitError> {
+        let refused = |detail: &str| GitError::Command {
+            command: "push".into(),
+            detail: detail.to_owned(),
+        };
+        let branch = self
+            .optional(root, &["symbolic-ref", "--quiet", "--short", "HEAD"], &[])
+            .await?
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| refused("HEAD is detached; switch to a branch before pushing"))?;
+        valid_branch(&branch).map_err(|detail| refused(&detail))?;
+        let remote = self
+            .optional(
+                root,
+                &["config", "--get", &format!("branch.{branch}.remote")],
+                &[],
+            )
+            .await?
+            .filter(|v| !v.is_empty());
+        let merge = self
+            .optional(
+                root,
+                &["config", "--get", &format!("branch.{branch}.merge")],
+                &[],
+            )
+            .await?
+            .filter(|v| !v.is_empty());
+        let source = format!("refs/heads/{branch}");
+        let (remote, destination, set_upstream) = match (remote, merge) {
+            (Some(remote), Some(merge)) if remote != "." && merge.starts_with("refs/heads/") => {
+                (remote, merge, false)
+            }
+            _ => ("origin".to_owned(), source.clone(), true),
+        };
+        let remote_ok = !remote.starts_with('-')
+            && remote
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !remote_ok || destination.contains(['+', ':', '*']) {
+            return Err(refused(&format!(
+                "the branch tracks {remote:?} {destination:?}, which Luuna does not push to; push it from your terminal"
+            )));
+        }
+        let mut args = vec!["push".to_owned(), "--no-recurse-submodules".to_owned()];
+        if set_upstream {
+            args.push("--set-upstream".into());
+        }
+        args.push(remote.clone());
+        args.push(format!("{source}:{destination}"));
+        Ok((remote, args))
+    }
+
+    /// Adds the original path of every staged rename among `paths`, so unstaging
+    /// a rename restores both sides instead of leaving its deletion staged.
+    async fn with_rename_sources(
+        &self,
+        root: &Path,
+        paths: &[String],
+        overrides: &[String],
+    ) -> Result<Vec<String>, GitError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let status = self
+            .panel_expect(
+                root,
+                &[
+                    "status",
+                    "--porcelain=v2",
+                    "-z",
+                    "--untracked-files=no",
+                    "--find-renames",
+                ],
+                overrides,
+                None,
+            )
+            .await?;
+        let mut out = paths.to_vec();
+        for file in parse_panel_status(status.as_bytes()) {
+            if let Some(original) = file.original {
+                if paths.contains(&file.path) && !out.contains(&original) {
+                    out.push(original);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Runs one action and returns Git's own summary of what it did.
     pub async fn panel_act(&self, root: &Path, action: &GitAction) -> Result<String, GitError> {
         action.validate().map_err(|detail| GitError::Command {
@@ -544,7 +643,8 @@ impl GitInspector {
         let output = match action {
             GitAction::Stage { paths } => run(with_paths(&["add", "--all"], paths)).await?,
             GitAction::Unstage { paths } if has_head => {
-                run(with_paths(&["restore", "--staged"], paths)).await?
+                let paths = self.with_rename_sources(root, paths, &overrides).await?;
+                run(with_paths(&["restore", "--staged"], &paths)).await?
             }
             // Before the first commit there is no HEAD to restore the index from.
             GitAction::Unstage { paths } => {
@@ -570,19 +670,14 @@ impl GitInspector {
                 run(owned(&["pull", "--ff-only", "--no-recurse-submodules"])).await?
             }
             GitAction::Push => {
-                let tracked = self.upstream(root).await?.is_some();
-                if tracked {
-                    run(owned(&["push", "--no-recurse-submodules"])).await?
-                } else {
-                    run(owned(&[
-                        "push",
-                        "--set-upstream",
-                        "origin",
-                        "HEAD",
-                        "--no-recurse-submodules",
-                    ]))
-                    .await?
-                }
+                let (remote, args) = self.push_plan(root).await?;
+                // An explicit, non-forced refspec: a configured `remote.<name>.push`
+                // (which may carry `+`) or `mirror` never decides what is pushed.
+                let mut settings = overrides.clone();
+                settings.push(format!("remote.{remote}.mirror=false"));
+                settings.push("push.default=nothing".into());
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                self.panel_expect(root, &args, &settings, network).await?
             }
             GitAction::Stash { message } => {
                 let mut args = owned(&["stash", "push", "--include-untracked"]);

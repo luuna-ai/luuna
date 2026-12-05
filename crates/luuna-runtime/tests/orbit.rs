@@ -553,6 +553,58 @@ async fn the_git_tab_stages_commits_and_branches_in_a_registered_checkout() {
     assert_eq!(status, StatusCode::OK, "{view}");
     assert!(app.join("new file.txt").exists());
 
+    // An untracked name Git would quote (non-ASCII, a quote) still diffs as a new file.
+    fs::write(app.join("café \"q\".txt"), "accent\n").unwrap();
+    let (status, diff) = harness
+        .request(
+            "GET",
+            "/api/v1/projects/gt/orbit/git/diff?path=caf%C3%A9%20%22q%22.txt",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert!(diff["diff"].as_str().unwrap().contains("+accent"), "{diff}");
+    fs::remove_file(app.join("café \"q\".txt")).unwrap();
+
+    // Unstaging a staged rename restores both sides: nothing is left staged.
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "-q", "-m", "add new file"]);
+    git(&app, &["mv", "README.md", "RENAMED.md"]);
+    let (status, view) = act(json!({"action": "unstage", "paths": ["RENAMED.md"]})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let staged: Vec<&Value> = view["panel"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["index"] != "." && f["index"] != "?")
+        .collect();
+    assert!(staged.is_empty(), "{view}");
+    fs::rename(app.join("RENAMED.md"), app.join("README.md")).unwrap();
+
+    // Push names one explicit, non-forced refspec: a configured forced push
+    // refspec cannot rewind the remote.
+    let remote = workspace.path().join("remote.git");
+    git(
+        workspace.path(),
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    git(&app, &["remote", "add", "backup", remote.to_str().unwrap()]);
+    git(&app, &["push", "-q", "-u", "backup", "main"]);
+    let pushed = git_out(&remote, &["rev-parse", "refs/heads/main"]);
+    // feature/tab lacks main's last commit, so this refspec would rewind main.
+    git(
+        &app,
+        &[
+            "config",
+            "remote.backup.push",
+            "+refs/heads/feature/tab:refs/heads/main",
+        ],
+    );
+    let (status, view) = act(json!({"action": "push"})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["panel"]["upstream"]["name"], "backup/main", "{view}");
+    assert_eq!(git_out(&remote, &["rev-parse", "refs/heads/main"]), pushed);
+
     let (_, events) = harness
         .request("GET", "/api/v1/projects/gt/events", None)
         .await;
