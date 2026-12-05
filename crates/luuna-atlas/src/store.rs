@@ -24,7 +24,7 @@ pub type Record = Object;
 pub const ARCHIVE_BANNER: &str =
     "# ARCHIVED — not for active use. Run `lu memory restore <id>` to revive.";
 
-/// How long [`with_file_lock`] waits for a lock before giving up (ADR 0090).
+/// How long [`with_file_lock`] waits for a lock before giving up (ADR 0093).
 pub const LOCK_TIMEOUT: Duration = luuna_fs::lock::TIMEOUT;
 /// How often [`with_file_lock`] retries a held lock, before jitter.
 pub const LOCK_RETRY: Duration = luuna_fs::lock::RETRY;
@@ -186,7 +186,7 @@ pub fn write_archive(path: &Path, records: &[Record]) -> Result<()> {
 
 /// Runs `f` while holding the advisory lock `<path>.lock`, and removes the lock afterwards.
 ///
-/// The lock is the shared protocol of every store (`luuna-fs`, ADR 0090): created
+/// The lock is the shared protocol of every store (`luuna-fs`, ADR 0093): created
 /// exclusively, waited for up to 30 s, and a lock left by a dead process (older than 30 s)
 /// is reclaimed under an operating-system guard, so two writers never both reclaim it. On
 /// timeout the call fails with the Go tool's message. The lock is removed when `f`
@@ -287,7 +287,7 @@ fn path_error(op: &'static str, path: &Path, source: io::Error) -> AtlasError {
     }
 }
 
-/// Replaces `path` atomically with the shared writer (`luuna-fs`, ADR 0090): a synced
+/// Replaces `path` atomically with the shared writer (`luuna-fs`, ADR 0093): a synced
 /// `<path>.tmp.<16 hex>` renamed over it, keeping the old file's permission bits. The
 /// temporary file is removed on failure.
 pub(crate) fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {

@@ -37,7 +37,7 @@ SOFTWARE.
 
 ## Suspected Go defects copied on purpose
 
-The port copies the Go tool exactly, including the behaviour below, which looks like a defect. Each is listed for a later fix in Go and Rust together, except SD3, SD18 and SD26, which [ADR 0090](../../docs/decisions/0090-one-lock-and-atomic-write-for-every-store.md) changed in Rust: atomic replace now syncs, the lock retry uses real jitter, and a permission error creating the lock fails at once. Paths are relative to the reference clone.
+The port copies the Go tool exactly, including the behaviour below, which looks like a defect. Each is listed for a later fix in Go and Rust together, except SD3, SD18 and SD26, which [ADR 0093](../../docs/decisions/0093-one-lock-and-atomic-write-for-every-store.md) changed in Rust: atomic replace now syncs, the lock retry uses real jitter, and a permission error creating the lock fails at once. Paths are relative to the reference clone.
 
 | Id | Behaviour | Evidence | Ported in |
 | --- | --- | --- | --- |

@@ -194,7 +194,7 @@ pub fn check_lossless_rewrite(
     }
     Ok(())
 }
-/// Replaces a config file atomically with the shared writer (ADR 0090): a new file gets
+/// Replaces a config file atomically with the shared writer (ADR 0093): a new file gets
 /// mode 0600, as Go's config set/unset did with CreateTemp.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     store::write_file_atomic(path, data)

@@ -1,6 +1,6 @@
 [package]
 name = "luuna-fs"
-description = "One lock-file protocol and one atomic write for every .luuna store (ADR 0090)"
+description = "One lock-file protocol and one atomic write for every .luuna store (ADR 0093)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

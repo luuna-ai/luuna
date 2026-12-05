@@ -1,4 +1,4 @@
-//! The file primitives shared by every `.luuna/` store (ADR 0090): Missions
+//! The file primitives shared by every `.luuna/` store (ADR 0093): Missions
 //! tickets, Atlas memory, Beacon prompts and artifacts, and Intent.
 //!
 //! - [`lock`]: the `<file>.lock` protocol. A lock file is created exclusively;

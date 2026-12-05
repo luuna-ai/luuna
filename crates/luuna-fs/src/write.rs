@@ -1,4 +1,4 @@
-//! Replacing a store file atomically (ADR 0090).
+//! Replacing a store file atomically (ADR 0093).
 //!
 //! [`write_atomic`] writes `<name>.tmp.<16 hex>` in the target's folder,
 //! created exclusively with mode 0600, gives it the old file's permission

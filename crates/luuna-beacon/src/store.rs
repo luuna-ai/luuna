@@ -5,7 +5,7 @@
 //!   after trimming white space are skipped; the first line that does not
 //!   decode fails the whole read with its 1-based line number.
 //! - Appending takes the sibling lock `<file>.lock` with the protocol every
-//!   `.luuna/` store shares (`luuna-fs`, ADR 0090): created exclusively
+//!   `.luuna/` store shares (`luuna-fs`, ADR 0093): created exclusively
 //!   (mode 0600), waited for up to 30 s, and a lock left by a dead process
 //!   (older than 30 s) reclaimed under an operating-system guard. Under the
 //!   lock the whole file is rewritten as its existing bytes, the new line and

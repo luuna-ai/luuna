@@ -1,4 +1,4 @@
-# ADR 0090: One lock protocol and one atomic write for every `.luuna/` store
+# ADR 0093: One lock protocol and one atomic write for every `.luuna/` store
 
 Date: 2026-12-05. Status: accepted. A review of the repository found the store lock and atomic-write code copied five to seven times across Missions, Atlas, Beacon and Intent, with a lost-write race in two copies and an endless loop in a third (review findings 19 and 9). The owner asked for the findings to be fixed. This record amends the store notes of [ADR 0044](0044-one-repository-and-agent-shipping.md)'s ports, which copied each Go or TypeScript tool's protocol exactly, and changes Missions' recorded upstream behaviours SD3, SD18 and SD26.
 

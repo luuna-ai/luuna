@@ -9,9 +9,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-/// A lock older than this was left by a dead process (ADR 0090).
+/// A lock older than this was left by a dead process (ADR 0093).
 pub const LOCK_STALE_MS: u64 = luuna_fs::lock::STALE_AFTER.as_millis() as u64;
-/// How long a taker waits for a held lock (ADR 0090).
+/// How long a taker waits for a held lock (ADR 0093).
 pub const LOCK_TIMEOUT_MS: u64 = luuna_fs::lock::TIMEOUT.as_millis() as u64;
 
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +38,7 @@ fn io_error(error: impl ToString) -> RootsError {
 }
 
 /// Runs `action` while holding `<file>.lock`, with the lock protocol every
-/// `.luuna/` store shares (`luuna-fs`, ADR 0090). The folder is created
+/// `.luuna/` store shares (`luuna-fs`, ADR 0093). The folder is created
 /// first. The lock is removed when `action` returns, fails or panics.
 pub fn with_lock<T, F>(file: impl AsRef<Path>, action: F, options: LockOptions) -> RootsResult<T>
 where
@@ -62,7 +62,7 @@ where
     action()
 }
 
-/// Write via the shared atomic writer (ADR 0090), so readers never observe a
+/// Write via the shared atomic writer (ADR 0093), so readers never observe a
 /// partial JSONL/YAML file. The folder is created first.
 pub fn atomic_write(file: impl AsRef<Path>, content: &str) -> RootsResult<()> {
     let file = file.as_ref();

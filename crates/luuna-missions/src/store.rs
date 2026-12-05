@@ -18,7 +18,7 @@
 //!   missing final newline, appends the record and replaces the file, so it
 //!   keeps every existing line byte for byte.
 //! - Atomic replace and the lock protocol are the shared ones of every
-//!   `.luuna/` store, in the `luuna-fs` crate (ADR 0090): a replace writes
+//!   `.luuna/` store, in the `luuna-fs` crate (ADR 0093): a replace writes
 //!   `<file>.tmp.<16 hex>` (mode 0600, or the old file's permission bits),
 //!   syncs it and renames it over the file; a lock is `<file>.lock`, created
 //!   exclusively, empty and removed on release, taken within 30 s, and a lock
@@ -126,7 +126,7 @@ impl Store {
     }
 
     /// Takes the lock of `file`: `<file>.lock` created exclusively, waiting
-    /// up to 30 s and reclaiming a lock older than 30 s (ADR 0090).
+    /// up to 30 s and reclaiming a lock older than 30 s (ADR 0093).
     /// The lock is released when the returned guard is dropped. Go takes
     /// `plans.jsonl` before `issues.jsonl` when it needs both.
     pub fn lock(&self, file: DataFile) -> Result<StoreLock> {
@@ -244,13 +244,13 @@ pub(crate) fn trim_space(mut bytes: &[u8]) -> &[u8] {
 }
 
 /// Replaces `path` atomically through the shared `luuna-fs` writer
-/// (ADR 0090).
+/// (ADR 0093).
 pub(crate) fn atomic_replace(path: &Path, content: &[u8]) -> Result<()> {
     luuna_fs::write_atomic(path, content)
         .map_err(|error| Error::io(error.step.verb(), error.path, error.source))
 }
 
-/// Takes the lock of `data_path` with the shared protocol (ADR 0090).
+/// Takes the lock of `data_path` with the shared protocol (ADR 0093).
 fn acquire(data_path: &Path, options: luuna_fs::LockOptions) -> Result<StoreLock> {
     luuna_fs::acquire_with(data_path, options).map_err(|error| match error {
         luuna_fs::LockError::Timeout { .. } => Error::LockTimeout {
@@ -515,7 +515,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_store_folder_that_cannot_be_written_fails_instead_of_spinning() {
-        // SD26, fixed by ADR 0090: Go retried at once, forever.
+        // SD26, fixed by ADR 0093: Go retried at once, forever.
         use std::os::unix::fs::PermissionsExt;
         let (dir, store) = store();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();

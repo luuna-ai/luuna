@@ -763,7 +763,7 @@ fn lock_files_are_shared_with_go() {
 
     // Waiting for a fresh lock held by someone else is no longer compared
     // with Go: the library waits 30 s, not 5 s, with the protocol every
-    // store shares (ADR 0090). `src/store.rs` tests the wait and its message.
+    // store shares (ADR 0093). `src/store.rs` tests the wait and its message.
 
     // Alternating on one store leaves no lock behind.
     let shared = Shared::new();

@@ -1,4 +1,4 @@
-//! The `<file>.lock` protocol shared by every store (ADR 0090).
+//! The `<file>.lock` protocol shared by every store (ADR 0093).
 //!
 //! - A lock for `path` is the empty file `<path>.lock`, created exclusively
 //!   (mode 0600 on Unix). Dropping the [`FileLock`] removes it.
