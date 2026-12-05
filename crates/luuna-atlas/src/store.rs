@@ -6,14 +6,10 @@
 //! `AppendRecord`, `WriteRecords`, `WriteFileAtomic`, `RenameReplacing`, `WithFileLock`,
 //! `ResolveRecordID`) and of `ReadArchive` and `WriteArchive` in `retention.go`.
 
-use std::collections::hash_map::RandomState;
-use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::hash::{BuildHasher, Hash, Hasher};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -28,12 +24,12 @@ pub type Record = Object;
 pub const ARCHIVE_BANNER: &str =
     "# ARCHIVED — not for active use. Run `lu memory restore <id>` to revive.";
 
-/// How long [`with_file_lock`] waits for a lock before giving up.
-pub const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often [`with_file_lock`] retries a held lock.
-pub const LOCK_RETRY: Duration = Duration::from_millis(50);
-/// A lock file older than this is treated as left behind and removed.
-pub const LOCK_STALE_AFTER: Duration = Duration::from_secs(30);
+/// How long [`with_file_lock`] waits for a lock before giving up (ADR 0093).
+pub const LOCK_TIMEOUT: Duration = luuna_fs::lock::TIMEOUT;
+/// How often [`with_file_lock`] retries a held lock, before jitter.
+pub const LOCK_RETRY: Duration = luuna_fs::lock::RETRY;
+/// A lock file older than this was left by a dead process and is reclaimed.
+pub const LOCK_STALE_AFTER: Duration = luuna_fs::lock::STALE_AFTER;
 
 /// Reads the records of an expertise file. A missing file reads as no records. Unknown
 /// record types are refused unless `allow_unknown` is set.
@@ -190,10 +186,11 @@ pub fn write_archive(path: &Path, records: &[Record]) -> Result<()> {
 
 /// Runs `f` while holding the advisory lock `<path>.lock`, and removes the lock afterwards.
 ///
-/// The lock file is created exclusively. While another holder has it, the call retries
-/// every 50 ms; a lock file whose modification time is more than 30 s old is removed and
-/// the call tries again at once; after 5 s it fails with the Go tool's message. The lock
-/// is removed when `f` returns, fails or panics. It is not reentrant.
+/// The lock is the shared protocol of every store (`luuna-fs`, ADR 0093): created
+/// exclusively, waited for up to 30 s, and a lock left by a dead process (older than 30 s)
+/// is reclaimed under an operating-system guard, so two writers never both reclaim it. On
+/// timeout the call fails with the Go tool's message. The lock is removed when `f`
+/// returns, fails or panics. It is not reentrant.
 pub fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     with_file_lock_timed(path, LOCK_TIMEOUT, LOCK_RETRY, LOCK_STALE_AFTER, f)
 }
@@ -205,47 +202,19 @@ fn with_file_lock_timed<T>(
     stale_after: Duration,
     f: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let lock = suffixed(path, ".lock");
-    let deadline = Instant::now() + timeout;
-    loop {
-        match OpenOptions::new().write(true).create_new(true).open(&lock) {
-            Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(path_error("open", &lock, source)),
-        }
-        if let Ok(metadata) = fs::symlink_metadata(&lock) {
-            let stale = metadata
-                .modified()
-                .ok()
-                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                .is_some_and(|age| age > stale_after);
-            if stale {
-                // As in the Go tool: a failed removal is ignored and the loop goes on
-                // without checking the deadline.
-                let _ = fs::remove_file(&lock);
-                continue;
-            }
-        }
-        if Instant::now() > deadline {
-            return Err(AtlasError::Message(format!(
-                "Timed out waiting for lock on {}. If no other lu memory process is running, delete the lock file manually.",
-                lock.display()
-            )));
-        }
-        std::thread::sleep(retry);
-    }
-    let _guard = LockGuard(lock);
+    let options = luuna_fs::LockOptions {
+        timeout,
+        retry,
+        stale_after,
+    };
+    let _lock = luuna_fs::acquire_with(path, options).map_err(|error| match error {
+        luuna_fs::LockError::Timeout { lock } => AtlasError::Message(format!(
+            "Timed out waiting for lock on {}. If no other lu memory process is running, delete the lock file manually.",
+            lock.display()
+        )),
+        luuna_fs::LockError::Io { lock, source } => path_error("open", &lock, source),
+    })?;
     f()
-}
-
-/// Removes the lock file when dropped, so that a failing or panicking closure still
-/// releases the lock (the Go tool's `defer os.Remove(lock)`).
-struct LockGuard(PathBuf);
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 /// The Go tool's deterministic id for `record`: `mx-` and the first six hex digits of the
@@ -318,78 +287,18 @@ fn path_error(op: &'static str, path: &Path, source: io::Error) -> AtlasError {
     }
 }
 
-/// `path` with `suffix` appended to its last component.
-fn suffixed(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = OsString::from(path.as_os_str());
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// Sixteen hex digits that differ between calls, from std only: a randomly keyed
-/// `RandomState` hash of the time, the process id and a per-process counter.
-fn temp_suffix() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut hasher = RandomState::new().build_hasher();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    std::process::id().hash(&mut hasher);
-    COUNTER.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
-}
-
-/// Writes `data` to `<path>.tmp.<16 hex>` and renames it over `path`. If the rename fails
-/// the temporary file is removed. As in the Go tool, a failed write of the temporary file
-/// returns at once, and nothing is synced to disk.
+/// Replaces `path` atomically with the shared writer (`luuna-fs`, ADR 0093): a synced
+/// `<path>.tmp.<16 hex>` renamed over it, keeping the old file's permission bits. The
+/// temporary file is removed on failure.
 pub(crate) fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = suffixed(path, &format!(".tmp.{}", temp_suffix()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)
-        .map_err(|source| path_error("open", &tmp, source))?;
-    file.write_all(data)
-        .map_err(|source| path_error("write", &tmp, source))?;
-    drop(file);
-    if let Err(source) = rename_replacing(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(AtlasError::Rename {
-            from: tmp,
-            to: path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// `fs::rename`, retried on Windows up to 20 attempts while the target is in use, with a
-/// delay of 5 ms doubled per attempt and capped at 100 ms (store.go:144-162).
-pub(crate) fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    let mut attempt: u32 = 1;
-    loop {
-        let error = match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        };
-        if !cfg!(windows) || attempt >= 20 {
-            return Err(error);
-        }
-        let text = error.to_string().to_lowercase();
-        if error.kind() != io::ErrorKind::PermissionDenied
-            && !text.contains("used by another process")
-            && !text.contains("access is denied")
-        {
-            return Err(error);
-        }
-        let delay = Duration::from_millis(5)
-            .saturating_mul(1 << attempt.min(31))
-            .min(Duration::from_millis(100));
-        std::thread::sleep(delay);
-        attempt += 1;
-    }
+    luuna_fs::write_atomic(path, data).map_err(|error| match error.step {
+        luuna_fs::WriteStep::Rename => AtlasError::Rename {
+            from: error.path,
+            to: error.target,
+            source: error.source,
+        },
+        step => path_error(step.verb(), &error.path, error.source),
+    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -678,6 +587,7 @@ impl Diagnostic<'_> {
 mod tests {
     use super::*;
     use crate::json::parse;
+    use std::time::{Instant, SystemTime};
 
     fn registry() -> Registry {
         Registry::from_config(None).unwrap()
@@ -797,15 +707,6 @@ mod tests {
             "{:?}",
             leftovers(dir.path())
         );
-        // The suffix is sixteen lowercase hex digits and differs between calls.
-        let (a, b) = (temp_suffix(), temp_suffix());
-        assert_ne!(a, b);
-        for s in [a, b] {
-            assert_eq!(s.len(), 16);
-            assert!(s
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
-        }
     }
 
     #[test]
@@ -813,7 +714,7 @@ mod tests {
         assert_eq!(
             (LOCK_TIMEOUT, LOCK_RETRY, LOCK_STALE_AFTER),
             (
-                Duration::from_secs(5),
+                Duration::from_secs(30),
                 Duration::from_millis(50),
                 Duration::from_secs(30)
             )

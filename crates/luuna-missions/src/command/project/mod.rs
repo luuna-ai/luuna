@@ -14,7 +14,6 @@ mod migrate_beads;
 mod onboard;
 mod prime;
 mod setup;
-mod stale_lock;
 mod sync;
 mod template_record;
 mod tpl;

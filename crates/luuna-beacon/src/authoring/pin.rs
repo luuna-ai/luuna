@@ -90,6 +90,7 @@ impl Beacon {
             return Err(E::ExpectedNameAtVersion.into());
         }
         let path = self.prompts_path()?;
+        let lock = store::acquire(&path)?;
         let bytes = match fs::File::open(&path) {
             Ok(mut file) => {
                 let mut bytes = Vec::new();
@@ -142,7 +143,7 @@ impl Beacon {
         prompt.pinned = pinned;
         prompt.version = prompt.version.wrapping_add(1);
         prompt.updated_at = self.now_text();
-        store::append_jsonl(&path, &prompt)?;
+        store::append_jsonl(&lock, &path, &prompt)?;
         Ok(prompt)
     }
 }

@@ -4,12 +4,7 @@ use crate::{
     json::{self, Value},
     store, yaml, AtlasError, Result,
 };
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, path::Path};
 fn refuse(path: &Path, reason: &str) -> AtlasError {
     AtlasError::Message(format!(
         "Refusing to rewrite {}: {reason}. The file is unchanged.",
@@ -199,81 +194,22 @@ pub fn check_lossless_rewrite(
     }
     Ok(())
 }
-/// Go config set/unset uses CreateTemp (0600), unlike WriteConfig's truncate.
+/// Replaces a config file atomically with the shared writer (ADR 0093): a new file gets
+/// mode 0600, as Go's config set/unset did with CreateTemp.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    write_atomic_with_suffix(path, data, || {
-        format!(
-            "{}{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        )
-    })
-}
-fn write_atomic_with_suffix(
-    path: &Path,
-    data: &[u8],
-    mut suffix: impl FnMut() -> String,
-) -> Result<()> {
-    struct Temp(std::path::PathBuf);
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut sequence = 0;
-    loop {
-        let temporary = path.with_file_name(format!("{name}.tmp.{}", suffix()));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = match options.open(&temporary) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && sequence < 10000 => {
-                sequence += 1;
-                continue;
-            }
-            Err(error) => return Err(path_error("open", &temporary, error)),
-        };
-        let temp = Temp(temporary);
-        file.write_all(data)
-            .map_err(|e| path_error("write", &temp.0, e))?;
-        drop(file);
-        store::rename_replacing(&temp.0, path).map_err(|source| AtlasError::Rename {
-            from: temp.0.clone(),
-            to: path.to_path_buf(),
-            source,
-        })?;
-        return Ok(());
-    }
+    store::write_file_atomic(path, data)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn atomic_temp_collision_keeps_the_preexisting_file() {
+    fn a_new_config_is_written_with_mode_0600() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("config.yaml");
-        let occupied = dir.path().join("config.yaml.tmp.occupied");
-        fs::write(&occupied, b"held user data").unwrap();
-        let mut first = true;
-        write_atomic_with_suffix(&target, b"version: '1'\n", || {
-            if std::mem::take(&mut first) {
-                "occupied".into()
-            } else {
-                "fresh".into()
-            }
-        })
-        .unwrap();
-        assert_eq!(fs::read(&occupied).unwrap(), b"held user data");
+        write_atomic(&target, b"version: '1'\n").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"version: '1'\n");
-        assert!(!dir.path().join("config.yaml.tmp.fresh").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

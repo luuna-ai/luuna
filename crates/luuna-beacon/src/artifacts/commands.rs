@@ -69,7 +69,25 @@ impl Beacon {
     fn artifact_records(&self) -> Result<(PathBuf, Vec<Artifact>), BeaconError> {
         self.migrate_legacy()?;
         let path = paths::artifacts_file(self.project_root());
-        let records = store::read_jsonl::<Artifact>(&path)?;
+        let records = Self::verified_artifacts(&path)?;
+        Ok((path, records))
+    }
+
+    /// [`Self::artifact_records`] read under the artifacts file's lock, for
+    /// import and update, which append a version derived from them: two
+    /// writers can then never both store the same new version number.
+    fn artifact_records_locked(
+        &self,
+    ) -> Result<(store::Lock, PathBuf, Vec<Artifact>), BeaconError> {
+        self.migrate_legacy()?;
+        let path = paths::artifacts_file(self.project_root());
+        let lock = store::acquire(&path)?;
+        let records = Self::verified_artifacts(&path)?;
+        Ok((lock, path, records))
+    }
+
+    fn verified_artifacts(path: &Path) -> Result<Vec<Artifact>, BeaconError> {
+        let records = store::read_jsonl::<Artifact>(path)?;
         let mut seen: HashMap<(&str, &str, i64), &str> = HashMap::new();
         for record in &records {
             if let Err(cause) = snapshot::verify(record) {
@@ -94,7 +112,7 @@ impl Beacon {
             }
             seen.insert(key, record.sha256.as_str());
         }
-        Ok((path, records))
+        Ok(records)
     }
 
     /// The prologue alone, for a subcommand the caller does not know.
@@ -107,6 +125,7 @@ impl Beacon {
     /// appended with the first id kept.
     fn artifact_store_version(
         &self,
+        lock: &store::Lock,
         path: &Path,
         records: &[Artifact],
         kind: ArtifactKind,
@@ -129,7 +148,7 @@ impl Beacon {
             }
             next.id = previous.id.clone();
         }
-        store::append_jsonl(path, &next)?;
+        store::append_jsonl(lock, path, &next)?;
         Ok(next)
     }
 
@@ -140,14 +159,14 @@ impl Beacon {
         source: Option<&Path>,
         name: &str,
     ) -> Result<Artifact, BeaconError> {
-        let (path, records) = self.artifact_records()?;
+        let (lock, path, records) = self.artifact_records_locked()?;
         let Some(source) = source else {
             return Err(ArtifactsError::SourcePathRequired.into());
         };
         if name.is_empty() {
             return Err(ArtifactsError::NameRequired.into());
         }
-        self.artifact_store_version(&path, &records, kind, name, source)
+        self.artifact_store_version(&lock, &path, &records, kind, name, source)
     }
 
     /// `<kind> update <name> <source>`.
@@ -157,11 +176,11 @@ impl Beacon {
         name: Option<&str>,
         source: Option<&Path>,
     ) -> Result<Artifact, BeaconError> {
-        let (path, records) = self.artifact_records()?;
+        let (lock, path, records) = self.artifact_records_locked()?;
         let (Some(name), Some(source)) = (name, source) else {
             return Err(ArtifactsError::NameAndSourceRequired.into());
         };
-        self.artifact_store_version(&path, &records, kind, name, source)
+        self.artifact_store_version(&lock, &path, &records, kind, name, source)
     }
 
     /// `<kind> list`: the latest version of each name, sorted by name.
@@ -309,5 +328,48 @@ mod tests {
     #[test]
     fn next_version_wraps_instead_of_panicking() {
         assert_eq!(i64::MAX.wrapping_add(1), i64::MIN);
+    }
+
+    #[test]
+    fn concurrent_updates_never_store_one_version_twice() {
+        // Finding 7: the next version is read under the lock, so parallel
+        // updates of one artifact get distinct versions and the store stays
+        // readable.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let beacon = Beacon::open(&root).unwrap();
+        beacon.init().unwrap();
+        let sources: Vec<_> = (0..6)
+            .map(|n| {
+                let source = root.join(format!("src{n}"));
+                std::fs::create_dir_all(&source).unwrap();
+                std::fs::write(
+                    source.join("SKILL.md"),
+                    format!("---\nname: demo\ndescription: version {n}\n---\nBody {n}\n"),
+                )
+                .unwrap();
+                source
+            })
+            .collect();
+        beacon
+            .artifact_import(ArtifactKind::Skill, Some(&sources[0]), "demo")
+            .unwrap();
+        let writers: Vec<_> = sources[1..]
+            .iter()
+            .cloned()
+            .map(|source| {
+                let beacon = beacon.clone();
+                std::thread::spawn(move || {
+                    beacon
+                        .artifact_update(ArtifactKind::Skill, Some("demo"), Some(&source))
+                        .unwrap()
+                        .version
+                })
+            })
+            .collect();
+        let mut versions: Vec<i64> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        versions.sort_unstable();
+        assert_eq!(versions, vec![2, 3, 4, 5, 6]);
+        beacon.artifact_store_check().unwrap();
     }
 }

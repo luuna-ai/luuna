@@ -1019,6 +1019,7 @@ dependencies = [
  "chrono",
  "granit-parser",
  "libc",
+ "luuna-fs",
  "luuna-process",
  "sha2",
  "tempfile",
@@ -1030,6 +1031,7 @@ name = "luuna-beacon"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "luuna-fs",
  "luuna-process",
  "regex",
  "serde",
@@ -1110,6 +1112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "luuna-fs"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "luuna-git"
 version = "0.1.0"
 dependencies = [
@@ -1126,6 +1135,7 @@ dependencies = [
 name = "luuna-intent"
 version = "0.1.0"
 dependencies = [
+ "luuna-fs",
  "rand",
  "serde",
  "serde_json",
@@ -1150,6 +1160,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "libc",
+ "luuna-fs",
  "serde",
  "serde_json",
  "tempfile",

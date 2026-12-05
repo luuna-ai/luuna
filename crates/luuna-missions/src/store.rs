@@ -17,36 +17,25 @@
 //!   were skipped on read are dropped (SD2). Appending reads the file, adds a
 //!   missing final newline, appends the record and replaces the file, so it
 //!   keeps every existing line byte for byte.
-//! - An atomic replace writes `<file>.tmp.<random>` in the same directory,
-//!   gives it the old file's permission bits (a file that did not exist keeps
-//!   the temporary file's 0600, SD3), and renames it over the file, without
-//!   fsync (SD3).
-//! - A lock is `<file>.lock`, created exclusively, empty, mode 0600, and
-//!   removed on release. A taker retries every 100 ms (plus at most 65.5 µs
-//!   of jitter, SD18) for up to 30 s, and reclaims a lock older than 30 s by
-//!   renaming it to `<file>.lock.stale.<16 hex>` and removing that only if it
-//!   is still the same file with the same modification time.
+//! - Atomic replace and the lock protocol are the shared ones of every
+//!   `.luuna/` store, in the `luuna-fs` crate (ADR 0093): a replace writes
+//!   `<file>.tmp.<16 hex>` (mode 0600, or the old file's permission bits),
+//!   syncs it and renames it over the file; a lock is `<file>.lock`, created
+//!   exclusively, empty and removed on release, taken within 30 s, and a lock
+//!   older than 30 s is reclaimed under an operating-system guard. These
+//!   replace Go's protocol where it was defective (SD3, SD18, SD26 in
+//!   `UPSTREAM.md`); the files stay compatible with it.
 //!
 //! Discovery follows Go's `FindDir` (see [`Store::discover`]).
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::{self, ProcessEnv};
 use crate::error::{Error, Result};
-use crate::model::{self, Ticket};
-
-/// A lock older than this is stale and may be reclaimed (`lockStale`).
-const LOCK_STALE: Duration = Duration::from_secs(30);
-/// How long a taker waits for a lock (`lockTimeout`).
-const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
-/// The pause between attempts, before jitter (`lockRetry`).
-const LOCK_RETRY: Duration = Duration::from_millis(100);
+use crate::model::Ticket;
 
 /// A data file of the store, each guarded by its own `<file>.lock`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,34 +125,17 @@ impl Store {
         append_record(&self.path(DataFile::Issues), ticket)
     }
 
-    /// Takes the lock of `file` with Go's protocol: `<file>.lock` created
-    /// exclusively, waiting up to 30 s and reclaiming a lock older than 30 s.
+    /// Takes the lock of `file`: `<file>.lock` created exclusively, waiting
+    /// up to 30 s and reclaiming a lock older than 30 s (ADR 0093).
     /// The lock is released when the returned guard is dropped. Go takes
     /// `plans.jsonl` before `issues.jsonl` when it needs both.
     pub fn lock(&self, file: DataFile) -> Result<StoreLock> {
-        acquire(&self.path(file), LOCK_TIMEOUT)
+        acquire(&self.path(file), luuna_fs::LockOptions::default())
     }
 }
 
 /// A held store lock; dropping it removes the lock file.
-#[derive(Debug)]
-pub struct StoreLock {
-    path: PathBuf,
-}
-
-impl StoreLock {
-    /// The lock file.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for StoreLock {
-    fn drop(&mut self) {
-        // Go ignores the result of removing its lock, too.
-        let _ = fs::remove_file(&self.path);
-    }
-}
+pub type StoreLock = luuna_fs::FileLock;
 
 /// A record kind stored one JSON object per line.
 pub(crate) trait Record: Sized {
@@ -271,192 +243,28 @@ pub(crate) fn trim_space(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-/// Removes a path when dropped (Go's deferred `os.Remove(tmpPath)`).
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Go's `atomicReplace`: a temporary file in the same directory, the old
-/// file's permission bits, and a rename over the file, with no fsync (SD3).
+/// Replaces `path` atomically through the shared `luuna-fs` writer
+/// (ADR 0093).
 pub(crate) fn atomic_replace(path: &Path, content: &[u8]) -> Result<()> {
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let previous = match fs::metadata(path) {
-        Ok(meta) => Some(meta),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(Error::io("stat", path, error)),
-    };
-    let base = path.file_name().unwrap_or_default();
-    let (tmp_path, mut file) = create_temp(dir, base)?;
-    let _cleanup = RemoveOnDrop(tmp_path.clone());
-    file.write_all(content)
-        .map_err(|error| Error::io("write", &tmp_path, error))?;
-    if let Some(previous) = previous {
-        file.set_permissions(permission_bits(&previous))
-            .map_err(|error| Error::io("chmod", &tmp_path, error))?;
-    }
-    drop(file);
-    fs::rename(&tmp_path, path).map_err(|error| Error::io("rename", &tmp_path, error))
+    luuna_fs::write_atomic(path, content)
+        .map_err(|error| Error::io(error.step.verb(), error.path, error.source))
 }
 
-#[cfg(unix)]
-fn permission_bits(meta: &fs::Metadata) -> fs::Permissions {
-    use std::os::unix::fs::PermissionsExt;
-    fs::Permissions::from_mode(meta.permissions().mode() & 0o777)
-}
-
-#[cfg(not(unix))]
-fn permission_bits(meta: &fs::Metadata) -> fs::Permissions {
-    meta.permissions()
-}
-
-/// Go's `os.CreateTemp(dir, base + ".tmp.*")`: a random decimal number in
-/// place of `*`, created exclusively with mode 0600, up to 10000 attempts.
-fn create_temp(dir: &Path, base: &std::ffi::OsStr) -> Result<(PathBuf, fs::File)> {
-    let mut last = None;
-    for _ in 0..10_000 {
-        let mut random = [0; 4];
-        model::random_bytes(&mut random);
-        let mut name = OsString::from(base);
-        name.push(format!(".tmp.{}", u32::from_be_bytes(random)));
-        let path = dir.join(name);
-        match create_exclusive(&path, true) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                last = Some((path, error))
-            }
-            Err(error) => return Err(Error::io("create", path, error)),
-        }
-    }
-    let (path, error) = last.expect("at least one attempt was made");
-    Err(Error::io("create", path, error))
-}
-
-/// Opens `path` with `O_CREATE|O_EXCL` and mode 0600.
-fn create_exclusive(path: &Path, read: bool) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(read).write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// `<data_path>.lock`.
-fn lock_path(data_path: &Path) -> PathBuf {
-    let mut name = data_path.as_os_str().to_owned();
-    name.push(".lock");
-    PathBuf::from(name)
-}
-
-/// Go's `WithLock` up to the call of its function.
-fn acquire(data_path: &Path, timeout: Duration) -> Result<StoreLock> {
-    let lock = lock_path(data_path);
-    let deadline = Instant::now() + timeout;
-    loop {
-        match create_exclusive(&lock, false) {
-            Ok(file) => {
-                drop(file);
-                return Ok(StoreLock { path: lock });
-            }
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                // Windows may deny access to an existing exclusive lock; that
-                // is contention only while the lock path exists.
-                if let Err(stat) = fs::symlink_metadata(&lock) {
-                    if stat.kind() == io::ErrorKind::NotFound
-                        && error.kind() == io::ErrorKind::PermissionDenied
-                    {
-                        continue;
-                    }
-                    return Err(Error::io("open", &lock, error));
-                }
-            }
-            Err(_) => {}
-        }
-        if let Ok(meta) = fs::metadata(&lock) {
-            let age = meta
-                .modified()
-                .ok()
-                .and_then(|modified| SystemTime::now().duration_since(modified).ok());
-            if age.is_some_and(|age| age > LOCK_STALE) {
-                reclaim_stale_lock(&lock, &meta);
-                continue;
-            }
-        }
-        if Instant::now() > deadline {
-            return Err(Error::LockTimeout {
-                data_path: data_path.to_path_buf(),
-            });
-        }
-        thread::sleep(LOCK_RETRY + jitter());
-    }
-}
-
-/// Go's `randomJitter(lockRetry)`: two random bytes taken as nanoseconds,
-/// so at most 65.535 µs rather than up to 100 ms (SD18).
-fn jitter() -> Duration {
-    let mut random = [0; 2];
-    model::random_bytes(&mut random);
-    let nanos = u64::from(u16::from_be_bytes(random));
-    Duration::from_nanos(nanos % LOCK_RETRY.as_nanos() as u64)
-}
-
-/// `<lock>.stale.<16 hex>` from 8 random bytes.
-fn stale_sidecar(lock: &Path) -> PathBuf {
-    let mut random = [0; 8];
-    model::random_bytes(&mut random);
-    let mut name = lock.as_os_str().to_owned();
-    name.push(".stale.");
-    name.push(model::hex(&random));
-    PathBuf::from(name)
-}
-
-/// Go's `ReclaimStaleLock`: moves the lock aside and removes it only if it is
-/// the entry that was observed; otherwise moves it back.
-fn reclaim_stale_lock(lock: &Path, observed: &fs::Metadata) -> bool {
-    reclaim_into(lock, observed, &stale_sidecar(lock))
-}
-
-fn reclaim_into(lock: &Path, observed: &fs::Metadata, sidecar: &Path) -> bool {
-    if fs::rename(lock, sidecar).is_err() {
-        return false;
-    }
-    let moved = match fs::metadata(sidecar) {
-        Ok(meta) => meta,
-        Err(_) => {
-            let _ = fs::remove_file(sidecar);
-            return false;
-        }
-    };
-    if same_file(observed, &moved) && observed.modified().ok() == moved.modified().ok() {
-        return fs::remove_file(sidecar).is_ok();
-    }
-    if fs::rename(sidecar, lock).is_err() {
-        let _ = fs::remove_file(sidecar);
-    }
-    false
-}
-
-#[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-/// Go compares size and mode where a rename may change the file identity.
-#[cfg(not(unix))]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len() && a.permissions() == b.permissions()
+/// Takes the lock of `data_path` with the shared protocol (ADR 0093).
+fn acquire(data_path: &Path, options: luuna_fs::LockOptions) -> Result<StoreLock> {
+    luuna_fs::acquire_with(data_path, options).map_err(|error| match error {
+        luuna_fs::LockError::Timeout { .. } => Error::LockTimeout {
+            data_path: data_path.to_path_buf(),
+        },
+        luuna_fs::LockError::Io { lock, source } => Error::io("open", lock, source),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime};
 
     #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
@@ -625,6 +433,13 @@ mod tests {
         assert!(leftovers(dir.path()).is_empty());
     }
 
+    fn wait(timeout: Duration) -> luuna_fs::LockOptions {
+        luuna_fs::LockOptions {
+            timeout,
+            ..luuna_fs::LockOptions::default()
+        }
+    }
+
     #[test]
     fn a_lock_file_is_created_exclusively_empty_and_removed_on_release() {
         let (dir, store) = store();
@@ -634,7 +449,11 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(mode(lock.path()), 0o600);
         // Held: another taker times out with Go's message.
-        let error = acquire(&store.path(DataFile::Issues), Duration::from_millis(250)).unwrap_err();
+        let error = acquire(
+            &store.path(DataFile::Issues),
+            wait(Duration::from_millis(250)),
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             format!(
@@ -656,7 +475,7 @@ mod tests {
         let (_dir, store) = store();
         let lock = store.lock(DataFile::Issues).unwrap();
         let data = store.path(DataFile::Issues);
-        let waiter = thread::spawn(move || acquire(&data, Duration::from_secs(10)).map(drop));
+        let waiter = thread::spawn(move || acquire(&data, wait(Duration::from_secs(10))).map(drop));
         thread::sleep(Duration::from_millis(300));
         assert!(!waiter.is_finished());
         drop(lock);
@@ -666,8 +485,8 @@ mod tests {
     #[test]
     fn a_lock_older_than_30_s_is_reclaimed() {
         let (dir, store) = store();
-        let lock = lock_path(&store.path(DataFile::Issues));
-        create_exclusive(&lock, false).unwrap();
+        let lock = luuna_fs::lock_path(&store.path(DataFile::Issues));
+        fs::write(&lock, b"").unwrap();
         let file = fs::File::options().write(true).open(&lock).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(60))
             .unwrap();
@@ -683,46 +502,39 @@ mod tests {
     #[test]
     fn a_fresh_lock_is_not_reclaimed() {
         let (_dir, store) = store();
-        let lock = lock_path(&store.path(DataFile::Issues));
-        create_exclusive(&lock, false).unwrap();
-        assert!(acquire(&store.path(DataFile::Issues), Duration::from_millis(200)).is_err());
+        let lock = luuna_fs::lock_path(&store.path(DataFile::Issues));
+        fs::write(&lock, b"").unwrap();
+        assert!(acquire(
+            &store.path(DataFile::Issues),
+            wait(Duration::from_millis(200))
+        )
+        .is_err());
         assert!(lock.exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn reclaim_goes_through_a_stale_sidecar() {
+    fn a_store_folder_that_cannot_be_written_fails_instead_of_spinning() {
+        // SD26, fixed by ADR 0093: Go retried at once, forever.
+        use std::os::unix::fs::PermissionsExt;
         let (dir, store) = store();
-        let lock = lock_path(&store.path(DataFile::Issues));
-        let sidecar = stale_sidecar(&lock);
-        let name = sidecar.file_name().unwrap().to_string_lossy().into_owned();
-        let suffix = name.strip_prefix("issues.jsonl.lock.stale.").unwrap();
-        assert_eq!(suffix.len(), 16);
-        assert!(suffix
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-
-        // The observed lock is the one moved aside: it is removed.
-        create_exclusive(&lock, false).unwrap();
-        let observed = fs::metadata(&lock).unwrap();
-        assert!(reclaim_into(&lock, &observed, &sidecar));
-        assert!(!lock.exists() && !sidecar.exists());
-
-        // Another process's newer lock is moved back, not removed.
-        create_exclusive(&lock, false).unwrap();
-        let observed = fs::metadata(&lock).unwrap();
-        fs::remove_file(&lock).unwrap();
-        fs::write(&lock, b"newer").unwrap();
-        assert!(!reclaim_into(&lock, &observed, &sidecar));
-        assert_eq!(fs::read(&lock).unwrap(), b"newer");
-        assert!(!sidecar.exists());
-        fs::remove_file(&lock).unwrap();
-        assert!(leftovers(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn jitter_stays_below_66_microseconds() {
-        for _ in 0..100 {
-            assert!(jitter() < Duration::from_nanos(65_536));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = fs::write(dir.path().join("probe"), b"").is_ok();
+        if !writable {
+            let started = Instant::now();
+            let error = store.lock(DataFile::Issues).unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(
+                matches!(
+                    error,
+                    Error::Io {
+                        operation: "open",
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
         }
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

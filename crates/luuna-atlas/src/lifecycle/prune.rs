@@ -379,27 +379,16 @@ pub(crate) fn run(a: &mut Action<'_>, flags: &[(String, String)]) -> Result<()> 
             };
             if !dry && c.result.is_some() {
                 policy.preflight(&d, &rows, &mut c)?;
+                // Archive first, still under the live lock, so a failure
+                // leaves the records in both files, never in neither.
+                if !boolean(flags, "hard") {
+                    archive::append_to_archive(a, &archive::path(a, &d)?, &c.archived, "stale")?;
+                }
                 store::write_records(&path, &mut c.kept, &a.registry)?;
             }
             Ok(c)
         })?;
         if let Some(result) = c.result.take() {
-            if !dry && !boolean(flags, "hard") && !c.archived.is_empty() {
-                let path = archive::path(a, &d)?;
-                std::fs::create_dir_all(path.parent().unwrap()).map_err(|source| {
-                    crate::AtlasError::PathOp {
-                        op: "mkdir",
-                        path: path.parent().unwrap().into(),
-                        source,
-                    }
-                })?;
-                store::with_file_lock(&path, || {
-                    let mut rows = store::read_archive(&path, &a.registry)?;
-                    archive::preflight_archive(a, &path, &rows, &[])?;
-                    rows.extend(archive::stamp(&c.archived, "stale"));
-                    store::write_archive(&path, &rows)
-                })?;
-            }
             results.push(result);
             actions.extend(c.actions);
         }

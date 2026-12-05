@@ -761,18 +761,9 @@ fn lock_files_are_shared_with_go() {
         );
     }
 
-    // A fresh lock held by someone else: both wait out the 5 s timeout and
-    // fail with the same message, and the foreign lock is left alone.
-    let lock = ".luuna/beacon/prompts.jsonl.lock";
-    case.step(write_file(lock, b""));
-    let seen = case.step(create("b", &[("Task", "y")]));
-    assert_eq!(seen.code, 1);
-    assert_eq!(
-        seen.error.as_deref(),
-        Some("timeout acquiring lock on <root>/.luuna/beacon/prompts.jsonl after 5000ms")
-    );
-    assert!(case.go_root().join(lock).exists());
-    assert!(case.lib_root().join(lock).exists());
+    // Waiting for a fresh lock held by someone else is no longer compared
+    // with Go: the library waits 30 s, not 5 s, with the protocol every
+    // store shares (ADR 0093). `src/store.rs` tests the wait and its message.
 
     // Alternating on one store leaves no lock behind.
     let shared = Shared::new();

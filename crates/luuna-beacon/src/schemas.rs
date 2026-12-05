@@ -119,10 +119,19 @@ impl Beacon {
         Ok((path, records))
     }
 
+    /// [`Self::schema_records`] read under the schemas file's lock, for a
+    /// command that appends a record derived from them.
+    fn schema_records_locked(&self) -> Result<(store::Lock, PathBuf, Vec<Schema>), BeaconError> {
+        let path = self.schemas_path()?;
+        let lock = store::acquire(&path)?;
+        let records = store::read_jsonl(&path)?;
+        Ok((lock, path, records))
+    }
+
     /// Go's `schema create`. The id is `schema-<hex of the clock's
     /// nanoseconds>`.
     pub fn schema_create(&self, input: &CreateSchema) -> Result<Schema, BeaconError> {
-        let (path, records) = self.schema_records()?;
+        let (lock, path, records) = self.schema_records_locked()?;
         if input.name.is_empty() {
             return Err(BeaconError::NameRequired);
         }
@@ -157,7 +166,7 @@ impl Beacon {
             created_at: now.clone(),
             updated_at: now,
         };
-        store::append_jsonl(&path, &schema)?;
+        store::append_jsonl(&lock, &path, &schema)?;
         Ok(schema)
     }
 
@@ -181,7 +190,7 @@ impl Beacon {
     /// pattern (with Go's `regexp` grammar), then looks the schema up, and
     /// appends a new record of it with the rule added and `updatedAt` set.
     pub fn schema_rule_add(&self, schema: &str, rule: &Rule) -> Result<Schema, BeaconError> {
-        let (path, records) = self.schema_records()?;
+        let (lock, path, records) = self.schema_records_locked()?;
         if rule.section.is_empty() || rule.pattern.is_empty() || rule.message.is_empty() {
             return Err(BeaconError::RuleFieldsRequired);
         }
@@ -194,7 +203,7 @@ impl Beacon {
         };
         target.rules.push(rule.clone());
         target.updated_at = self.now_text();
-        store::append_jsonl(&path, &target)?;
+        store::append_jsonl(&lock, &path, &target)?;
         Ok(target)
     }
 

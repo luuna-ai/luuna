@@ -4,7 +4,7 @@ use crate::{
     error::{Error, Result},
     json,
 };
-use std::{collections::BTreeMap, fs, io::Write, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 pub(crate) fn command(message: impl Into<String>) -> Error {
     Error::Command {
         message: message.into(),
@@ -239,42 +239,7 @@ pub(crate) fn write_tree(dir: &Path, value: &V) -> Result<()> {
             bad_scalar(value, "").unwrap_or((false, "(root)".into(), content.trim_end().into()));
         return Err(command(format!("Refusing to write {}: the {} at {at} would be written as {text}, which reads back as a different value. Nothing was written.",path.display(),if key{"key"}else{"value"})));
     }
-    let metadata = fs::metadata(&path).ok();
-    let mut attempt = 0;
-    let (tmp, mut file) = loop {
-        let mut random = [0; 8];
-        crate::model::random_bytes(&mut random);
-        let suffix = crate::model::hex(&random);
-        let tmp = dir.join(format!("config.yaml.tmp.{suffix}"));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&tmp) {
-            Ok(file) => break (tmp, file),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 10 => {
-                attempt += 1;
-            }
-            Err(e) => return Err(Error::io("create", tmp, e)),
-        }
-    };
-    let result = (|| {
-        file.write_all(content.as_bytes())
-            .map_err(|e| Error::io("write", &tmp, e))?;
-        if let Some(m) = metadata {
-            file.set_permissions(m.permissions())
-                .map_err(|e| Error::io("chmod", &tmp, e))?;
-        }
-        drop(file);
-        fs::rename(&tmp, &path).map_err(|e| Error::io("rename", &path, e))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
+    crate::store::atomic_replace(&path, content.as_bytes())
 }
 
 #[cfg(test)]

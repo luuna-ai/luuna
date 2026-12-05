@@ -146,6 +146,34 @@ pub(crate) fn stamp(rows: &[Object], reason: &str) -> Vec<Object> {
         })
         .collect()
 }
+/// Appends `rows`, stamped with `reason`, to the archive file at `archive`
+/// under its lock. Every move out of a live file calls this while still
+/// holding the live file's lock and before rewriting the live file, so a
+/// failure or crash between the two writes leaves the records in both files
+/// (a harmless duplicate), never in neither. Locks are always taken live
+/// first, then archive.
+pub(crate) fn append_to_archive(
+    a: &Action<'_>,
+    archive: &Path,
+    rows: &[Object],
+    reason: &str,
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let parent = archive.parent().unwrap();
+    std::fs::create_dir_all(parent).map_err(|source| crate::AtlasError::PathOp {
+        op: "mkdir",
+        path: parent.to_owned(),
+        source,
+    })?;
+    store::with_file_lock(archive, || {
+        let mut existing = store::read_archive(archive, &a.registry)?;
+        preflight_archive(a, archive, &existing, &[])?;
+        existing.extend(stamp(rows, reason));
+        store::write_archive(archive, &existing)
+    })
+}
 pub(crate) fn archive(
     a: &mut Action<'_>,
     args: &[String],
@@ -214,25 +242,13 @@ pub(crate) fn archive(
             let old_archive = store::read_archive(&archive, &a.registry)?;
             preflight_archive(a, &archive, &old_archive, &[])?;
             preflight_live(a, &live, &rows, &mut kept, &indices)?;
+            // Archive first, still under the live lock: a failure from here
+            // on leaves the records in both files, never in neither.
+            append_to_archive(a, &archive, &selected, &reason)?;
             store::write_records(&live, &mut kept, &a.registry)?;
         }
         Ok((selected, kept))
     })?;
-    if !dry && !selected.is_empty() {
-        std::fs::create_dir_all(archive.parent().unwrap()).map_err(|source| {
-            crate::AtlasError::PathOp {
-                op: "mkdir",
-                path: archive.parent().unwrap().to_owned(),
-                source,
-            }
-        })?;
-        store::with_file_lock(&archive, || {
-            let mut rows = store::read_archive(&archive, &a.registry)?;
-            preflight_archive(a, &archive, &rows, &[])?;
-            rows.extend(stamp(&selected, &reason));
-            store::write_archive(&archive, &rows)
-        })?;
-    }
     if a.ctx.globals.json {
         let infos = selected
             .iter()
@@ -335,55 +351,47 @@ pub(crate) fn restore(a: &mut Action<'_>, args: &[String]) -> Result<()> {
     let mut retained = current.clone();
     preflight_live(a, &live_path, &current, &mut retained, &[])?;
     records::check_retained_numbers(&archive, [(&stripped, &stripped)])?;
-    let removed = store::with_file_lock(&archive, || {
-        let mut rows = store::read_archive(&archive, &a.registry)?;
-        let Some(index) = rows.iter().position(|r| text(r.get("id")) == rid) else {
-            return Ok(None);
-        };
-        preflight_archive(a, &archive, &rows, &[index])?;
-        // The moved row is retained, not an intentional deletion.
-        records::check_lossless_rewrite(&archive, &a.registry, &[])?;
-        let removed = rows.remove(index);
-        store::write_archive(&archive, &rows)?;
-        Ok(Some(removed))
-    })?
-    .ok_or_else(|| {
-        message(format!(
-            "Archived record {} disappeared between read and write (concurrent restore?).",
-            records::go_quote(&rid)
-        ))
+    // Live lock first, then archive (the order every move takes). Write the
+    // restored record into the live file before removing it from the
+    // archive: a failure between the two writes leaves it in both files,
+    // never in neither.
+    let restored = store::with_file_lock(&live_path, || {
+        let mut live_rows = store::read_records(&live_path, &a.registry, false)?;
+        if let Some(conflict) = live_rows.iter().find(|r| text(r.get("id")) == rid) {
+            return Err(message(format!("Live record {} appeared in domain {} while restore was in flight (classification: {}). Nothing changed.",records::go_quote(&rid),records::go_quote(&domain),text(conflict.get("classification")))));
+        }
+        store::with_file_lock(&archive, || {
+            let mut rows = store::read_archive(&archive, &a.registry)?;
+            let Some(index) = rows.iter().position(|r| text(r.get("id")) == rid) else {
+                return Err(message(format!(
+                    "Archived record {} disappeared between read and write (concurrent restore?).",
+                    records::go_quote(&rid)
+                )));
+            };
+            preflight_archive(a, &archive, &rows, &[index])?;
+            // The moved row is retained, not an intentional deletion.
+            records::check_lossless_rewrite(&archive, &a.registry, &[])?;
+            let removed = rows.remove(index);
+            let mut restored = removed.clone();
+            for key in ["status", "archived_at", "archive_reason"] {
+                restored.remove(key);
+            }
+            let before = live_rows.clone();
+            preflight_live(a, &live_path, &before, &mut live_rows, &[])?;
+            live_rows.push(restored.clone());
+            records::assign_record_ids(&mut live_rows, &a.registry)?;
+            store::write_records(&live_path, &mut live_rows, &a.registry)?;
+            store::write_archive(&archive, &rows)?;
+            Ok((removed, restored))
+        })
     })?;
+    let (removed, restored) = restored;
     let reason = text(removed.get("archive_reason"));
     let reason = if reason.is_empty() {
         "manual".into()
     } else {
         reason
     };
-    let mut restored = removed.clone();
-    for key in ["status", "archived_at", "archive_reason"] {
-        restored.remove(key);
-    }
-    let conflict = store::with_file_lock(&live_path, || {
-        let mut rows = store::read_records(&live_path, &a.registry, false)?;
-        if let Some(r) = rows.iter().find(|r| text(r.get("id")) == rid) {
-            return Ok(Some(r.clone()));
-        }
-        let before = rows.clone();
-        preflight_live(a, &live_path, &before, &mut rows, &[])?;
-        rows.push(restored.clone());
-        records::assign_record_ids(&mut rows, &a.registry)?;
-        store::write_records(&live_path, &mut rows, &a.registry)?;
-        Ok(None)
-    })?;
-    if let Some(conflict) = conflict {
-        store::with_file_lock(&archive, || {
-            let mut rows = store::read_archive(&archive, &a.registry)?;
-            preflight_archive(a, &archive, &rows, &[])?;
-            rows.extend(stamp(&[restored.clone()], &reason));
-            store::write_archive(&archive, &rows)
-        })?;
-        return Err(message(format!("Live record {} appeared in domain {} while restore was in flight (classification: {}). Re-archived; nothing changed.",records::go_quote(&rid),records::go_quote(&domain),text(conflict.get("classification")))));
-    }
     if a.ctx.globals.json {
         let mut data = info(&restored, a);
         data.insert_unordered("domain", domain);
