@@ -69,6 +69,10 @@ fn locked(one: &str, two: &str) -> AppState {
     views::open(&mut app, Screen::Home);
     answer(&mut app, home(one, two));
     answer(&mut app, home(one, two));
+    // Home's overview then reads memory, prompts, intent and files (ADR 0098); answer them.
+    while app.active_request.is_some() {
+        answer(&mut app, json!({}));
+    }
     assert_eq!(app.scope.as_ref().unwrap().locked(), Some("one"));
     app
 }
