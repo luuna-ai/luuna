@@ -139,6 +139,10 @@ fn parse(text: &str) -> (BTreeMap<String, Line>, Vec<(usize, Line)>) {
             continue;
         }
         for item in &column.items {
+            // Only checkbox lines are cards; a plain bullet is a note.
+            if !item.has_box {
+                continue;
+            }
             let raw = item.title.as_str();
             let (title, id) = match raw.rfind(MARK_OPEN) {
                 Some(at) => {
