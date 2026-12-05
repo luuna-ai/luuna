@@ -29,6 +29,7 @@ Every refusal leaves source bytes and the complete file tree unchanged, includin
 | RD15–RD20 | Import refuses unrecognised BOM/CRLF/empty frontmatter, non-whitespace introduction before the first heading, non-string descriptions, dropped null keys, later documents and a differing frontmatter name. |
 | RD21 | Import refuses frontmatter whose JSON store representation changes its value, including nonrepresentable integers and non-UTF-8 binary strings. Go encoding errors take precedence and retain record-relative pointers and offsets. |
 | RD22 | Emit precomputes every target and refuses replacement of differing existing content inside canonical `.luuna/`, including links. Check/dry-run do not write; identical content and new files remain allowed. |
+| RD100 | Emit refuses a target built from repo content (a prompt's name, emitAs or emitDir, a config target, or the legacy emitDir/emitDirByTag) that leaves the project root, or the --out-dir folder, or that passes through an existing symbolic link below it, in every mode (--check and --dry-run too). --out is the user's own path and is not limited. Pinned by authoring_api's rd100_* tests. |
 | RD23–RD24 | Pin/unpin retain raw record lines from a single read, select current/version records first, then refuse unbound keys and repeated values that would be lost. Null/scalar rules, merged objects, reused array elements and used legacy fields follow Go's reading. Every line equal to the selected decoded record is inspected. Repeated integer fields compare int64 values exactly, optional numeric nulls clear their fields, and nested checks follow file order. Version increment overflow deliberately wraps as Go does. |
 
 ## Preserved Go defects
@@ -53,12 +54,12 @@ Every refusal leaves source bytes and the complete file tree unchanged, includin
 - **GD24**: import then emit does not round-trip: render appends a newline to a body that already ends in one.
 - **GD25**: renderMarkdown lets frontmatter keys `name` and `description` override the prompt's own.
 - **GD26**: .ts export: the name is only upper-cased with '-' as '_' (may not be an identifier); a description containing a newline breaks the comment.
-- **GD27**: emit writes outside the project root through '..' in a prompt's emitDir.
-- **GD28**: emit writes outside the project root through '..' in a prompt's emitAs.
-- **GD29**: emit writes outside the project root through a prompt name containing '..' or '/' when emitAs is empty.
-- **GD30**: emit writes outside the project root through '..' in a config target's dir.
-- **GD31**: emit writes outside the project root through '..' in legacy emitDir or emitDirByTag.
-- **GD32**: emit writes through committed symlinks (a linked directory or a linked file on the emit path), and --check reads through them.
+- **GD27**: emit writes outside the project root through '..' in a prompt's emitDir. Port: refused since RD100.
+- **GD28**: emit writes outside the project root through '..' in a prompt's emitAs. Port: refused since RD100.
+- **GD29**: emit writes outside the project root through a prompt name containing '..' or '/' when emitAs is empty. Port: refused since RD100.
+- **GD30**: emit writes outside the project root through '..' in a config target's dir. Port: refused since RD100.
+- **GD31**: emit writes outside the project root through '..' in legacy emitDir or emitDirByTag. Port: refused since RD100.
+- **GD32**: emit writes through committed symlinks (a linked directory or a linked file on the emit path), and --check reads through them. Port: refused since RD100.
 - **GD33**: config set/unset and import read and write the store through committed symlinks (foundation finding carried forward, s3-beacon-lib/review-security.json:35-38, beacon.rs:92).
 - **GD34**: emit overwrites any differing file a target names, without lock, atomic write or confirmation. Assessed under A8: copied outside .luuna/ (the command's purpose); refused inside .luuna/ (RD22).
 - **GD35**: emit --out with several prompts writes them all to one path (last wins).
