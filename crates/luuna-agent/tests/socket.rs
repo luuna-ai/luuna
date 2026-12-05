@@ -172,6 +172,15 @@ async fn a_full_conversation_over_the_socket() {
         .send(json!({"id": "9", "type": "delete", "conversation_id": conversation}))
         .await;
     assert_eq!(client.reply("9").await.0["type"], "deleted");
+    client
+        .send(json!({"id": "10", "type": "delete_all", "keep": []}))
+        .await;
+    let (deleted, _) = client.reply("10").await;
+    assert_eq!(deleted["type"], "deleted");
+    assert_eq!(
+        deleted["count"], 0,
+        "the deleted conversation is already gone"
+    );
 }
 
 #[tokio::test]

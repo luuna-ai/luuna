@@ -929,6 +929,27 @@ impl Host {
         if !owned {
             return Err(AgentError::not_found("no such conversation"));
         }
+        self.remove(session, conversation_id).await?;
+        Ok(r#"{"type":"deleted"}"#.into())
+    }
+
+    /// `delete_all` (A11): deletes every conversation the caller's profile owns except those in
+    /// `keep`, including ones the client no longer knows about. Like `delete`, needs no seal key.
+    pub async fn delete_all(
+        &self,
+        session: &mut Session,
+        keep: &[String],
+    ) -> Result<String, AgentError> {
+        let ids = self.journal().conversation_ids(&session.profile.name)?;
+        let mut count = 0u64;
+        for id in ids.iter().filter(|id| !keep.contains(id)) {
+            self.remove(session, id).await?;
+            count += 1;
+        }
+        Ok(format!(r#"{{"type":"deleted","count":{count}}}"#))
+    }
+
+    async fn remove(&self, session: &mut Session, conversation_id: &str) -> Result<(), AgentError> {
         self.stop_driver(conversation_id).await;
         self.journal()
             .delete(conversation_id, &session.profile.name)?;
@@ -939,7 +960,7 @@ impl Host {
             .remove(conversation_id);
         session.opened.remove(conversation_id);
         eprintln!("luuna-agent: conversation {conversation_id} deleted");
-        Ok(r#"{"type":"deleted"}"#.into())
+        Ok(())
     }
 
     /// A connection closed: its events stop. Runs and their journal state are unaffected.

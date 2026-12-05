@@ -127,6 +127,7 @@ struct Message {
     is_error: Option<bool>,
     max_tool_rounds: Option<u64>,
     keep_partial: Option<bool>,
+    keep: Option<Vec<String>>,
 }
 
 enum Line {
@@ -301,6 +302,7 @@ async fn handle(
         "cancel",
         "history",
         "delete",
+        "delete_all",
     ];
     if !KNOWN.contains(&kind.as_str()) {
         return Err(AgentError::new(
@@ -353,6 +355,11 @@ async fn handle(
         )),
         "history" => Ok((
             host.history(session, &need(message.conversation_id, "conversation_id")?)?,
+            None,
+        )),
+        "delete_all" => Ok((
+            host.delete_all(session, &message.keep.unwrap_or_default())
+                .await?,
             None,
         )),
         _ => Ok((

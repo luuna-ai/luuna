@@ -471,6 +471,17 @@ impl Journal {
             .optional()?)
     }
 
+    /// Every conversation `profile` owns, oldest id first.
+    pub fn conversation_ids(&self, profile: &str) -> Result<Vec<String>, AgentError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM conversations WHERE profile = ?1 ORDER BY id")?;
+        let ids = statement
+            .query_map(params![profile], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
     pub fn turn(&self, id: &str) -> Result<Option<Turn>, AgentError> {
         Ok(self
             .conn

@@ -1185,3 +1185,53 @@ async fn a_superseded_connection_cannot_start_work_until_it_reopens() {
     until(&mut first_events, "turn_finished").await;
     assert_eq!(engine.calls(), 1);
 }
+
+#[tokio::test]
+async fn delete_all_removes_every_conversation_of_the_profile_except_those_kept() {
+    let fixture = Fixture::new("test-app");
+    std::fs::write(
+        fixture.paths.profiles.join("other-app.toml"),
+        TEST_PROFILE.replace("test-app", "other-app"),
+    )
+    .unwrap();
+    let other_token = luuna_agent::tokens::mint(&fixture.paths.tokens, "other-app").unwrap();
+    let host = fixture.host(FakeEngine::new(vec![]));
+    let (mut session, _events) = hello(&host, &fixture.token, &KEY);
+    let first = conversation(&open(&host, &mut session, None, &[]));
+    let second = conversation(&open(&host, &mut session, None, &[]));
+    let kept = conversation(&open(&host, &mut session, None, &[]));
+    let (mut other, _other_events) = hello(&host, &other_token, &KEY);
+    let theirs = conversation(&open(&host, &mut other, None, &[]));
+
+    // A later connection that never opened the old conversations can still delete them.
+    let (mut later, _later_events) = hello(&host, &fixture.token, &KEY);
+    let reply = host
+        .delete_all(&mut later, std::slice::from_ref(&kept))
+        .await
+        .unwrap();
+    assert_eq!(reply, r#"{"type":"deleted","count":2}"#);
+    let mut left: Vec<String> = query(&fixture.paths, "SELECT id FROM conversations")
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    left.sort();
+    let mut expected = vec![kept.clone(), theirs.clone()];
+    expected.sort();
+    assert_eq!(
+        left, expected,
+        "another profile's conversation is untouched"
+    );
+    let mut tombstones: Vec<String> =
+        query(&fixture.paths, "SELECT conversation_id FROM tombstones")
+            .into_iter()
+            .map(|row| row[0].clone())
+            .collect();
+    tombstones.sort();
+    let mut gone = vec![first, second];
+    gone.sort();
+    assert_eq!(tombstones, gone);
+    assert_eq!(
+        host.delete_all(&mut later, &[]).await.unwrap(),
+        r#"{"type":"deleted","count":1}"#
+    );
+}

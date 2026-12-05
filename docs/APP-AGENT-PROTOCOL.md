@@ -72,12 +72,15 @@ The exact file is `DAILY_WORKSPACE` in `crates/luuna-agent/src/profile.rs`.
 | `cancel` | `conversation_id`, `keep_partial?` (bool, default false, A4) | `cancelled {state:"idle", turn_id?, turn_state?}` |
 | `history` | `conversation_id` | `history {turns:[{turn_id, request_id, user, assistant:[raw message objects], state}]}` |
 | `delete` | `conversation_id` | `deleted {}` (rows removed, `VACUUM`-free; journal records only a tombstone with no content) |
+| `delete_all` | `keep?` ([conversation_id], A11) | `deleted {count}`: every conversation of the caller's profile except those in `keep`, each removed as by `delete` |
 
 Content of any other block type (`tool_use`, `tool_result`, `thinking`, server-tool blocks, a block with no `type`) is `bad_request`, and nothing is committed (A7).
 
 `open.max_tool_rounds` (A1) narrows the profile's limit: it is clamped to `1..=profile.max_tool_rounds`, stored with the conversation (an `open` without it uses the stored value, else the profile's) and is not part of the fingerprint. Daily Workspace sends its `maxToolRounds` setting.
 
 `cancel.keep_partial` (A4): when true, the turn's completed rounds (model messages whose every tool call has a committed result) stay in replay; still-parked calls of the last round are closed with the error result "Cancelled by the user before this tool ran."; the turn becomes `cancelled_partial`. If no model message of the turn was committed yet there is nothing to keep, and the turn becomes `cancelled`. When false, the whole turn becomes `cancelled` and is excluded from replay. `cancelled.turn_id` and `cancelled.turn_state` (`cancelled` or `cancelled_partial`) are present when the cancel ended a turn. Client flow on Stop after tools already ran: send the `tool_result` of every call that finished, then `cancel {keep_partial:true}`; if no tool changed anything, `cancel` without it.
+
+`delete_all` (A11) lets a client honour "delete all history" for conversations it no longer has ids for (an earlier launch, a crash before the id was saved). It only ever touches the caller's profile. Like `delete`, it needs no seal key and stops any run first.
 
 `open` on an existing conversation re-binds the connection to it, re-validates tools/system against a stored fingerprint (SHA-256 of system+tools+model) and returns `context_changed` error if different, so the client can fork a new conversation (matches Daily Workspace's `contextFingerprint` rule).
 
