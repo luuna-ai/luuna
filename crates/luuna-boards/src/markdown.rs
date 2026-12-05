@@ -80,7 +80,26 @@ fn unquote(value: &str) -> String {
     if v.len() >= 2
         && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
     {
-        v[1..v.len() - 1].to_string()
+        let inner = &v[1..v.len() - 1];
+        if v.starts_with('\'') {
+            return inner.replace("''", "'");
+        }
+        // The escapes yaml_scalar writes, and the common ones besides.
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        }
+        out
     } else {
         v.to_string()
     }
@@ -130,9 +149,47 @@ pub fn list_item(line: &str) -> Option<(bool, bool, &str)> {
     Some((false, false, rest))
 }
 
-fn is_fence(line: &str) -> bool {
-    let t = bare(line).trim_start();
-    t.starts_with("```") || t.starts_with("~~~")
+/// A fence line's marker and length (three or more backticks or tildes, at most three spaces
+/// in), and whether anything but spaces follows it (an info string only an opening fence has).
+fn fence_of(line: &str) -> Option<(char, usize, bool)> {
+    let text = bare(line);
+    let t = text.trim_start_matches(' ');
+    if text.len() - t.len() > 3 {
+        return None;
+    }
+    let marker = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|c| *c == marker).count();
+    if n < 3 {
+        return None;
+    }
+    let rest = &t[n..];
+    if marker == '`' && rest.contains('`') {
+        return None;
+    }
+    Some((marker, n, !rest.trim().is_empty()))
+}
+
+/// Tracks fenced code blocks: a fence closes only with the same marker, at least as long,
+/// and nothing after it (CommonMark).
+#[derive(Default)]
+struct Fences(Option<(char, usize)>);
+
+impl Fences {
+    /// Whether `line` is inside a code block or is one of its fences.
+    fn code(&mut self, line: &str) -> bool {
+        match (self.0, fence_of(line)) {
+            (None, Some((marker, n, _))) => {
+                self.0 = Some((marker, n));
+                true
+            }
+            (None, None) => false,
+            (Some((marker, n)), Some((m, k, info))) if m == marker && k >= n && !info => {
+                self.0 = None;
+                true
+            }
+            (Some(_), _) => true,
+        }
+    }
 }
 
 /// One card of a board file: its lines `[start, end)`.
@@ -167,17 +224,12 @@ pub fn board_spans(lines: &[String]) -> BoardSpan {
     let start = front_matter(lines).body_start();
     let mut columns: Vec<ColumnSpan> = Vec::new();
     let mut end = lines.len();
-    let mut fence = false;
+    let mut fences = Fences::default();
     let mut i = start;
     while i < lines.len() {
         let line = &lines[i];
         let text = bare(line);
-        if is_fence(line) {
-            fence = !fence;
-            i += 1;
-            continue;
-        }
-        if fence {
+        if fences.code(line) {
             i += 1;
             continue;
         }
@@ -249,6 +301,31 @@ mod tests {
         assert!(!doing[0].has_box);
         assert_eq!(bare(&l[b.end]), "***");
         assert_eq!(b.columns[1].end, b.end);
+    }
+
+    #[test]
+    fn a_fence_closes_only_with_its_own_marker() {
+        let text = "## Todo\n\n````markdown\n```\n## not a column\n- [ ] not a card\n```\n````\n- [ ] real\n~~~\n- [ ] code\n~~~\n";
+        let b = board_spans(&lines(text));
+        assert_eq!(b.columns.len(), 1);
+        let titles: Vec<&str> = b.columns[0]
+            .items
+            .iter()
+            .map(|i| i.title.as_str())
+            .collect();
+        assert_eq!(titles, ["real"]);
+    }
+
+    #[test]
+    fn quoted_values_read_back_as_written() {
+        let value = "Garden: \"spring\" \\ ok";
+        let l = lines(&format!(
+            "---\ntitle: {}\nother: 'it''s'\n---\n",
+            yaml_scalar(value)
+        ));
+        let fm = front_matter(&l);
+        assert_eq!(fm.get("title"), Some(value));
+        assert_eq!(fm.get("other"), Some("it's"));
     }
 
     #[test]
