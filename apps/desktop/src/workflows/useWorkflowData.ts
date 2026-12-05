@@ -74,20 +74,27 @@ export function useWorkflowData(client: LuunaClient | null, projectId: string, c
 /**
  * The shown ticket's usage and source status, read for that ticket alone: when the selection
  * changes and whenever the ticket list was re-read (a workflow moved, a reload, a reconnect).
- * Until it settles, the panel shows the listed ticket without usage.
+ * Until it settles, the panel shows the listed ticket without usage. A failed read is reported
+ * and retried, as a failed list load is, because settled workflows stop polling.
  */
 export function useTicketDetail(client: LuunaClient | null, listed: Ticket | undefined, tickets: TicketState) {
   const [detail, setDetail] = useState<TicketDetail | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const id = listed?.id;
   useEffect(() => {
-    if (!client || !listed) { setDetail(null); return; }
+    if (!client || !listed) { setDetail(null); setError(""); return; }
     const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
     readTicketDetail(client, listed, controller.signal)
-      .then((read) => { if (!controller.signal.aborted) setDetail(read); })
-      // The list still shows the ticket; the next re-read retries its detail.
-      .catch(() => undefined);
-    return () => controller.abort();
+      .then((read) => { if (!controller.signal.aborted) { setDetail(read); setError(""); } })
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        setError(describeFailure(failure));
+        timer = setTimeout(() => setAttempt((value) => value + 1), 3000);
+      });
+    return () => { controller.abort(); clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, id, tickets]);
-  return detail && detail.ticket.id === id ? detail : null;
+  }, [client, id, tickets, attempt]);
+  return { detail: detail && detail.ticket.id === id ? detail : null, error, clearError: () => setError("") };
 }

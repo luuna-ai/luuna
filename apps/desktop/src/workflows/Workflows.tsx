@@ -111,9 +111,9 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
 
   const actions: TicketActions = { ...work.actions, derive };
   const runFor = (plan: PlanRevision) => data.runs.find((run) => run.metadata.plan_id === plan.id && run.metadata.plan_revision === plan.revision);
-  const shownError = work.error || data.loadError;
   const listed = data.tickets.list.find((ticket) => ticket.id === selected);
-  const shownDetail = useTicketDetail(client, listed, data.tickets);
+  const { detail: shownDetail, error: detailError, clearError: clearDetailError } = useTicketDetail(client, listed, data.tickets);
+  const shownError = work.error || data.loadError || detailError;
   // A detail read before the latest edit never replaces the newer listed revision.
   const detail = shownDetail && listed && shownDetail.ticket.revision >= listed.revision ? shownDetail.ticket : listed;
   const refresh = <Button variant="text" disabled={!client || work.busy} data-capability="tickets.list tickets.show tickets.source plans.list runs.candidate runs.worktrees" onClick={data.reload}>Refresh workflows</Button>;
@@ -133,7 +133,7 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
   const description = `${componentsEnabled ? "Tickets live in Missions; reconcile outside edits before planning again." : "Tickets are stored locally until project components are enabled."} ${SCOPE_TAIL}`;
 
   return <Section id="workflows-heading" title="Tickets" variant="subpanel" className="workflows" accessory={accessory} description={description}>
-    {shownError && <Alert tone="danger" onDismiss={() => { work.setError(""); data.clearLoadError(); }}>{shownError}</Alert>}
+    {shownError && <Alert tone="danger" onDismiss={() => { work.setError(""); data.clearLoadError(); clearDetailError(); }}>{shownError}</Alert>}
     <PrerequisiteOffers offers={offers} disabled={!client || work.busy || !manifestConfirmed} prefillSetupTicket={prefillSetupTicket} />
     {data.tickets.list.length > 0
       ? <TicketList rows={data.tickets.list.map((ticket) => { const latest = data.tickets.plans[ticket.id]?.at(-1); return { ticket, run: latest && runFor(latest), planRevision: latest?.revision }; })} selected={selected} onSelect={setChosen} />
