@@ -92,6 +92,9 @@ pub struct WorkbenchState {
     pub orbit_detail: Option<String>,
     /// The repository the Git tab shows; the project's first when none was chosen.
     pub git_repository: Option<String>,
+    /// A failed Git action's message, kept while the Git tab is read again: a failure can still
+    /// change the checkout (a conflicted stash pop), so the tab shows what is there now.
+    pub git_failure: Option<String>,
     /// The project a switch is waiting for y to open (ADR 0096).
     pub switch_target: Option<String>,
 }

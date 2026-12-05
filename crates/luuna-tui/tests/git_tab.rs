@@ -205,3 +205,31 @@ fn the_repository_does_not_change_while_a_git_action_is_pending() {
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(sent(&app)["flags"]["repository"], "app");
 }
+
+#[test]
+fn a_failed_git_action_reads_the_checkout_again_and_keeps_the_failure() {
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let (one, two) = (one.path().to_string_lossy(), two.path().to_string_lossy());
+    let mut app = locked(&one, &two);
+    press(&mut app, KeyCode::Char('0'));
+    answer(&mut app, git_view(json!([])));
+    press(&mut app, KeyCode::Char('S'));
+    assert_eq!(sent(&app)["args"], json!(["one", "stash-pop"]));
+    // A stash pop with conflicts fails after it has changed the checkout.
+    let id = app.active_request.clone().unwrap();
+    app.queue.clear();
+    let failed: BridgeEvent = serde_json::from_value(json!({"v":1,"id":id,"event":"error",
+        "message":"CONFLICT (content): Merge conflict in a.txt","outcome":"refused"}))
+    .unwrap();
+    app.apply(failed);
+    assert_eq!(sent(&app)["name"], "git", "the tab is read again");
+    answer(
+        &mut app,
+        git_view(json!([{"path":"a.txt","index":"U","worktree":"U","kind":"conflicted"}])),
+    );
+    let screen = draw(&mut app);
+    assert!(screen.contains("a.txt"), "{screen}");
+    assert!(app.status.contains("Merge conflict"), "{}", app.status);
+    assert!(app.workbench.error.is_some());
+}

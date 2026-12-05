@@ -192,6 +192,13 @@ pub(super) fn git_key(app: &mut AppState, code: KeyCode) -> bool {
     true
 }
 
+/// After a failed `git-do`: Git may have changed the checkout before failing (a stash pop
+/// with conflicts), so the tab is read again and the failure stays on screen.
+pub(super) fn git_failed(app: &mut AppState) {
+    app.workbench.git_failure = Some(app.status.clone());
+    load(app);
+}
+
 /// After `git-do`: the result is the Git tab as it is now, so it replaces the read.
 pub(super) fn git_done(app: &mut AppState, value: &Value) {
     let shown = text(value, "repository_id");

@@ -53,6 +53,8 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
   const operation = useRef<AbortController | null>(null);
   // Bumped whenever the shown diff stops applying, so an older answer is dropped.
   const diffRequest = useRef(latestOnly());
+  // Set when a failed action asks for a re-read, so the failure stays on screen after it.
+  const keepError = useRef(false);
 
   // The project and runtime an answer belongs to: an answer for another one is never shown or acted on.
   const scope = useRef({ client, projectId });
@@ -68,13 +70,19 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
     setRepository(undefined);
     setView(null);
     setDiff(null);
+    // A draft belongs to the project it was typed in; the switch confirmation says it is not kept.
+    setMessage("");
+    setBranch("");
   }, [projectId, client]);
 
   useEffect(() => {
     if (!client) return;
     const controller = new AbortController();
     client.orbitGit(projectId, repository, controller.signal).then((next) => {
-      if (!controller.signal.aborted) { setView(next); setError(""); }
+      if (controller.signal.aborted) return;
+      setView(next);
+      if (!keepError.current) setError("");
+      keepError.current = false;
     }).catch((failure) => { if (!controller.signal.aborted) setError(describeFailure(failure)); });
     return () => controller.abort();
   }, [client, projectId, repository, connectionEpoch, tick]);
@@ -101,7 +109,15 @@ export function GitTab({ client, projectId, connectionEpoch = 0 }: { client: Luu
       diffRequest.current.drop();
       setDiff(null);
       after?.();
-    }).catch((failure) => { if (!controller.signal.aborted) setError(describeFailure(failure)); })
+    }).catch((failure) => {
+      if (controller.signal.aborted || !current(asked)) return;
+      setError(describeFailure(failure));
+      // A failed action can still change the checkout (a conflicted stash pop), so read it again.
+      diffRequest.current.drop();
+      setDiff(null);
+      keepError.current = true;
+      setTick((n) => n + 1);
+    })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
   };
 
