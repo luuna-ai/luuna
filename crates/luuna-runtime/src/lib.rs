@@ -266,6 +266,7 @@ fn restrict_to_owner(directory: &std::path::Path) -> Result<(), Box<dyn std::err
 
 mod agent_files;
 mod agent_sandbox;
+mod audit;
 mod baselines;
 mod candidates;
 pub mod data_dir;
@@ -845,6 +846,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runs", get(list_runs).post(start_run))
         .route("/api/v1/runs/{id}", get(get_run))
         .route("/api/v1/runs/{id}/events", get(events))
+        .route("/api/v1/runs/{id}/audit", get(audit::audit))
         .route("/api/v1/runs/{id}/stream", get(stream))
         .route("/api/v1/runs/{id}/cancel", post(cancel))
         .route("/api/v1/runs/{id}/dismiss", post(dismiss))

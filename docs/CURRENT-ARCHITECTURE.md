@@ -163,7 +163,13 @@ were removed, and agent hooks and generated agent text call `lu` verbs
 ([ADR 0078](decisions/0078-retire-old-component-names.md)). `lu prime` prints the agent context of
 every store in the current folder; both `setup claude` commands install it as the one session-start
 hook, and the three `onboard` verbs write one Luuna section into the files rule R86 picks
-([ADR 0086](decisions/0086-one-agent-context-and-section.md)). The desktop keeps
+([ADR 0086](decisions/0086-one-agent-context-and-section.md)). `lu prompts library` carries a
+compiled-in starter set of prompts that it adds to the Beacon store through Beacon's own `import`,
+installs as slash-command files for Claude Code, Codex, Pi or opencode, or exports with the project's
+own resolved prompts into a folder it can `git init` and commit; and F12 opens an agent sidebar in
+the workbench, the developer's own Pi in RPC mode (Ask: read-only tools; Act: also bash, edit and
+write), which is not a supervised agent, never approves a plan and is not a sandbox
+([ADR 0097](decisions/0097-prompt-library-and-agent-sidebar.md)). The desktop keeps
 `@luuna/api-client`; the terminal client carries a Rust port of its client, failure explanations,
 request builders and projections, so parity is held by `check-contracts`, the Rust tests that
 assert request bodies, and the differential evidence ADR 0037 records rather than by one shared
@@ -171,7 +177,11 @@ module. Windows packages carry `luuna-tui.exe` alone for the terminal. The workb
 bindings, colors and terminal options are read from a JSON settings file
 ([ADR 0040](decisions/0040-terminal-keymap-and-settings.md)): every handler matches one canonical
 key per action and `keys::Keymap` translates what was pressed into it, with macOS-reachable
-alternatives by default. Historical JavaScript
+alternatives by default. The same file holds the panel layout and the developer's own commands
+([ADR 0100](decisions/0100-panel-workbench-and-custom-commands.md)): `layout.style` keeps the
+one-section workbench (`classic`, the default) or selects a LazyGit-style stack of side panels with
+a main pane and command log (`panels`, drawn from a later slice), and `commands` puts programs run
+without a shell on keys per panel, with placeholders for the selection. Historical JavaScript
 interactive audit results above do not establish native renderer coverage; native UI and
 staged-launch evidence must be recorded separately.
 The native renderer draws on an event-driven frame clock (dirty flag, 60 Hz
@@ -189,7 +199,13 @@ or a terminal, taking each answer from a flag and skipping any step left unanswe
 starts or follows an exploration ([ADR 0088](decisions/0088-lu-explore.md)) and walks the
 developer through the proposals: accepted checks reach one new manifest revision through the
 guide's confirm flow, memory is reviewed once the suite is enabled and tickets at the last step;
-lu init --yes --explore only reports the proposals.
+lu init --yes --explore only reports the proposals. The Agents step makes AGENTS.md the one
+instructions file: a CLAUDE.md that imports it (`@AGENTS.md`) is created, or an existing
+CLAUDE.md's text moves into a new AGENTS.md and it becomes that import; it then
+offers Claude Code, Codex, Pi and OpenCode: Pi gets `.pi/extensions/luuna.ts`, which loads
+`lu prime` into each session, and OpenCode a `/luuna-prime` command in
+`.opencode/commands/`; `lu` writes both itself and never writes over a file it did not write
+([ADR 0094](decisions/0094-agents-md-pi-and-opencode-in-init.md)).
 
 ## Runtime ownership
 
@@ -202,6 +218,10 @@ Cancelling a workflow with no worker running (`discovered`, `plan_ready`, `appro
 Native execution uses host permissions. Stronger isolation requires an explicitly configured execution profile with actual operating-system or container boundaries. Preserve developer changes and only clean up resources whose Luuna ownership is verified.
 
 Since [ADR 0036](decisions/0036-orbit-and-project-sandbox.md), **Orbit** treats a project's registered repositories together: `GET /api/v1/projects/{id}/orbit` observes each checkout read-only (presence, branch, HEAD, upstream ahead/behind, dirty state, manifest recipes); `POST …/orbit/exec`, `…/orbit/run` (a confirmed manifest recipe) and `…/orbit/sync` (clone a missing checkout from its registered remote and re-verify its identity, fetch present ones) run the developer's own commands through the supervised executor or the hardened Git environment, return bounded output tails, keep private artifacts under `<data>/orbit/` and record `orbit.executed`, `orbit.recipe_ran` and `orbit.synced` project events without output; exec and recipe runs first record `orbit.started`, before they create artifacts, so a purge finds an interrupted execution's folder ([ADR 0087](decisions/0087-purging-a-project.md)). Orbit results are never evidence and satisfy no gate. `GET …/orbit/sandbox` returns the **project sandbox plan** that `luuna-sbx` (crate `luuna-sandbox`, `lu sbx`) applies with an actual operating-system boundary: `bwrap --unshare-all` on Linux with each repository bound at its own path and the process starting in their common parent, a `(deny default)` Seatbelt profile on macOS (untested on a Mac host), and an AppContainer on Windows whose SID is granted only the repositories, a private home, a synthetic root of junctions and toolchain directories (persistent grants removed by `luuna-sbx revoke`). The runtime token and URL never reach the sandbox; CPU and memory are not limited; Luuna's own writers still run natively under ADR 0008.
+
+A run is audited through `GET /api/v1/runs/{id}/audit` ([ADR 0099](decisions/0099-run-audits-and-log-triage.md)): a read-only `luuna-run-audit/1` view derived on each request from the run and all its events, with phases and their durations, the gates the events decided, agent sessions, failed and warning events, a check that the event record is whole, and Mermaid flow and gantt diagrams. It is stored nowhere and no policy reads it; `lu run audit` and the desktop's Run audit disclosure show it.
+
+`lu watch -- <command>` runs the developer's own application with their permissions (not sandboxed, not an agent), keeps a private log in `.luuna/jev/logs/`, and jev, a deterministic triage in the client, files one Missions ticket per new warning, error or crash fingerprint, redacted with the runtime's credential rules; `lu jev` scans logs, sweeps Luuna's own runtime log, toggles always-on mode and prints a brief for an agent under `agents/jev.md` (ADR 0099). No log is sent to a model provider.
 
 ## Persistence and ticket authority
 

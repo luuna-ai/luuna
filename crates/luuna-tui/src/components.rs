@@ -176,6 +176,15 @@ impl Runner for ComponentRunner {
                         .await
                         .map(|o| (o.exit_code, o.stdout, o.stderr))
                 }
+                "library" => {
+                    let env = component_environment();
+                    let out = crate::library::run_in(Path::new(cwd), &args, &env).await;
+                    return Outcome {
+                        code: out.code,
+                        stdout: out.stdout,
+                        stderr: out.stderr,
+                    };
+                }
                 "intent" => {
                     let cwd = PathBuf::from(cwd);
                     return tokio::task::spawn_blocking(move || run_intent_captured(&cwd, &args))
@@ -445,6 +454,9 @@ pub async fn dispatch(name: &str, args: &[String]) -> i32 {
     if name == "intent" {
         return run_intent(args).await;
     }
+    if name == "library" {
+        return crate::library::run(args).await;
+    }
     let result = async {
         let args = if args.is_empty() {
             vec!["--help".into()]
@@ -552,6 +564,18 @@ pub async fn verb_page(
     args.extend(sub.iter().cloned());
     args.push("--help".into());
     let scratch = std::env::temp_dir();
+    if component == "library" {
+        let mut out = crate::map::component_page(program, group, verb, sub, "");
+        // It is Luuna's own verb, not a component's: no "Runs <component>" line.
+        out.truncate(out.find("\nRuns ").map_or(out.len(), |at| at + 1));
+        while out.ends_with("\n\n") {
+            out.pop();
+        }
+        out.push('\n');
+        let page = crate::library::page(program);
+        out.push_str(&page[page.find("COMMANDS").unwrap_or(0)..]);
+        return out;
+    }
     if component == "intent" {
         // Intent's own help already names `lu intent <verb>` (ADR 0080). Its usage and summary
         // lines give way to the map's, as every component page's do; its description and

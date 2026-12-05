@@ -1969,6 +1969,30 @@
       }
     },
     {
+      "id": "runs.audit",
+      "name": "audit",
+      "action": "Run audit",
+      "context": "run",
+      "args": [
+        {
+          "name": "run",
+          "context": true
+        }
+      ],
+      "flags": {
+        "mermaid": {
+          "boolean": true,
+          "description": "print only the Mermaid flowchart and gantt of the run's phases"
+        }
+      },
+      "example": {
+        "args": [
+          "run-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "runs.stream",
       "name": "follow",
       "action": "Event follow",
@@ -2665,7 +2689,7 @@
           "description": "with --yes: enable or skip tickets, memory and prompts (default: skip)"
         },
         "agents": {
-          "description": "with --yes: onboard claude, codex, claude,codex or none (default: none)"
+          "description": "with --yes: onboard a comma-separated list of claude, codex, pi and opencode, or none (default: none)"
         },
         "ticket": {
           "description": "with --yes: skip, the only answer (default: skip)"
