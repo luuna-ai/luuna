@@ -186,6 +186,9 @@ PROMPTS  Versioned prompts (Beacon), selected into plans.
   prompts init                      Create .luuna/beacon/ in the current folder
   prompts config <subcommand>       Read and write .luuna/beacon/config.yaml
   prompts onboard                   Add the prompts section to CLAUDE.md or AGENTS.md
+  prompts library <list|show|add|install|export>
+                                    Starter prompts: add them here, install them in claude, codex,
+                                    pi or opencode, or export them to git
 
 INTENT
   Why the project exists and where you want it to go, in your own words. Agents may ask, note and

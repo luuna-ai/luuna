@@ -247,6 +247,26 @@ fn quit_and_interrupt() {
 }
 
 #[test]
+fn the_agent_key_opens_the_sidebar_from_every_screen_and_takes_the_letters() {
+    for spec in ["f12", "ctrl+g"] {
+        for screen in TOP {
+            let mut a = app(screen);
+            press(&mut a, spec);
+            assert!(a.agent.open && a.agent.focused, "{spec} on {screen:?}");
+            // While the pane has focus, q is a letter of the message, not quit.
+            press(&mut a, "q");
+            assert!(!a.quit, "{spec} on {screen:?}");
+            assert_eq!(a.agent.input, "q");
+            press(&mut a, "esc");
+            assert!(!a.agent.focused);
+            press(&mut a, spec);
+            press(&mut a, spec);
+            assert!(!a.agent.open, "{spec} closes it on {screen:?}");
+        }
+    }
+}
+
+#[test]
 fn modified_letters_never_fire_single_letter_actions() {
     // Ctrl+S submits forms; on a screen it must not also start setup or change a selection.
     for spec in ["ctrl+s", "ctrl+enter"] {
@@ -589,6 +609,7 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "follow",
         "user-scope",
         "clear-context",
+        "agent",
     ];
     for (name, ..) in ACTIONS {
         assert!(covered.contains(name), "{name} has no shortcut test");

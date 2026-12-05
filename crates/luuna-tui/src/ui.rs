@@ -13,9 +13,21 @@ use ratatui::{
 use unicode_width::UnicodeWidthChar;
 
 pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
-    let area = frame.area();
+    let mut area = frame.area();
     app.approval_visible = false;
     frame.render_widget(Block::default().style(theme.base()), area);
+    // The agent sidebar takes the right third when the terminal is wide enough (ADR 0097).
+    if app.agent.open && app.mode != Mode::Guide && area.width >= 72 && area.height >= 8 {
+        let width = (area.width / 3).clamp(32, 72);
+        let [main, side] =
+            Layout::horizontal([Constraint::Min(40), Constraint::Length(width)]).areas(area);
+        render_agent(frame, app, theme, side);
+        area = main;
+    } else if app.agent.focused && app.mode != Mode::Guide && area.height >= 8 {
+        // Too narrow to share: the focused pane takes the screen until Esc.
+        render_agent(frame, app, theme, area);
+        return;
+    }
     if area.width < 20 || area.height < 8 {
         frame.render_widget(
             Paragraph::new("LUUNA\nEnlarge terminal\nCtrl+C quits").style(theme.base()),
@@ -467,6 +479,98 @@ pub fn project_switcher(app: &AppState) -> String {
     }
 }
 
+/// The agent sidebar: transcript above, the message being typed below (ADR 0097).
+fn render_agent(frame: &mut Frame, app: &AppState, theme: Theme, area: Rect) {
+    use crate::sidebar::Entry;
+    use ratatui::widgets::Wrap;
+    let agent = &app.agent;
+    let border = if agent.focused {
+        theme.focused()
+    } else {
+        theme.chrome()
+    };
+    let state = if agent.busy {
+        " · working (Esc stops)"
+    } else {
+        ""
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(format!(" Agent · {}{state} ", agent.mode.label()));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let input_rows = (agent.input.lines().count().max(1) as u16 + 2)
+        .min(inner.height / 2)
+        .max(3);
+    let [log, input] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(input_rows)]).areas(inner);
+    let mut lines: Vec<Line> = Vec::new();
+    for entry in &agent.entries {
+        let (label, style, text) = match entry {
+            Entry::You(t) => ("you", theme.accent(), t),
+            Entry::Agent(t) => ("pi", theme.title(), t),
+            Entry::Tool(t) => ("·", theme.muted(), t),
+            Entry::Note(t) => ("", theme.muted(), t),
+            Entry::Error(t) => ("!", theme.tone("danger"), t),
+        };
+        for (i, row) in text.lines().enumerate() {
+            let head = if i == 0 && !label.is_empty() {
+                format!("{label} ")
+            } else if label.is_empty() {
+                String::new()
+            } else {
+                " ".repeat(label.chars().count() + 1)
+            };
+            let body_style = match entry {
+                Entry::Agent(_) | Entry::You(_) => theme.base(),
+                _ => style,
+            };
+            lines.push(Line::from(vec![
+                Span::styled(head, style.add_modifier(Modifier::BOLD)),
+                Span::styled(safe_text(row), body_style),
+            ]));
+        }
+        lines.push(Line::raw(""));
+    }
+    let cols = log.width.max(1) as usize;
+    let total: usize = lines
+        .iter()
+        .map(|line| {
+            let w: usize = line
+                .spans
+                .iter()
+                .flat_map(|s| s.content.chars())
+                .map(|c| c.width().unwrap_or(0))
+                .sum();
+            w.div_ceil(cols).max(1)
+        })
+        .sum();
+    let total = total.min(u16::MAX as usize) as u16;
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let bottom = total.saturating_sub(log.height);
+    let offset = bottom.saturating_sub(agent.scroll);
+    frame.render_widget(paragraph.scroll((offset, 0)).style(theme.base()), log);
+    let prompt = if agent.input.is_empty() && agent.focused {
+        Paragraph::new("Ask, or /help · Tab: Ask/Act · Enter sends").style(theme.muted())
+    } else if agent.input.is_empty() {
+        Paragraph::new("F12 or Ctrl+G to type here").style(theme.muted())
+    } else {
+        Paragraph::new(format!(
+            "{}{}",
+            agent.input,
+            if agent.focused { "▏" } else { "" }
+        ))
+        .style(theme.base())
+        .wrap(Wrap { trim: false })
+    };
+    frame.render_widget(
+        prompt.block(Block::default().borders(Borders::TOP).border_style(border)),
+        input,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +623,52 @@ mod tests {
                 usize::from(width) * usize::from(height)
             );
         }
+    }
+    #[test]
+    fn the_agent_sidebar_opens_beside_the_workbench_and_keeps_its_newest_line_in_view() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        let mut app = AppState::default();
+        app.mode = Mode::Workbench;
+        app.key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE));
+        assert!(app.agent.open && app.agent.focused && app.text_entry());
+        // Typed letters go to the pane, not to the workbench's keys ('q' would quit).
+        for c in "quit".chars() {
+            app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert!(!app.quit);
+        assert_eq!(app.agent.input, "quit");
+        for i in 0..80 {
+            app.agent.note(&format!(
+                "note-{i:02} 界 wide text that wraps around the pane"
+            ));
+        }
+        terminal
+            .draw(|f| render(f, &mut app, Theme { color: true }))
+            .unwrap();
+        let visible: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(visible.contains("Agent · Ask"), "{visible}");
+        assert!(visible.contains("note-79"));
+        assert!(!visible.contains("note-00"));
+        // Ctrl+G is the same key; Esc leaves the pane and the workbench gets its keys back.
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.agent.open && !app.agent.focused && !app.text_entry());
+        app.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+        assert!(app.agent.focused);
+        app.key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE));
+        assert!(!app.agent.open);
+        // Narrow terminals keep the workbench whole.
+        let mut small = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        app.agent.toggle();
+        small
+            .draw(|f| render(f, &mut app, Theme { color: false }))
+            .unwrap();
     }
     #[test]
     fn wide_unicode_and_ansi_do_not_overflow() {

@@ -103,6 +103,7 @@ prompts (also prompt)
   prompts init             -> beacon init
   prompts config           -> beacon config
   prompts onboard          -> beacon onboard
+  prompts library          -> library library
 intent
   intent show             -> runtime intent-show
   intent proposals        -> runtime intent-proposals
