@@ -1200,19 +1200,13 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
                 } else {
                     state.git.code_changes(&root).await
                 };
-                // Store commits made while checks ran leave the code as it
-                // was too (ADR 0077).
-                if !crate::stores::at_planned_base(
-                    &state,
-                    &root,
-                    &identity.commit,
-                    &after.head_commit,
-                )
-                .await
-                {
+                // HEAD must still be where the checks started. That is the
+                // recorded commit, or a descendant of it by store commits
+                // only (ADR 0077 amendment); any move while checks ran fails.
+                if after.head_commit != head {
                     drift = Some(format!(
-                        "HEAD moved from {} to {} while checks ran",
-                        identity.commit, after.head_commit
+                        "HEAD moved from {head} to {} while checks ran",
+                        after.head_commit
                     ));
                 } else if let Err(error) = &code {
                     drift = Some(format!(

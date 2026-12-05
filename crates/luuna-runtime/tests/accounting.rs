@@ -495,8 +495,10 @@ async fn a_new_plan_revision_shows_what_the_ticket_already_spent() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["id"], ticket.as_str());
     assert_eq!(view["usage"], *carried);
-    // Work in progress is never superseded by a re-plan.
-    assert_eq!(harness.run(id).await["state"], "validating");
+    // The earlier revision's candidate never started its checks and its
+    // approval no longer covers the latest revision, so the re-plan settles
+    // it instead of leaving it validating forever (ADR 0083 amendment).
+    assert_eq!(harness.run(id).await["state"], "cancelled");
 }
 
 #[tokio::test]

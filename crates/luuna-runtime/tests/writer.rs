@@ -495,15 +495,14 @@ async fn an_approved_writer_changes_only_its_worktree_and_records_a_candidate() 
         fs::read_to_string(repo.path().join("src/main.py")).unwrap(),
         "print('fixture')\n"
     );
-    // A validating run has no active process to cancel and cannot be implemented again.
-    assert_eq!(
-        harness
-            .request("POST", &format!("/api/v1/runs/{run_id}/cancel"), None)
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
+    // A validating run cannot be implemented again. Its checks never started,
+    // so no worker owns it and cancel settles it (ADR 0083 amendment).
     assert_eq!(harness.implement(&run_id).await.0, StatusCode::CONFLICT);
+    let (status, cancelled) = harness
+        .request("POST", &format!("/api/v1/runs/{run_id}/cancel"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["state"], "cancelled");
 }
 
 #[tokio::test]
