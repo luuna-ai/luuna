@@ -798,6 +798,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             decision_reason: None,
+            extra: Default::default(),
         }
     }
 

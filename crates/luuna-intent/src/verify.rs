@@ -550,6 +550,7 @@ fn parse_graph_record(value: &Map<String, Value>) -> GraphRecord {
             decided_at: optional_string(value, "decidedAt"),
             decision_reason: optional_string(value, "decisionReason"),
             endorses: endorsement(value),
+            extra: Default::default(),
         });
     }
     GraphRecord::Edge(EdgeRecord {
@@ -563,6 +564,7 @@ fn parse_graph_record(value: &Map<String, Value>) -> GraphRecord {
         proposed_by: optional_string(value, "proposedBy"),
         proposal: optional_string(value, "proposal"),
         created_at: optional_string(value, "createdAt").unwrap_or_default(),
+        extra: Default::default(),
     })
 }
 

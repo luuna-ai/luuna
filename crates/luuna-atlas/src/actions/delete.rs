@@ -72,7 +72,7 @@ pub fn run_delete(
                 store::read_records(&path, &a.registry, a.ctx.globals.allow_unknown_types)?;
             let mut selected = std::collections::HashSet::new();
             for id in ids {
-                selected.insert(records::resolve_record_id(&current, &id)?);
+                selected.extend(records::resolve_record_indices(&current, &id)?);
             }
             let mut deleted = Vec::new();
             let mut kept = Vec::new();

@@ -244,6 +244,7 @@ pub fn ask_agent_question(paths: &RootsPaths, input: AskInput<'_>) -> RootsResul
             findings: None,
             snoozed_until: None,
             session: session.clone(),
+            extra: Default::default(),
         };
         rows.push(question.clone());
         Ok((rows, true, question))

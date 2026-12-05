@@ -456,6 +456,7 @@ pub fn file_mentions(
                     decided_by: None,
                     decided_at: None,
                     decision_reason: None,
+                    extra: Default::default(),
                 };
                 rows.push(record.clone());
                 filed.push(record);

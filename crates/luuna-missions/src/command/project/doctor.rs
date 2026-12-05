@@ -242,9 +242,49 @@ fn schema(lines: &[Line]) -> Check {
         )
     }
 }
-fn duplicates(issues: &[Line], templates: &[Line]) -> Check {
+/// True when a record stamped `candidate` should replace one stamped
+/// `current` while deduplicating: the newest `updatedAt` wins, and a tie (or a
+/// record with no stamp on either side) keeps the later line, as Go does.
+/// Stamps are compared as instants when both parse as RFC 3339, otherwise as
+/// text, which orders the store's own `now_iso` format correctly.
+pub(super) fn replaces(candidate: &str, current: &str) -> bool {
+    match (
+        chrono::DateTime::parse_from_rfc3339(candidate),
+        chrono::DateTime::parse_from_rfc3339(current),
+    ) {
+        (Ok(a), Ok(b)) => a >= b,
+        _ => candidate >= current,
+    }
+}
+/// The line number that `doctor --fix` keeps for each id: the line with the
+/// newest `updatedAt`, so a stale copy left by a union merge never wins just
+/// because it sits later in the file.
+pub(super) fn winners(lines: &[Line]) -> HashMap<String, usize> {
+    let mut best: HashMap<String, (usize, String)> = HashMap::new();
+    for line in lines {
+        if line.error.is_some() {
+            continue;
+        }
+        let Some(id) = text(field(line.parsed.as_ref(), "id")) else {
+            continue;
+        };
+        let stamp = text(field(line.parsed.as_ref(), "updatedAt")).unwrap_or_default();
+        match best.get(id) {
+            Some((_, current)) if !replaces(stamp, current) => {}
+            _ => {
+                best.insert(id.to_owned(), (line.number, stamp.to_owned()));
+            }
+        }
+    }
+    best.into_iter().map(|(id, (n, _))| (id, n)).collect()
+}
+fn duplicates(issues: &[Line], templates: &[Line], plans: &[Line]) -> Check {
     let mut details = Vec::new();
-    for (name, lines) in [("issues.jsonl", issues), ("templates.jsonl", templates)] {
+    for (name, lines) in [
+        ("issues.jsonl", issues),
+        ("templates.jsonl", templates),
+        ("plans.jsonl", plans),
+    ] {
         let mut counts = HashMap::new();
         let mut order = Vec::new();
         for line in lines {
@@ -593,9 +633,14 @@ pub(super) fn collect(store: &Store) -> Result<Vec<Check>, Failure> {
             .as_deref()
             .unwrap_or_default(),
     );
+    let plans = lines(
+        read_optional(&store.path(DataFile::Plans))?
+            .as_deref()
+            .unwrap_or_default(),
+    );
     checks.push(integrity(&issues, &templates));
     checks.push(schema(&issues));
-    checks.push(duplicates(&issues, &templates));
+    checks.push(duplicates(&issues, &templates, &plans));
     let tickets = store.read_tickets()?;
     checks.push(references(&tickets));
     checks.push(bidirectional(&tickets));

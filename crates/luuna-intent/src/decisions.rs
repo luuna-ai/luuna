@@ -177,6 +177,7 @@ fn insert_edge(
             proposed_by: Some(draft.proposed_by.to_owned()),
             proposal: Some(draft.proposal.to_owned()),
             created_at: iso_at(draft.now),
+            extra: Default::default(),
         };
         graph.edges.push(edge.clone());
         let change = if draft.rel == EdgeRel::Replaces {
@@ -733,6 +734,7 @@ mod tests {
             decided_by: None,
             decided_at: None,
             decision_reason: None,
+            extra: Default::default(),
         }
     }
 

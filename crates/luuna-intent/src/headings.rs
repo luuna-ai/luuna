@@ -267,6 +267,7 @@ pub fn file_heading(
             created_at: at.clone(),
             dismissed_by: None,
             dismissed_at: None,
+            extra: Default::default(),
         };
         rows.push(heading.clone());
         Ok((rows, true, heading))

@@ -306,6 +306,7 @@ fn add_questions(
                 findings: None,
                 snoozed_until: None,
                 session: Some(session.to_owned()),
+                extra: Default::default(),
             };
             rows.push(question.clone());
             made.push(question);

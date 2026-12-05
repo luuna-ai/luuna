@@ -238,6 +238,7 @@ fn create_idea(
         decided_at: None,
         decision_reason: None,
         endorses: None,
+        extra: Default::default(),
     };
     let directory = canonical_node_dir(paths, &node);
     // A generated identifier makes an existing directory a conflict rather
@@ -491,6 +492,7 @@ fn insert_derives(
         proposed_by: None,
         proposal: None,
         created_at: iso_at(now),
+        extra: Default::default(),
     };
     graph.edges.push(edge.clone());
     Ok(edge)
