@@ -378,9 +378,15 @@ pub async fn watch(args: &[String], program: &str) -> Report {
     // Output reaches the terminal as soon as it is read, prompts without a newline included;
     // complete lines are logged and triaged from one buffer per stream.
     let mut pending: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    // The pipes can close before the app exits; then only the app's exit and interrupts are
+    // waited for, so Ctrl-C still stops it.
+    let mut output_closed = false;
     loop {
+        if output_closed && done {
+            break;
+        }
         tokio::select! {
-            chunk = rx.recv() => match chunk {
+            chunk = rx.recv(), if !output_closed => match chunk {
                 Some((is_err, bytes)) => {
                     if is_err {
                         let mut e = std::io::stderr().lock();
@@ -396,7 +402,7 @@ pub async fn watch(args: &[String], program: &str) -> Report {
                     }
                     last_line = std::time::Instant::now();
                 }
-                None => break,
+                None => output_closed = true,
             },
             _ = tick.tick() => {
                 // An incident with nothing logged after it for two seconds is complete.
