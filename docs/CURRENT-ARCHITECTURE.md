@@ -61,6 +61,14 @@ cannot run (no bubblewrap, disabled user namespaces, Windows for now) the
 session still runs and the run's `agent.sandbox` event and the doctor say so.
 Repository checks still run with the developer's permissions.
 
+An open network in the macOS profile is IP only, so no Unix-domain socket
+(Docker's, for one) is reachable from a sandbox ([ADR 0090](decisions/0090-close-sandbox-and-secret-leaks.md)).
+Saved credentials reach only the runtime, never `lu`'s own environment or
+`lu sbx`. One credential detector, `crates/luuna-secrets`, serves the pre-push
+policy, repair prompts, Pi's diagnostics and the executor, which redacts the
+stored and streamed check output; `lu prompts emit` refuses store-built
+targets that leave the project or pass through a symbolic link.
+
 A project that still keeps tickets and memory in the runtime store moves them
 into its checkout with `lu migrate` ([ADR 0073](decisions/0073-migrate-runtime-stores-into-the-repository.md)):
 the stores are copied whole into `.luuna/`, never merged with records already
