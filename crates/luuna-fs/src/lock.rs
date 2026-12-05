@@ -15,6 +15,9 @@
 //!   reclaim one lock and then both write. Removing the lock by name without
 //!   the guard allowed that, and so did renaming it aside and back: the
 //!   rename back can overwrite a lock a third taker created meanwhile.
+//! - A holder refreshes its lock's modification time every third of the
+//!   stale age while it holds it, so only a lock whose holder died grows
+//!   stale, never one held by a slow but running process.
 //! - The timeout equals the stale age and the stale check runs before the
 //!   deadline check, so a lock left by a crash is always reclaimed rather
 //!   than reported as a timeout.
@@ -27,6 +30,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -94,12 +98,17 @@ impl std::error::Error for LockError {
     }
 }
 
-/// A held `<path>.lock`. Dropping it removes the lock file, also when the
-/// holder fails or panics.
+/// A held `<path>.lock`. While it is held, a background thread refreshes the
+/// lock file's modification time every third of the stale age, so a holder
+/// that is still running is never judged stale, however long it holds the
+/// lock (for example while it waits for a second lock). Dropping it stops
+/// the refresh and removes the lock file, also when the holder fails or
+/// panics.
 #[derive(Debug)]
 #[must_use = "the lock is released as soon as this value is dropped"]
 pub struct FileLock {
     path: PathBuf,
+    heartbeat: Option<Heartbeat>,
 }
 
 impl FileLock {
@@ -111,7 +120,52 @@ impl FileLock {
 
 impl Drop for FileLock {
     fn drop(&mut self) {
+        if let Some(heartbeat) = self.heartbeat.take() {
+            heartbeat.stop();
+        }
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// The thread that keeps a held lock fresh.
+#[derive(Debug)]
+struct Heartbeat {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Heartbeat {
+    fn start(lock: PathBuf, every: Duration) -> Option<Heartbeat> {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("luuna-fs-lock".into())
+            .spawn(move || {
+                let (stopped, wake) = &*signal;
+                let mut stopped = stopped.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let (guard, waited) = wake
+                        .wait_timeout_while(stopped, every, |stopped| !*stopped)
+                        .unwrap_or_else(|e| e.into_inner());
+                    stopped = guard;
+                    if !waited.timed_out() {
+                        return;
+                    }
+                    let _ = fs::OpenOptions::new()
+                        .write(true)
+                        .open(&lock)
+                        .and_then(|file| file.set_modified(SystemTime::now()));
+                }
+            })
+            .ok()?;
+        Some(Heartbeat { stop, thread })
+    }
+
+    fn stop(self) {
+        let (stopped, wake) = &*self.stop;
+        *stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_all();
+        let _ = self.thread.join();
     }
 }
 
@@ -133,12 +187,24 @@ pub fn acquire_with(path: &Path, options: LockOptions) -> Result<FileLock, LockE
     let deadline = Instant::now() + options.timeout;
     loop {
         match create_lock(&lock) {
-            Ok(()) => return Ok(FileLock { path: lock }),
-            Err(error) if is_contention(&error) => {}
+            Ok(()) => {
+                let heartbeat = Heartbeat::start(lock.clone(), options.stale_after / 3);
+                return Ok(FileLock {
+                    path: lock,
+                    heartbeat,
+                });
+            }
+            // A held lock: reclaim it if its holder died, and if that freed
+            // it, try again at once.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if reclaim(&lock, options.stale_after) == Reclaim::Freed {
+                    continue;
+                }
+            }
+            // Windows: a lock being deleted, or a folder that refuses the
+            // file. Either way wait, within the deadline, never at once.
+            Err(error) if is_windows_denial(&error) => {}
             Err(source) => return Err(LockError::Io { lock, source }),
-        }
-        if reclaim(&lock, options.stale_after) == Reclaim::Freed {
-            continue;
         }
         if Instant::now() >= deadline {
             return Err(LockError::Timeout { lock });
@@ -148,7 +214,7 @@ pub fn acquire_with(path: &Path, options: LockOptions) -> Result<FileLock, LockE
 }
 
 /// Removes the lock file `lock` if it is older than `stale_after`, through
-/// the same rename-aside check as [`acquire`]. Returns whether a stale lock
+/// the same guarded check as [`acquire`]. Returns whether a stale lock
 /// was removed. For doctors that clear leftover locks.
 pub fn reclaim_stale(lock: &Path, stale_after: Duration) -> bool {
     lock_observation(lock).is_some() && reclaim(lock, stale_after) == Reclaim::Freed
@@ -162,9 +228,8 @@ fn create_lock(lock: &Path) -> io::Result<()> {
     options.open(lock).map(drop)
 }
 
-fn is_contention(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::AlreadyExists
-        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
+fn is_windows_denial(error: &io::Error) -> bool {
+    cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
 }
 
 fn jitter(retry: Duration) -> Duration {
@@ -557,6 +622,29 @@ mod tests {
             other => panic!("expected an I/O error, got {other:?}"),
         }
         fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_running_holder_keeps_its_lock_fresh() {
+        // A holder that keeps the lock past the stale age (for example while
+        // it waits for a second lock) is not reclaimed by another taker.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("d.jsonl");
+        let short = LockOptions {
+            timeout: Duration::from_millis(900),
+            retry: Duration::from_millis(10),
+            stale_after: Duration::from_millis(300),
+        };
+        let held = acquire_with(&data, short).unwrap();
+        let error = acquire_with(&data, short).unwrap_err();
+        assert!(matches!(error, LockError::Timeout { .. }), "{error:?}");
+        assert!(held.path().exists());
+        drop(held);
+        assert!(!lock_path(&data).exists());
+        // Without a holder, the same lock goes stale and is reclaimed.
+        fs::write(lock_path(&data), "").unwrap();
+        thread::sleep(Duration::from_millis(350));
+        drop(acquire_with(&data, short).unwrap());
     }
 
     #[test]
