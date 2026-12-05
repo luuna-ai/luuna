@@ -659,6 +659,18 @@ async fn history_lists_turns_with_their_raw_messages() {
     assert_eq!(turns[0]["user"], "first");
     assert_eq!(turns[1]["assistant"][0]["content"][0]["text"], "two");
     assert_eq!(turns[1]["state"], "done");
+    // A12: one turn by id.
+    let second = turns[1]["turn_id"].as_str().unwrap().to_string();
+    let one: Value =
+        serde_json::from_str(&host.history_of(&session, &id, Some(&second)).unwrap()).unwrap();
+    assert_eq!(one["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(one["turns"][0]["user"], "second");
+    assert_eq!(
+        host.history_of(&session, &id, Some("nope"))
+            .unwrap_err()
+            .code,
+        Code::NotFound
+    );
     // The second request replays the first exchange.
     let body = &engine.seen.lock().unwrap()[1].body;
     assert!(body.contains(r#""messages":[{"role":"user","content":"first"},{"role":"assistant","content":[{"type":"text","text":"one"}]},{"role":"user","content":"second"}]"#), "{body}");

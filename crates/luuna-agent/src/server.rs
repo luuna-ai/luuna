@@ -128,6 +128,7 @@ struct Message {
     max_tool_rounds: Option<u64>,
     keep_partial: Option<bool>,
     keep: Option<Vec<String>>,
+    turn_id: Option<String>,
 }
 
 enum Line {
@@ -354,7 +355,11 @@ async fn handle(
             None,
         )),
         "history" => Ok((
-            host.history(session, &need(message.conversation_id, "conversation_id")?)?,
+            host.history_of(
+                session,
+                &need(message.conversation_id, "conversation_id")?,
+                message.turn_id.as_deref(),
+            )?,
             None,
         )),
         "delete_all" => Ok((

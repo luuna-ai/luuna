@@ -70,7 +70,7 @@ The exact file is `DAILY_WORKSPACE` in `crates/luuna-agent/src/profile.rs`.
 | `submit` | `conversation_id`, `request_id` (client UUID; idempotency key), `content` (a non-empty string, or a non-empty list of `text`, `image` and `document` blocks, A7) | `accepted {turn_id, duplicate:bool}`, then events |
 | `tool_result` | `conversation_id`, `call_id`, `park_token`, `content` (a string, or a list of `text` and `image` blocks, A7), `is_error` | `tool_result_ok {duplicate:bool}` |
 | `cancel` | `conversation_id`, `keep_partial?` (bool, default false, A4) | `cancelled {state:"idle", turn_id?, turn_state?}` |
-| `history` | `conversation_id` | `history {turns:[{turn_id, request_id, user, assistant:[raw message objects], state}]}` |
+| `history` | `conversation_id`, `turn_id?` (A12) | `history {turns:[{turn_id, request_id, user, assistant:[raw message objects], state}]}` |
 | `delete` | `conversation_id` | `deleted {}` (rows removed, `VACUUM`-free; journal records only a tombstone with no content) |
 | `delete_all` | `keep?` ([conversation_id], A11) | `deleted {count}`: every conversation of the caller's profile except those in `keep`, each removed as by `delete` |
 
@@ -79,6 +79,8 @@ Content of any other block type (`tool_use`, `tool_result`, `thinking`, server-t
 `open.max_tool_rounds` (A1) narrows the profile's limit: it is clamped to `1..=profile.max_tool_rounds`, stored with the conversation (an `open` without it uses the stored value, else the profile's) and is not part of the fingerprint. Daily Workspace sends its `maxToolRounds` setting.
 
 `cancel.keep_partial` (A4): when true, the turn's completed rounds (model messages whose every tool call has a committed result) stay in replay; still-parked calls of the last round are closed with the error result "Cancelled by the user before this tool ran."; the turn becomes `cancelled_partial`. If no model message of the turn was committed yet there is nothing to keep, and the turn becomes `cancelled`. When false, the whole turn becomes `cancelled` and is excluded from replay. `cancelled.turn_id` and `cancelled.turn_state` (`cancelled` or `cancelled_partial`) are present when the cancel ended a turn. Client flow on Stop after tools already ran: send the `tool_result` of every call that finished, then `cancel {keep_partial:true}`; if no tool changed anything, `cancel` without it.
+
+`history.turn_id` (A12) returns only that turn (`not_found` if it is not this conversation's). A `history` reply longer than the client's 64 MiB line cap is refused with `bad_request` instead of being sent; a client resyncing one turn asks for it by `turn_id`, which its own limits keep well under the cap.
 
 `delete_all` (A11) lets a client honour "delete all history" for conversations it no longer has ids for (an earlier launch, a crash before the id was saved). It only ever touches the caller's profile. Like `delete`, it needs no seal key and stops any run first.
 

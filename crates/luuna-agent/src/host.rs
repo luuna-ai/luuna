@@ -130,6 +130,9 @@ impl Session {
     }
 }
 
+/// The longest line a client must accept (A10); a `history` reply is kept under it.
+pub const MAX_REPLY_BYTES: usize = 64 * 1024 * 1024;
+
 /// A driver to start once the reply that announced it has been queued, so events follow it.
 #[derive(Debug)]
 pub struct Start {
@@ -870,9 +873,27 @@ impl Host {
 
     /// `history`: every turn with its user content and its assistant messages, byte for byte.
     pub fn history(&self, session: &Session, conversation_id: &str) -> Result<String, AgentError> {
+        self.history_of(session, conversation_id, None)
+    }
+
+    /// `history`, of one turn when `turn_id` is given (A12). A reply that would be longer than
+    /// the client's line cap ([`MAX_REPLY_BYTES`]) is refused with `bad_request` rather than sent
+    /// as a line the client cannot read; one turn is bounded by its own limits.
+    pub fn history_of(
+        &self,
+        session: &Session,
+        conversation_id: &str,
+        turn_id: Option<&str>,
+    ) -> Result<String, AgentError> {
         self.opened(session, conversation_id)?;
         let journal = self.journal();
-        let turns = journal.turns(conversation_id)?;
+        let mut turns = journal.turns(conversation_id)?;
+        if let Some(wanted) = turn_id {
+            turns.retain(|turn| turn.id == wanted);
+            if turns.is_empty() {
+                return Err(AgentError::not_found("no such turn"));
+            }
+        }
         let entries = journal.entries(conversation_id)?;
         drop(journal);
         let mut out = Vec::new();
@@ -912,10 +933,16 @@ impl Host {
             kind: &'static str,
             turns: Vec<HistoryTurn>,
         }
-        Ok(to_line(&History {
+        let line = to_line(&History {
             kind: "history",
             turns: out,
-        }))
+        });
+        if line.len() > MAX_REPLY_BYTES {
+            return Err(AgentError::bad_request(
+                "this history is longer than a line may be; ask for one turn with turn_id",
+            ));
+        }
+        Ok(line)
     }
 
     /// `delete`: stops any run and removes every row of the conversation; the journal keeps only a
