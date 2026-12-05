@@ -490,7 +490,7 @@ async fn unattended_answers_run_each_requested_step() {
         "npm test is already a required check of demo.",
         "Manifest r1 confirmed",
         "demo baseline passed",
-        "Atlas Codex integration in AGENTS.md and .codex/config.toml",
+        "Memory Codex integration in AGENTS.md and .codex/config.toml",
     ] {
         assert!(lines.contains(expected), "missing {expected:?} in\n{lines}");
     }

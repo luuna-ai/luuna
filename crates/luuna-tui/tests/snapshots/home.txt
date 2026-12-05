@@ -1,4 +1,4 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Home ═══════════════════════════════════════════════════════════════════════════════╗
 ║   1 Home *                  ║║> Demo workspace                                                                       ║
@@ -8,22 +8,22 @@
 ║   5 Expert memory           ║║Work: 1 ticket, 1 active run                                                           ║
 ║   6 Prompts                 ║║Repository: api                                                                        ║
 ║   7 Runs                    ║║Checkout: /fixture/api                                                                 ║
-║     Set up a project        ║║+ passed                                                                               ║
-║   : Commands                ║║Baseline run: baseline-1                                                               ║
-║   ? Help                    ║║Manifest revision: 2                                                                   ║
-║                             ║║Commit: aabbcc                                                                         ║
+║   8 Intent                  ║║+ passed                                                                               ║
+║   9 Configuration           ║║Baseline run: baseline-1                                                               ║
+║     Set up a project        ║║Manifest revision: 2                                                                   ║
+║   : Commands                ║║Commit: aabbcc                                                                         ║
+║   ? Help                    ║║                                                                                       ║
+║                             ║║AT A GLANCE                                                                            ║
+║                             ║║   5 Expert memory         1 record (1 project)                                        ║
+║                             ║║   6 Prompts               1 versioned: review                                         ║
+║                             ║║   8 Intent                2 ideas, 1 links (1 anchor, 1 idea)                         ║
+║                             ║║   9 Agent instructions    1 file(s), 1 to fix (open Configuration)                    ║
 ║                             ║║                                                                                       ║
 ║                             ║║NEEDS ATTENTION                                                                        ║
 ║                             ║║Project: demo                                                                          ║
 ║                             ║║Greeting                                                                               ║
 ║                             ║║? plan_ready                                                                           ║
-║                             ║║Review the immutable plan                                                              ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║                             ║║                                                                                       ║
-║PROJECT                      ║║                                                                                       ║
+║PROJECT                      ║║Review the immutable plan                                                              ║
 ║demo                         ║║                                                                                       ║
 ║                             ║║                                                                                       ║
 ║NEXT PLAN USES               ║║                                                                                       ║

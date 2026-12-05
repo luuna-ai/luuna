@@ -18,7 +18,7 @@ export function ProjectComponents(props: ComponentsProps) {
     state.setStatus(next); state.onStatusChange(next);
   });
   return <Section id="components-heading" variant="subpanel" className="project-components" title="Project components"
-    description="Tickets in Missions, chosen knowledge in Atlas and versioned prompts in Beacon. What you select here is bound into the plan you approve."
+    description="Tickets (lu tickets), expert memory (lu memory), versioned prompts (lu prompts) and intent (lu intent). What you select here is bound into the plan you approve."
     accessory={<Button variant="text" disabled={!client || busy || loading} data-capability="components.status" onClick={() => state.setRefreshTick((value) => value + 1)}>Refresh components</Button>}>
     {state.error && <ErrorBanner message={state.error} onDismiss={() => state.setError("")} />}
     {status?.enabled ? <StatusLine className="component-status">{loading ? "Refreshing component state…" : "Project components enabled"}</StatusLine>

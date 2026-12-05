@@ -264,6 +264,7 @@ fn restrict_to_owner(directory: &std::path::Path) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+mod agent_files;
 mod agent_sandbox;
 mod audit;
 mod baselines;
@@ -744,6 +745,7 @@ pub fn router(state: AppState) -> Router {
             post(store_mode::migrate),
         )
         .route("/api/v1/projects/{id}/repo-config", get(repo_config::show))
+        .route("/api/v1/projects/{id}/agent-files", get(agent_files::show))
         .route(
             "/api/v1/projects/{id}/repo-config/trust",
             post(repo_config::trust),

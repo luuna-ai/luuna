@@ -1726,6 +1726,23 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
                 rows.join("\n")
             )
         }
+        "projects.agentfiles.show" => {
+            let rows = map(f(v, "repositories")?, |r| {
+                let files = map(f(r, "files")?, |file| {
+                    let findings = map(f(file, "findings")?, |x| {
+                        Ok(format!("\n      {} {}", s(f(x, "level")?), s(f(x, "text")?)))
+                    })?;
+                    Ok(format!(
+                        "    {}  {}{}",
+                        s(f(file, "path")?),
+                        if f(file, "present")?.truthy() { "present" } else { "missing" },
+                        findings.join("")
+                    ))
+                })?;
+                Ok(format!("  {}  {}\n{}", s(f(r, "repository")?), s(f(r, "local_path")?), files.join("\n")))
+            })?;
+            format!("{} warning(s)\n{}", s(f(v, "warnings")?), rows.join("\n"))
+        }
         "projects.storemode.show" | "projects.storemode.set" | "projects.storemode.migrate" => {
             let (mode, repository, problem) = (f(v, "mode")?, f(v, "repository")?, f(v, "problem")?);
             let migrated = match o(v, "migrated") {

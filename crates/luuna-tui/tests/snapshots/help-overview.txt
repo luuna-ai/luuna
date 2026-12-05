@@ -28,7 +28,8 @@ PROJECTS  Register repositories, confirm their manifest and record a baseline.
   rebind <project> <repository>     Rebind a moved or re-identified checkout
   remove-project <project>          Remove a project from every list, keeping its records
   components <project>              Show whether project components are enabled
-  enable-components <project>       Enable Missions, Atlas and Beacon for a project
+  enable-components <project>       Enable tickets, memory and prompts (Missions, Atlas, Beacon) for
+                                    a project
   intent-init <project>             Initialize intent
   store-mode <project>              Show where a project's component data is stored and what it can
                                     be changed to
@@ -40,6 +41,8 @@ PROJECTS  Register repositories, confirm their manifest and record a baseline.
                                     the settings that apply
   trust-repo-config <project>       Trust the exact .luuna/config.toml a repository holds now, so
                                     settings that loosen a protection apply
+  agent-files <project>             Show and audit the files that instruct coding agents in each
+                                    checkout (AGENTS.md, CLAUDE.md, settings)
   project-events <project>          Replay the project's durable event record
   propose-scaffold <profile> <name> <parent-dir>
                                     Propose a new project scaffold for a stack profile

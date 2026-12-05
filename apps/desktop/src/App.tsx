@@ -8,6 +8,8 @@ import { Board } from "./Board";
 import { Help } from "./Help";
 import { Settings } from "./Settings";
 import { Orbit } from "./Orbit";
+import { IntentView } from "./IntentView";
+import { Configuration } from "./Configuration";
 import { Sessions } from "./sessions/Sessions";
 import { ConnectPage, RuntimeCard } from "./shell/Connection";
 import { WindowSidebar } from "./shell/WindowSidebar";
@@ -59,6 +61,8 @@ export function App() {
       <ViewSlot hidden={gated || view !== "projects"} entering={entering === "projects"}><ProjectPanel client={client} connectionEpoch={connectionEpoch} requested={requested} onSelection={onSelection} /></ViewSlot>
       <ViewSlot hidden={gated || view !== "orbit"} entering={entering === "orbit"}><Orbit client={client} projectId={switcher.selected} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onNavigate={navigate} /></ViewSlot>
       <ViewSlot hidden={gated || view !== "sessions"} entering={entering === "sessions"}><Sessions runtime={runtime} projectId={switcher.selected} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "intent"} entering={entering === "intent"}><IntentView client={client} projectId={switcher.selected} onNavigate={navigate} /></ViewSlot>
+      <ViewSlot hidden={gated || view !== "config"} entering={entering === "config"}><Configuration client={client} projectId={switcher.selected} connectionEpoch={connectionEpoch} refreshEpoch={refresh} onNavigate={navigate} /></ViewSlot>
       <ViewSlot hidden={gated || view !== "settings"} entering={entering === "settings"}><Settings client={client} connectionEpoch={connectionEpoch} refreshEpoch={refresh}><RuntimeCard runtime={runtime} /></Settings></ViewSlot>
       <ViewSlot hidden={view !== "help"} entering={entering === "help"}><Help /></ViewSlot>
       <CommandPalette open={palette} commands={finder.commands} loading={finder.loading} onClose={() => setPalette(false)} />

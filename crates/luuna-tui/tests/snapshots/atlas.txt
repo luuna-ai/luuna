@@ -1,4 +1,4 @@
- 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  : Commands  ? Help
+ 1 Home  2 Project  3 Repositories  4 Tickets  5 Expert memory  6 Prompts  7 Runs  8 Intent  9 Configuration
  LUUNA  ▸ demo  connected
 ╔ LUUNA ══════════════════════╗╔ > Expert memory ══════════════════════════════════════════════════════════════════════╗
 ║   1 Home                    ║║Search:                                                                                ║
@@ -8,11 +8,11 @@
 ║   5 Expert memory *         ║║                                   ║Scope: project                                     ║
 ║   6 Prompts                 ║║                                   ║Provenance: Maintainer notes                       ║
 ║   7 Runs                    ║║                                   ║Hash:                                              ║
-║     Set up a project        ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
-║   : Commands                ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
-║   ? Help                    ║║                                   ║                                                   ║
-║                             ║║                                   ║CONTENT                                            ║
-║                             ║║                                   ║Use structured errors                              ║
+║   8 Intent                  ║║                                   ║sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa║
+║   9 Configuration           ║║                                   ║aaaaaaaaaaaaaaaaaaaa                               ║
+║     Set up a project        ║║                                   ║                                                   ║
+║   : Commands                ║║                                   ║CONTENT                                            ║
+║   ? Help                    ║║                                   ║Use structured errors                              ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║
 ║                             ║║                                   ║                                                   ║

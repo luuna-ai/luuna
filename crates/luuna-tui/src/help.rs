@@ -40,6 +40,7 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 4] = [
             "migrate",
             "repo-config",
             "trust-repo-config",
+            "agent-files",
             "project-events",
             "propose-scaffold",
             "scaffold",

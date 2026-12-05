@@ -510,6 +510,26 @@ export interface RepoConfigStatus {
   effective: { agents_sandbox: "on" | "off"; network: "open" | "none" };
 }
 
+/** One finding about an agent instruction file (ADR 0098). */
+export interface AgentFileFinding { level: "ok" | "info" | "warning"; text: string }
+/** One file that instructs coding agents, as the checkout holds it now; content is redacted. */
+export interface AgentFile {
+  path: string;
+  purpose: string;
+  present: boolean;
+  link: string | null;
+  bytes: number;
+  hash: string | null;
+  content: string | null;
+  findings: AgentFileFinding[];
+}
+/** Every repository's agent instruction files and what to fix in them. */
+export interface AgentFilesStatus {
+  project_id: string;
+  warnings: number;
+  repositories: { repository: string; local_path: string; checkout_found: boolean; files: AgentFile[] }[];
+}
+
 export type MemoryScope = "project" | "process" | "user";
 
 export interface MemoryRecord {
@@ -1997,6 +2017,11 @@ export class LuunaClient {
 
   repoConfig(projectId: string, signal?: AbortSignal): Promise<RepoConfigStatus> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/repo-config`, { signal });
+  }
+
+  /** AGENTS.md, CLAUDE.md and the agent settings files of every checkout, with findings (ADR 0098). */
+  agentFiles(projectId: string, signal?: AbortSignal): Promise<AgentFilesStatus> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/agent-files`, { signal });
   }
 
   /** Trusts the file whose SHA-256 the developer reviewed; refused when it changed since. */

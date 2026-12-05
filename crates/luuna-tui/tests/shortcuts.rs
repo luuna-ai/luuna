@@ -606,6 +606,8 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "memory",
         "prompts",
         "runs",
+        "intent",
+        "config",
         "menu",
         "up",
         "down",

@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Component {
     pub name: &'static str,
+    /// What the developer calls it: the `lu` verb group's name (Tickets, Memory, Prompts, Intent).
     pub brand: &'static str,
+    /// The native engine behind it, named for attribution (ADR 0053, ADR 0066, ADR 0080).
+    pub engine: &'static str,
     pub store: &'static str,
     pub what: &'static str,
     pub prime: &'static [&'static str],
@@ -19,7 +22,8 @@ pub struct Component {
 pub const COMPONENTS: [Component; 4] = [
     Component {
         name: "missions",
-        brand: "Missions",
+        brand: "Tickets",
+        engine: "Missions",
         store: ".luuna/missions",
         what: "tickets and plans",
         prime: &["prime", "--compact"],
@@ -28,7 +32,8 @@ pub const COMPONENTS: [Component; 4] = [
     },
     Component {
         name: "atlas",
-        brand: "Atlas",
+        brand: "Memory",
+        engine: "Atlas",
         store: ".luuna/atlas",
         what: "expertise and memory",
         prime: &["prime"],
@@ -37,7 +42,8 @@ pub const COMPONENTS: [Component; 4] = [
     },
     Component {
         name: "beacon",
-        brand: "Beacon",
+        brand: "Prompts",
+        engine: "Beacon",
         store: ".luuna/beacon",
         what: "versioned prompts",
         prime: &["prime", "--compact"],
@@ -47,6 +53,7 @@ pub const COMPONENTS: [Component; 4] = [
     Component {
         name: "intent",
         brand: "Intent",
+        engine: "Intent",
         store: ".luuna/roots",
         what: "why the project exists",
         prime: &["prime"],

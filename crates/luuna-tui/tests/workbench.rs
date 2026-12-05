@@ -49,6 +49,8 @@ fn app() -> AppState {
     app.snapshots.insert("run".into(), run);
     app.snapshots.insert("candidate".into(),json!({"active":false,"evidence":{"candidate":{"hash":hash(),"revision":1,"repository_commits":{"api":"abc"}},"status":"reviewed","results":[{"recipe_id":"tests","status":"passed","exit_code":0}],"review":{"verdict":"passed","findings":[]}},"validate_allowed":false,"decision_reasons":{"validate":"already reviewed"}}));
     app.snapshots.insert("show-plan".into(),json!({"id":"plan-1","ticket_id":"ticket-1","revision":1,"hash":hash(),"tasks":[{"id":"api","repository_id":"api","role":"implementer","paths":["src"],"operations":["read","write"],"depends_on":[]}],"budgets":{"max_attempts":2,"timeout_seconds":90},"component_context":{"memory":[],"prompt":null}}));
+    app.snapshots.insert("intent-show".into(),json!({"settings":{"project":"demo","tier":1},"nodes":[{"id":"n-1","kind":"anchor","slug":"local-first","status":"committed","author":"human:dev","createdAt":"2026-11-01T00:00:00Z"},{"id":"n-2","kind":"idea","slug":"offline-sync","status":"open","author":"human:dev","createdAt":"2026-11-02T00:00:00Z"}],"edges":[{"id":"e-1","from":"n-2","to":"n-1","rel":"serves","by":"human:dev","createdAt":"2026-11-02T00:00:00Z"}]}));
+    app.snapshots.insert("agent-files".into(),json!({"project_id":"demo","warnings":1,"repositories":[{"repository":"api","local_path":"/fixture/api","checkout_found":true,"files":[{"path":"AGENTS.md","purpose":"Instructions every coding agent reads","present":true,"link":null,"bytes":42,"hash":"a".repeat(64),"content":"# API\n<!-- luuna:start -->\nRun lu prime","findings":[{"level":"ok","text":"Has Luuna's section, so agents run lu prime at session start."}]},{"path":"CLAUDE.md","purpose":"Instructions Claude Code reads","present":false,"link":null,"bytes":0,"hash":null,"content":null,"findings":[{"level":"warning","text":"No CLAUDE.md: Claude Code does not read AGENTS.md on its own."}]}]}]}));
     app.workbench.selected = app.snapshots["render-prompt"].clone();
     app
 }
@@ -125,6 +127,8 @@ fn snapshots_pin_actual_terminal_cells_for_component_layouts() {
         ("missions", Screen::Missions),
         ("atlas", Screen::Memory),
         ("beacon", Screen::PromptDetail),
+        ("intent", Screen::Intent),
+        ("configuration", Screen::Config),
     ] {
         let mut a = app();
         a.workbench.screen = screen;

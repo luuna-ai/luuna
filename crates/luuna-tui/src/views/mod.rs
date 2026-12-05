@@ -31,6 +31,10 @@ pub enum Screen {
     MemoryDetail,
     Prompts,
     PromptDetail,
+    /// Intent (formerly Roots, ADR 0080): why the project exists.
+    Intent,
+    /// The files that instruct coding agents, audited (ADR 0098).
+    Config,
     Runs,
     RunDetail,
     Plan,
@@ -49,6 +53,8 @@ pub const NAV: &[(&str, Screen, &str)] = &[
     ("Expert memory", Screen::Memory, "memory"),
     ("Prompts", Screen::Prompts, "prompts"),
     ("Runs", Screen::Runs, "runs"),
+    ("Intent", Screen::Intent, "intent"),
+    ("Configuration", Screen::Config, "config"),
     ("Set up a project", Screen::Setup, ""),
     ("Commands", Screen::Commands, "commands"),
     ("Help", Screen::Help, "help"),
@@ -83,6 +89,8 @@ pub struct WorkbenchState {
     pub initialized: bool,
     /// Which Orbit record the detail area shows first: `sbx` or the last Orbit mutation.
     pub orbit_detail: Option<String>,
+    /// The reads Home still makes for its overview, in order (memory, prompts, intent, files).
+    pub glance: Vec<&'static str>,
 }
 /// Each screen's keys, as (keymap action, what it does). The footer shows them with the key
 /// the developer actually has bound, preferring one that works without Fn on a Mac.
@@ -135,6 +143,8 @@ pub fn hint_items(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("discover", "forget"),
         ],
         Screen::Prompts => &[("open", "preview"), ("new", "new"), ("search", "search")],
+        Screen::Intent => &[("reload", "refresh")],
+        Screen::Config => &[("edit", "edit in your editor"), ("reload", "re-audit")],
         Screen::PromptDetail => &[("select", "use in plan"), ("edit", "new version")],
         Screen::Runs => &[("open", "open"), ("reload", "refresh")],
         Screen::RunDetail => &[
