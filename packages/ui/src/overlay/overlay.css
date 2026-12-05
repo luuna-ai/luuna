@@ -1,6 +1,6 @@
 /*
  * Overlays (ADR 0034 family 4; Mantine Modal, Drawer, Popover, Menu, Tooltip metrics from
- * specs/mantine-component-metrics.md): the native dialog, the drawer and the three floating panels, layer components.
+ * docs/design-reference/mantine-component-metrics.md): the native dialog, the drawer and the three floating panels, layer components.
  * Panels are --surface-overlay with the popover elevation, modals and drawers with the xl elevation; none blurs or
  * tints what is behind it. Hover rules are gated to a fine hover pointer; hover and focus changes are instant. Entrances reuse the keyframes of motion.css once, with a backwards
  * fill. There is no exit animation: a dialog or drawer closes instantly, so an approval or evidence decision never

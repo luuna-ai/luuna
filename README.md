@@ -1,127 +1,78 @@
 # Luuna
 
-Luuna is a local-first software engineering workbench for individual developers. A Tauri desktop client controls an independent Rust runtime that supervises Pi RPC workers, records durable evidence, and enforces approvals before implementation. In a developer's own repositories, the developer controls merging; Luuna's runtime has no automatic merge operation in v1.
+Luuna is a local-first software engineering workbench for individual developers. One command, `lu`, keeps a project's tickets, expert memory, prompts and intent in the repository itself (`.luuna/`), and drives supervised [Pi](https://github.com/earendil-works/pi) agents through baselines, approved plans, scoped writers, checks and independent review. The developer always controls merging: Luuna's runtime has no automatic merge.
 
-This repository is being established as an executable foundation. The design documents describe the intended product; they are not evidence that the complete workflow, desktop distribution, provider integration, or full v1 has shipped. Deterministic fixture tests and real provider smoke tests have different purposes and must be reported separately.
+- **`lu` command line and terminal workbench** (`crates/luuna-tui`): one Rust executable for every command and the interactive workbench.
+- **Runtime** (`crates/luuna-runtime`): an authenticated, loopback-only service that owns repository import, baselines, immutable plan approval, scoped writers, candidate checks, review and repair, with a durable event record.
+- **Desktop app** (`apps/desktop`): a Tauri and React client for the same runtime.
 
-The runtime provides repository import, supervised baselines, immutable plan approval and scoped writers in owned worktrees. The M3 implementation adds candidate-bound checks, fresh read-only reviewer sessions and bounded manual/optional automatic repair, with durable evidence and recovery. Deterministic integration and browser checks pass; genuine-provider M3 acceptance and native desktop/platform proof remain open. Publication is not implemented. The desktop shell connects to a separately started service.
+> **Status:** v0.1.0 is tagged, and no binary release has been published yet. Build from source as described below. Mac and Windows support is only claimed where a run on that platform is recorded.
 
-**Native components:** Missions, Atlas and Beacon execute as Rust libraries in the runtime and terminal ([ADR 0053](docs/decisions/0053-native-component-runtime.md)). They are the engine behind `lu tickets`, `lu memory` and `lu prompts`; nothing else is downloaded or checked out ([docs/COMPONENTS.md](docs/COMPONENTS.md)). Intent, the record of why a project exists (derived from Roots), is the crates `luuna-intent` and `luuna-intent-cli` behind `lu intent` and the desktop Intent panel ([ADR 0080](docs/decisions/0080-intent-is-part-of-lu.md)). Repository delivery follows the authorized consolidation workflow under [ADR 0044](docs/decisions/0044-one-repository-and-agent-shipping.md).
+## Quick start
 
-## Start here
+You need Rust 1.90.0 (pinned in `rust-toolchain.toml`), Git, and Node 24 or newer with npm: `lu init` installs Luuna's own copy of Pi with npm and runs it with Node. The repository's own JavaScript checks pin Node 24.19.0 and npm 11.9.0 (`.nvmrc`, `package.json`).
 
-1. Read [the current architecture](docs/CURRENT-ARCHITECTURE.md) for the decisions that govern new work.
-2. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before changing the repository.
-3. Use [AI-START-HERE.md](AI-START-HERE.md) for the implementation handoff and milestone exit criteria.
-4. Consult the [decision records](docs/decisions/) when a historical proposal disagrees with the current architecture.
-5. Use the [implementation roadmap](docs/IMPLEMENTATION-ROADMAP.md) for the next bounded assignment, milestone exits, and planning estimates.
+```sh
+cargo build --locked -p luuna-tui     # builds the lu / luuna executable
+export PATH="$PWD/bin:$PATH"          # bin/lu and bin/luuna launch it
+cd /path/to/your/repo
+lu init                               # guided setup of the repository's .luuna/ store
+```
 
-M0–M2 have recorded Linux evidence. The next acceptance work is the genuine-provider M3 feature/check/review/repair flow and native-platform proof; see the handoff and status report. Fixture sessions establish deterministic failure behavior, not provider compatibility. Adapters, publication and client parity follow those gates.
+Agent runs also need a model provider. Keep credentials in your environment or keychain, never in the repository. See [docs/INSTALL.md](docs/INSTALL.md) for the POSIX installer and [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for Windows.
 
-## Repository map
+## The `lu` command
 
-| Path | Purpose |
+Every command belongs to one group ([ADR 0076](docs/decisions/0076-one-lu-command-map.md)). Each verb runs in-process on the current repository's `.luuna/` store.
+
+| Group | What it covers |
 | --- | --- |
-| `apps/desktop/` | Tauri and React/TypeScript desktop foundation |
-| `crates/` | Rust domain, storage, service, and engine boundaries |
-| `schemas/` | Versioned Luuna domain contracts, distinct from Pi protocol records |
-| `fixtures/`, `tests/` | Deterministic protocol, contract, and integration checks |
-| `agents/` | Process-role contracts; these do not override runtime policy |
-| `docs/CURRENT-ARCHITECTURE.md` | Authoritative technical baseline |
-| `docs/decisions/` | Architecture decisions and explicit release requirements |
-| `components/missions/` | Luuna Missions, the maintained Seeds-derived task CLI |
-| `components/atlas/` | Luuna Atlas, the maintained Mulch-derived knowledge CLI |
-| `components/beacon/` | Luuna Beacon, the maintained Canopy-derived prompt CLI |
+| `lu tickets` | Tickets and plans (the Missions engine) |
+| `lu memory` | Expert memory with provenance (the Atlas engine) |
+| `lu prompts` | Versioned prompts (the Beacon engine) |
+| `lu intent` | Why the project exists and where it is going |
+| `lu repos` | Status, commands and sync across a project's repositories, `lu repos tidy` for a clean worktree |
+| `lu plan`, `lu run` | Plans, approvals and supervised agent runs |
 
-Only paths present in the checkout are executable components. The architecture includes later boundaries that need not be empty crates or placeholder packages today.
+`lu help` lists every verb. `lu sbx` opens a shell or agent CLI that can reach only the project's repositories, enforced by the operating system ([ADR 0036](docs/decisions/0036-orbit-and-project-sandbox.md)).
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `crates/luuna-tui` | The `lu` executable: command line and terminal workbench |
+| `crates/luuna-runtime` | The runtime service |
+| `crates/luuna-missions`, `luuna-atlas`, `luuna-beacon` | Native engines for tickets, memory and prompts |
+| `crates/luuna-intent`, `luuna-intent-cli` | Intent and the `lu intent` commands |
+| `crates/luuna-components` | How the runtime calls those engines |
+| `crates/luuna-domain`, `luuna-storage` | Contracts and the SQLite store with its event stream |
+| `crates/luuna-engine-pi`, `luuna-executor`, `luuna-process`, `luuna-git`, `luuna-discovery`, `luuna-sandbox` | Pi transport, check execution, process ownership, Git inspection, stack discovery and the sandbox |
+| `apps/desktop` | Tauri desktop app |
+| `packages/api-client`, `packages/ui` | Typed runtime client and the desktop component library |
+| `schemas/`, `fixtures/`, `examples/` | Versioned contracts and the fixtures and examples that test them |
+| `scripts/` | Smoke tests, audits and Windows packaging |
+| `packaging/` | POSIX installer and Homebrew formula draft |
+| `tools/pi` | Pi launch helper and the scope-guard tests |
+| `docs/` | Architecture, decisions and guides ([index](docs/README.md)) |
+| `.luuna/` | This repository's own tickets, memory, prompts and intent |
 
 ## Development
 
-Use Rust 1.90.0, as pinned in `rust-toolchain.toml`, and committed lockfiles. Rust validation starts with:
-
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-```
+cargo test --workspace --locked
 
-Consult [CONTRIBUTING.md](CONTRIBUTING.md) for frontend and service commands. Real Pi runs require a tested Pi version and an existing provider/model configuration. Keep credentials in private user configuration or environment bindings; never place them in fixtures or source control.
-
-For frontend and schema checks, use Node 24.19.0 (pinned in `.nvmrc`) or newer and npm 11.9.0:
-
-```sh
 npm ci --ignore-scripts
 npm test
 npm run typecheck
 npm run build
 ```
 
-With a private `LUUNA_API_TOKEN` of at least 32 bytes set, start the service with `cargo run --locked -p luuna-runtime`. Run `npm run dev` for the browser development client or `npm run desktop` for the native shell after installing Tauri prerequisites. Use the same private token in the client's connection form. See the [runtime configuration](CONTRIBUTING.md#run-the-connectivity-demo) for Pi/provider prerequisites and current limitations.
+This repository has no CI ([ADR 0041](docs/decisions/0041-no-repository-ci.md)). Run the checks locally and list the ones you ran, on which platform, in each pull request. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before changing the repository. [docs/CURRENT-ARCHITECTURE.md](docs/CURRENT-ARCHITECTURE.md) and the [decision records](docs/decisions/) govern new work.
 
-Linux cloud checks cannot establish Mac or Windows installation support. A frontend build cannot establish a working Tauri distribution. Report the commands and platforms actually exercised.
+To work on the desktop app, start the runtime with a private `LUUNA_API_TOKEN` of at least 32 bytes (`cargo run --locked -p luuna-runtime`), then run `npm run dev` for the browser client or `npm run desktop` for the native shell.
 
-## Homebrew packaging status
+## License
 
-A source-build formula draft for the Luuna command-line suite is available in
-the public [`luuna-ai/homebrew-luuna` tap](https://github.com/luuna-ai/homebrew-luuna)
-and is maintained with the source packaging files in
-[`packaging/homebrew-luuna`](packaging/homebrew-luuna/README.md). It has not yet
-passed Homebrew audit and source-build installation checks on supported macOS
-and Linux hosts, so treat it as unverified rather than a supported install path.
-The formula builds the runtime, terminal client and pinned Missions, Atlas and
-Beacon CLIs; it does not install either desktop app. See the desktop release
-matrix for artifacts and platform evidence needed before adding casks.
-
-## Install on macOS and Linux
-
-`packaging/installer/install.sh` is a POSIX installer that, once a release exists, installs `luuna` and `lu` for the
-current user without sudo. No release has been published yet, so there is nothing to download today. It does not
-cover Windows. See [docs/INSTALL.md](docs/INSTALL.md) and [ADR 0048](docs/decisions/0048-one-posix-installer.md).
-
-## Terminal workbench
-
-Build the terminal client with `npm run build:tui` (Rust 1.90.0, locked dependencies),
-then run `npm run tui` with a local runtime and private `LUUNA_API_TOKEN`. A missing
-token is entered without echo. `npm run tui -- help`, `npm run tui -- init` (guided
-project setup) and named commands such as `npm run tui -- projects --json` run the
-same executable.
-
-The interactive application uses the DOS palette and component layout from
-`luuna-ai`; its actions run in process, without Node. The checkout launcher
-resolves `target/debug/luuna-tui.exe` on Windows, or `luuna-tui` on Unix, and honors
-an explicit `CARGO_TARGET_DIR`. Installed Windows distributions carry their own
-native executable. See [the terminal client](crates/luuna-tui/README.md),
-[ADR 0029](docs/decisions/0029-rust-terminal-workbench.md) and
-[ADR 0037](docs/decisions/0037-single-rust-terminal-client.md).
-The [native terminal verification guide](docs/TERMINAL-VERIFICATION.md) describes
-the pinned build, real terminal audit and the limits of fixture evidence.
-
-## Orbit and the project sandbox
-
-`lu` is the short name of `luuna` (`bin/lu`, `bin/lu.cmd`). Orbit acts on every
-registered repository of a project at once; the sandbox opens a shell or agent
-that can reach only those repositories, enforced by the operating system
-([ADR 0036](docs/decisions/0036-orbit-and-project-sandbox.md)):
-
-```sh
-lu orbit luuna                                # branch, upstream, changes, recipes per repository
-lu orbit-exec luuna "git status --short" --parallel
-lu orbit-run luuna test                       # a confirmed manifest recipe where it is defined
-lu orbit-sync luuna                           # clone missing checkouts, fetch present ones
-lu repos tidy                                 # what blocks a run; --stash, --ignore-untracked, --restore (ADR 0079)
-lu sbx luuna                                  # a shell that sees only the project's repositories
-lu sbx luuna -- pi                            # or any agent CLI; --network none, --plan-only
-```
-
-Build the launcher once with `cargo build --locked -p luuna-sandbox`. It uses
-bubblewrap on Linux, `sandbox-exec` on macOS and an AppContainer on Windows; the
-desktop's Orbit view shows the same status, commands and sandbox plan. Orbit
-results are the developer's commands, never check evidence.
-
-## Design references and licensing
-
-The [desktop/Pi RPC proposal](LUUNA-Desktop-Pi-RPC-Full-Development-Proposal.md) supplies detailed rationale. The thirteen numbered chapters under `docs/`, [the complete reference](LUUNA-COMPLETE-REFERENCE.md), diagrams, examples, HTML, and PDF remain historical source material. Their original browser/TUI delivery order and conflicting API examples are superseded by the current architecture and decisions. Browser/TUI capability parity remains a full-v1 obligation.
-
-[FOUNDATION-STATUS.md](docs/FOUNDATION-STATUS.md) records the executable foundation checks and remaining milestones; [MVP-WALKTHROUGH.md](docs/MVP-WALKTHROUGH.md) is the end-to-end single-repository workflow and [MVP-EVIDENCE.md](docs/MVP-EVIDENCE.md) names what that MVP proves and omits. [VALIDATION-REPORT.md](VALIDATION-REPORT.md) concerns the original documentation pack.
-
-Luuna uses the [MIT license](LICENSE). The branded component distributions preserve upstream copyright and MIT notices; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Intent, derived from Roots, keeps its upstream MIT notice in [crates/luuna-intent/LICENSE](crates/luuna-intent/LICENSE). The three components are currently consumed as pinned Git submodules (see above) and are not published to a package registry. See [SECURITY.md](SECURITY.md) for handling sensitive findings.
+Luuna is released under the [MIT license](LICENSE). The Missions, Atlas, Beacon and Intent engines are derived from MIT-licensed upstream projects whose notices are kept in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [crates/luuna-intent/LICENSE](crates/luuna-intent/LICENSE). Report security issues as described in [SECURITY.md](SECURITY.md).

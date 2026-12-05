@@ -1,7 +1,7 @@
 /*
  * Navigation and shell components (PageHeader, SidebarFooter, NavGroup, RailLayout, SegmentedControl,
  * Stepper, TableOfContents). Token values only, with Mantine NavLink, SegmentedControl and Stepper metrics
- * (specs/mantine-component-metrics.md); state is shown by fill, weight, a tone mark and text, never by a coloured
+ * (docs/design-reference/mantine-component-metrics.md); state is shown by fill, weight, a tone mark and text, never by a coloured
  * edge. No transitions or animation: nothing here moves, and hover rules need a fine hover pointer.
  */
 

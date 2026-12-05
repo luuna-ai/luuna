@@ -6,7 +6,7 @@ Date: 2026-10-22. Status: Accepted. Supersedes [ADR 0033](0033-ledger-design-sys
 
 The owner directed that the whole theming and CSS token layer match Mantine's default theme exactly, and that the font be the one mantine.dev uses. This deliberately replaces ADR 0033's Ledger palette, its type styles and its Söhne font. Mantine is used for **values only**: design tokens are facts, Mantine is MIT licensed, and no Mantine source or stylesheet is vendored.
 
-**Values source.** `@mantine/core` 9.7.3 as served by jsDelivr (`esm/core/MantineProvider/default-theme.mjs`, `default-colors.mjs`, `styles.css`), plus mantine.dev's typography page and site CSS, read 2026-10-22 and recorded in [`specs/mantine-theme-values.md`](../../specs/mantine-theme-values.md). The typed truth table the tests use is `packages/ui/src/design/mantine-values.ts`.
+**Values source.** `@mantine/core` 9.7.3 as served by jsDelivr (`esm/core/MantineProvider/default-theme.mjs`, `default-colors.mjs`, `styles.css`), plus mantine.dev's typography page and site CSS, read 2026-10-22 and recorded in [`docs/design-reference/mantine-theme-values.md`](docs/design-reference/mantine-theme-values.md). The typed truth table the tests use is `packages/ui/src/design/mantine-values.ts`.
 
 ## Decisions
 

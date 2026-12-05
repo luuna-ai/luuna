@@ -1048,7 +1048,6 @@ dependencies = [
  "luuna-atlas",
  "luuna-beacon",
  "luuna-missions",
- "serde",
  "serde_json",
  "sha2",
  "tempfile",

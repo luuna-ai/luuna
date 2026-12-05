@@ -1,8 +1,8 @@
 # MVP walkthrough: one repository from import to a reviewed candidate
 
-Date: 2026-10-21. This is the representative single-repository workflow another developer follows end to end with the browser client, without editing the database or inventing data. `node scripts/mvp-ui-smoke.mjs` automates exactly these steps against the synthetic Pi fixture and records the result; a real provider follows the same steps with real model output. Read [AI-START-HERE.md](../AI-START-HERE.md) for the pins and [CURRENT-ARCHITECTURE.md](CURRENT-ARCHITECTURE.md) for what each step may and may not claim.
+Date: 2026-10-21. This is the representative single-repository workflow another developer follows end to end with the browser client, without editing the database or inventing data. `node scripts/mvp-ui-smoke.mjs` automates exactly these steps against the synthetic Pi fixture and records the result; a real provider follows the same steps with real model output. Read [CURRENT-ARCHITECTURE.md](CURRENT-ARCHITECTURE.md) for what each step may and may not claim.
 
-What the walkthrough does not cover is listed in [MVP-EVIDENCE.md](MVP-EVIDENCE.md): no publication or merge, one repository, no TUI, no memory integration, and no native Mac/Windows proof.
+What the walkthrough does not cover: no publication or merge, one repository, no TUI, no memory integration, and no native Mac/Windows proof.
 
 ## 0. Prerequisites
 

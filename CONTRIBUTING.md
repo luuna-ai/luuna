@@ -31,13 +31,13 @@ npm run typecheck
 npm run build
 ```
 
-Run `npm run components:setup` with Bun 1.4.3 after cloning, or clone with `--recurse-submodules` and then install frozen component dependencies. `npm run components:verify` checks exact pins; `npm run test:components` exercises real CLI JSON operations on disposable stores. Until the migration changes of [ADR 0044](docs/decisions/0044-one-repository-and-agent-shipping.md) bring them into this repository, the component sources live in their public `luuna-ai` repositories and are consumed as these pinned submodules.
+Missions, Atlas and Beacon are native crates of the root Cargo workspace ([ADR 0053](docs/decisions/0053-native-component-runtime.md), [ADR 0066](docs/decisions/0066-components-only-native.md)), so the root Cargo commands build and test them. `npm run components:setup` and `npm run components:verify` build the terminal client (`cargo build --locked -p luuna-tui`) and confirm each of `lu tickets`, `lu memory` and `lu prompts` answers; neither needs Bun or component checkouts. `npm run test:components` exercises the real commands on disposable stores. Both are separate from `npm test`.
 
 Intent (formerly Luuna Roots) is two crates of the root Cargo workspace, `crates/luuna-intent` and `crates/luuna-intent-cli` ([ADR 0080](docs/decisions/0080-intent-is-part-of-lu.md)), so the root `cargo fmt`, `cargo clippy` and `cargo test` commands build, lint and test it. Its `compat` and `behavior_fixtures` tests compare against fixtures captured on Windows and run only there; on other hosts they compile to zero tests.
 
 The remaining checks, each run where its prerequisites exist: `node scripts/check-hygiene.mjs` (no tracked session histories, auth stores, real `.env` files or dependencies); the terminal client against a built runtime, `npm run test:tui-terminal` and `node scripts/tui-interactive-audit.mjs --runtime <path> --components-root .` (tmux on Linux); the native desktop shell, `cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml`, on macOS and Windows.
 
-`npm test` includes component pin rejection tests, JSON-schema fixtures and API-client tests. These are separate from the Rust tests and component CLI suites. Each maintained CLI has its own Bun lockfile and package scripts; follow its package README rather than running its hook installer against the root repository.
+`npm test` includes the terminal harness tests, JSON-schema fixtures, the Pi scope-guard tests and the API-client tests. These are separate from the Rust tests.
 
 Run the schema/fixture suite when changing contracts, state transitions, or protocol handling. Keep fixtures synthetic. A deterministic Pi fixture validates framing and lifecycle logic; a real provider smoke test validates the pinned engine/model profile. Provider credentials belong in private configuration or environment bindings, never in source or test logs. Mark provider/platform checks as unavailable when their prerequisites are absent.
 
@@ -51,9 +51,7 @@ sh packaging/installer/tests/check-manifests.sh
 shellcheck -s sh packaging/installer/install.sh packaging/installer/install-manifest.sh packaging/installer/tests/*.sh
 ```
 
-For the prepared Linux cloud machine, `bash scripts/setup-cloud.sh` reproduces the pinned Rust/Bun/Pi tools, frozen component installs, npm workspace, and Rust build. Tool caches live under `/workspace/.tools` and `/workspace/.cache`, outside the checkout. Native desktop system libraries and provider credentials are separate prerequisites.
-
-Run inherited component suites one at a time, separately from builds. On this cloud host, use `TMPDIR=/var/tmp bun test --timeout 30000` from a component directory because the platform's `/tmp/.git` marker interferes with upstream hook fixtures. Keep package-specific assertions intact when investigating failures.
+For the prepared Linux cloud machine, `bash scripts/setup-cloud.sh` reproduces the pinned Rust toolchain, the latest Pi release, npm workspace, and Rust build. Tool caches live under `/workspace/.tools` and `/workspace/.cache`, outside the checkout. Native desktop system libraries and provider credentials are separate prerequisites.
 
 ## Tickets, memory and agent setup
 

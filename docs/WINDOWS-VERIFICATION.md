@@ -2,7 +2,7 @@
 
 ## PR 11 follow-up: current acceptance status
 
-See [PR 11 Windows verification](PR-11-WINDOWS-VERIFICATION.md) for the review
+The PR 11 Windows verification report (in the `v0.1.0` tag) records the review
 fixes, 349 passing Rust checks including explicit integration/benchmark runs,
 passing native/browser and fixture suites, and preservation evidence. Strict
 genuine-provider M3 is still open: the final clean-revision run passed 59/61,
@@ -91,8 +91,8 @@ including both colour schemes. Browser checks passed 23 component and 57
 lifecycle/presentation assertions, including 760 px layout. Pinned Node 24.19.0
 checks exposed and verified a Windows verbatim-path/junction scope-guard fix.
 The final runtime passed 185 Rust tests with 10 explicit ignores, formatting
-and Clippy, and was restored with existing state and credentials. See
-[the complete accounting and artifact identities](MAIN-INTEGRATION-2026-10-21.md).
+and Clippy, and was restored with existing state and credentials. The complete accounting and artifact identities are in the October 21 main
+integration report (in the `v0.1.0` tag).
 
 ## Earlier result: component integration and final development upgrade
 
@@ -108,8 +108,7 @@ the bundled desktop SHA-256 is
 Actual native WebView2 checks passed **27/27 component workflows**, **46/46
 lifecycle/recovery checks** and **17/17 automatic startup checks**. Component
 CLIs and Git/unittest checks were real; Pi writer/reviewer fixture sessions were
-synthetic. See the [final evidence](FOUNDATION-STATUS.md#final-windows-native-verification-and-completed-development-upgrade)
-and [component workflow guide](COMPONENT-WORKFLOWS.md). No new genuine-provider
+synthetic. The final evidence is in the foundation status report (in the `v0.1.0` tag). No new genuine-provider
 component workflow or signed installer is claimed.
 
 ## Earlier result: automatic native startup and connection
@@ -125,7 +124,7 @@ No new provider requests were made for these publication checks.
 
 The native app now starts or authenticates/reuses the independent Windows
 runtime and connects on launch or reload without copying a token (ADR 0011).
-`node scripts/windows-native-startup-smoke.mjs` passed **17/17 checks** in the
+The Windows native startup smoke (in the `v0.1.0` tag) passed **17/17 checks** in the
 actual bundled WebView2 app. It proved warm PID reuse, normal WM_CLOSE, cold
 startup after explicit shutdown, refusal of a foreign listener before any HTTP
 request, automatic retry, reload, concurrent windows using one runtime,

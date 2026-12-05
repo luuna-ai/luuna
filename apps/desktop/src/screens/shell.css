@@ -1,6 +1,6 @@
 /*
  * Screen: shell. The window chrome in Mantine's AppShell layout, tokens only (docs/DESIGN-SYSTEM.md, ADR 0033, ADR 0035;
- * metrics from specs/mantine-component-metrics.md: AppShell inner-edge borders, NavLink 8px 12px padding, 8px radius and
+ * metrics from docs/design-reference/mantine-component-metrics.md: AppShell inner-edge borders, NavLink 8px 12px padding, 8px radius and
  * light active ground, Breadcrumbs separator, ActionIcon-sized toggles):
  * the banner, the sidebar and its nav items, the connection status, the top bar, the content column,
  * every page's header and the view change. Every selector is scoped by a class unique to the shell
