@@ -16,12 +16,24 @@
 .env.*
 !.env.example
 **/.pi/
-**/.claude/
-**/.codex/
 **/.factory/
+# Agent configuration stays personal, except this repository's shared Claude
+# Code and Codex setup for the lu stores and /do-teams (hooks, teams, agents).
+**/.claude/*
+!/.claude/settings.json
+!/.claude/agents/
+!/.claude/skills/
+**/.codex/*
+!/.codex/config.toml
+!/.codex/hooks.json
 
-# Local Luuna runtime data and project component stores (.luuna/missions, atlas, beacon)
-.luuna/
+# Local Luuna runtime data stays private (LUUNA_DATA_DIR defaults to .luuna).
+# This repository's own lu stores are tracked: tickets, memory, prompts, intent.
+**/.luuna/*
+!/.luuna/missions/
+!/.luuna/atlas/
+!/.luuna/beacon/
+!/.luuna/roots/
 **/.warren/
 *.sqlite
 *.sqlite3

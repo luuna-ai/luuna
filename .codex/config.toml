@@ -1,0 +1,11 @@
+# luuna-atlas:start — managed by `lu memory setup codex`
+[features]
+codex_hooks = true
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "lu prime"
+statusMessage = "Loading Luuna context"
+# luuna-atlas:end
