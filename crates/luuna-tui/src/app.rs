@@ -54,6 +54,8 @@ pub struct PendingPrompt {
 
 pub struct AppState {
     pub workbench: crate::views::WorkbenchState,
+    /// A file to open in the developer's editor on the next loop turn (ADR 0098).
+    pub file_editor: Option<String>,
     pub commands: Vec<CommandDef>,
     pub selected: usize,
     pub filter: String,
@@ -86,6 +88,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             workbench: crate::views::WorkbenchState::default(),
+            file_editor: None,
             commands: Vec::new(),
             selected: 0,
             filter: String::new(),
@@ -119,6 +122,10 @@ impl AppState {
     /// Frame-clock hook: true while an eased scroll still needs frames at cadence.
     pub fn animating(&self) -> bool {
         self.scroll.animating() || self.guide.as_ref().is_some_and(|guide| guide.animating())
+    }
+    /// An agent instruction file the Configuration screen opens in the developer's editor.
+    pub fn take_file_editor(&mut self) -> Option<String> {
+        self.file_editor.take()
     }
     /// The editor a guide asked for, to run with the terminal suspended: (prompt id, path).
     pub fn take_editor(&mut self) -> Option<(String, String)> {

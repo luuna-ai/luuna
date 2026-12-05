@@ -1160,6 +1160,11 @@ pub async fn run(
                 .get(&format!("/projects/{}/repo-config", e(0)), s)
                 .await
         }
+        "projects.agentfiles.show" => {
+            client
+                .get(&format!("/projects/{}/agent-files", e(0)), s)
+                .await
+        }
         "projects.repoconfig.trust" => {
             let repository = input
                 .flag("repository")
@@ -2752,7 +2757,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 91);
+        assert_eq!(table.commands.len(), 92);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

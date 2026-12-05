@@ -9,6 +9,8 @@ export const VIEWS = [
   { id: "projects", label: "Projects", description: "Add a repository to plan, implement and review changes. Luuna reads your checkout but never changes it." },
   { id: "orbit", label: "Repositories", description: "Every repository of a project at once: status, one command across all of them, and the sandbox that reaches only them." },
   { id: "sessions", label: "Sessions", description: "The chosen project's runs and your free-form sessions, with live output and the durable event record." },
+  { id: "intent", label: "Intent", description: "Why the chosen project exists, in your own words: the ideas you planted, how they link, and what agents propose or ask. Only a person decides." },
+  { id: "config", label: "Configuration", description: "The files that tell coding agents how to work in each checkout (AGENTS.md, CLAUDE.md and agent settings), audited, and the repository settings you trust." },
   { id: "settings", label: "Settings", description: "The connected runtime and its environment." },
   { id: "help", label: "Help", description: "How Luuna works, what each status means and where its evidence is kept." },
 ] as const;
@@ -17,7 +19,7 @@ export type View = (typeof VIEWS)[number]["id"];
 
 /** The sidebar's sections, in VIEWS order so the Ctrl+N shortcuts stay stable. */
 export const NAV_SECTIONS = [
-  { id: "workspace", label: "Workspace", views: ["home", "board", "projects", "orbit", "sessions"] },
+  { id: "workspace", label: "Workspace", views: ["home", "board", "projects", "orbit", "sessions", "intent", "config"] },
   { id: "general", label: "General", views: ["settings", "help"] },
 ] as const satisfies ReadonlyArray<{ id: string; label: string; views: readonly View[] }>;
 

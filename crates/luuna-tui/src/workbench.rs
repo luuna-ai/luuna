@@ -113,6 +113,25 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
             app.editor_closed(prompt_id, saved);
             clock.mark_dirty();
         }
+        // Configuration asked to edit a file: the same hand-over, then a fresh audit.
+        if let Some(path) = app.take_file_editor() {
+            input.pause();
+            let saved = crate::terminal::suspend().is_ok()
+                && tokio::task::block_in_place(|| run_editor(&path));
+            if let Err(error) = crate::terminal::resume(&mut terminal) {
+                break Err(error);
+            }
+            if let Err(error) = input.resume() {
+                break Err(error);
+            }
+            app.status = if saved {
+                format!("Closed {path}. Re-auditing.")
+            } else {
+                format!("The editor did not save {path}.")
+            };
+            crate::views::load(&mut app);
+            clock.mark_dirty();
+        }
         while let Some(request) = app.queue.pop_front() {
             clock.mark_dirty();
             if let Err(error) = bridge.send(&request) {

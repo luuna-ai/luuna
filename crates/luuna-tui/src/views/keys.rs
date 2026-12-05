@@ -126,6 +126,8 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
         return true;
     }
     let shortcut = match key.code {
+        KeyCode::Char('9') => Some(Screen::Config),
+        KeyCode::F(12) => Some(Screen::Intent),
         KeyCode::F(1) => Some(Screen::Help),
         KeyCode::F(2) => Some(Screen::Commands),
         KeyCode::F(3) => Some(Screen::Project),
@@ -280,6 +282,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
             };
             load(app);
         }
+        KeyCode::Enter if screen == Screen::Config => edit_agent_file(app),
         KeyCode::Enter => inspect(app),
         KeyCode::Char('z') => {
             app.workbench.memory_ids.clear();
@@ -343,6 +346,7 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
                     ],
                 ),
                 Screen::PromptDetail => prompt_form(app, true),
+                Screen::Config => edit_agent_file(app),
                 _ => {}
             }
         }
@@ -469,6 +473,50 @@ pub fn key(app: &mut AppState, key: KeyEvent) -> bool {
         _ => {}
     }
     true
+}
+/// Opens the selected agent instruction file in the developer's own editor (ADR 0098). A missing
+/// CLAUDE.md starts as a pointer to AGENTS.md and a missing AGENTS.md starts empty; nothing is
+/// written until the developer saves in their editor, except that starting line.
+pub(super) fn edit_agent_file(app: &mut AppState) {
+    let v = selected(app);
+    let (root, relative) = (text(&v, "local_path"), text(&v, "path"));
+    if root.is_empty() || relative.is_empty() {
+        app.status = "Select a file first.".into();
+        return;
+    }
+    let root = std::path::PathBuf::from(root);
+    if !root.is_dir() {
+        app.status = format!(
+            "{} is not on this computer; edit {relative} where the checkout is.",
+            root.display()
+        );
+        return;
+    }
+    if !text(&v, "link").is_empty() {
+        app.status = format!(
+            "{relative} is a link to {}; edit its target.",
+            text(&v, "link")
+        );
+        return;
+    }
+    let path = root.join(&relative);
+    if !path.exists() {
+        let start = if relative.ends_with("CLAUDE.md") {
+            "@AGENTS.md\n"
+        } else {
+            ""
+        };
+        let created = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .and_then(|_| std::fs::write(&path, start));
+        if let Err(error) = created {
+            app.status = format!("{relative} could not be created: {error}");
+            return;
+        }
+    }
+    app.file_editor = Some(path.display().to_string());
 }
 /// Scopes the workbench to the selected board card's ticket (and run), as Enter does,
 /// without leaving the board. False for an empty board or a prerequisite card.

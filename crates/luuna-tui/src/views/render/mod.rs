@@ -2,6 +2,7 @@
 //! This module only displays bridge snapshots; it never decides runtime policy.
 mod board;
 mod collection;
+mod config;
 mod detail;
 mod help;
 mod home;
@@ -14,6 +15,7 @@ use crate::{
 };
 use board::*;
 use collection::*;
+use config::*;
 use detail::*;
 use help::*;
 use home::*;
@@ -64,6 +66,8 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::MemoryDetail => "Memory",
         Screen::Prompts => "Prompts",
         Screen::PromptDetail => "Prompt",
+        Screen::Intent => "Intent",
+        Screen::Config => "Configuration",
         Screen::Runs => "Runs",
         Screen::RunDetail => "Run",
         Screen::Plan => "Plan",
@@ -84,6 +88,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         Screen::Memory | Screen::Prompts | Screen::Runs => {
             render_collection(frame, app, body, theme)
         }
+        Screen::Intent | Screen::Config => render_records(frame, app, body, theme),
         Screen::RunDetail => render_run(frame, app, body, theme),
         Screen::Orbit => render_orbit(frame, app, body, theme),
         Screen::Help => render_help(frame, app, body, theme),

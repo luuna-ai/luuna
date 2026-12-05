@@ -42,7 +42,7 @@ export const EVIDENCE_LOCATIONS: readonly { where: string; what: string }[] = [
   { where: "Ticket › Task graph", what: "Per-task state, exact candidate commit, who assigned it (the approval of the exact plan revision), what it derives from, the overrides that name it, and an advisory task's findings, proposed tasks and risks." },
   { where: "Ticket › Worktrees and the editor handoff", what: "The Luuna-owned worktree path of each lease; the candidate view shows the path to open in your editor and copies it. Opening it transfers no permission." },
   { where: "Session events", what: "The run's durable event record with cursor replay after any interruption." },
-  { where: "Project components", what: "Tickets in Missions, scoped memory with provenance in Atlas, versioned prompts in Beacon; retention and the personal export." },
+  { where: "Project components", what: "Tickets, scoped expert memory with provenance, versioned prompts and intent (the Missions, Atlas, Beacon and Intent engines); retention and the personal export." },
 ];
 
 export const DOCUMENTS: readonly { path: string; title: string }[] = [

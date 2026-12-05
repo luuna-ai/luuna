@@ -1978,11 +1978,18 @@ async fn run(
     }
 
     // ── 7 suite ────────────────────────────────────────────────────────────
-    g.begin(6, "The suite keeps the project's work in managed stores the runtime owns: Missions holds tickets and plans, Atlas holds memory with provenance, Beacon holds versioned prompts.");
+    g.begin(6, "The suite keeps the project's work in managed stores the runtime owns: Tickets (lu tickets) holds tickets and plans, Memory (lu memory) holds expertise with provenance, Prompts (lu prompts) holds versioned prompts, and Intent (lu intent) holds why the project exists.");
     let suite = [
-        ("Missions", "tickets and structured plans"),
-        ("Atlas", "expertise and project memory"),
-        ("Beacon", "composable, versioned prompts"),
+        (
+            "Tickets",
+            "tickets and structured plans · lu tickets (Missions)",
+        ),
+        ("Memory", "expertise and project memory · lu memory (Atlas)"),
+        (
+            "Prompts",
+            "composable, versioned prompts · lu prompts (Beacon)",
+        ),
+        ("Intent", "why the project exists · lu intent"),
     ];
     let show_suite = |g: &Guide<'_>, enabled: bool| {
         for (brand, what) in suite {
@@ -2024,7 +2031,7 @@ async fn run(
         }
         let options = [
             (
-                "Enable Missions, Atlas and Beacon".to_string(),
+                "Enable tickets, memory and prompts".to_string(),
                 String::new(),
                 true,
             ),
@@ -2243,7 +2250,7 @@ async fn run(
                 };
                 let _ = store_text;
                 g.face.print(&format!(
-                    "      {} {} {} {}",
+                    "      {} {} {} {} {}",
                     if *here {
                         s::green("●")
                     } else {
@@ -2251,6 +2258,7 @@ async fn run(
                     },
                     s::bold(&js::pad_end(tool.brand, 9)),
                     tool.what,
+                    s::dim(&format!("({})", tool.engine)),
                     s::dim(&if *here {
                         tool.store.to_string()
                     } else {

@@ -95,6 +95,10 @@ fn a_locked_workbench_never_lists_opens_or_acts_on_another_project() {
     views::open(&mut app, Screen::Home);
     answer(&mut app, home());
     answer(&mut app, home());
+    // Home's overview reads (memory, prompts, intent, agent files) go one after another.
+    while app.active_request.is_some() {
+        answer(&mut app, json!([]));
+    }
     assert_eq!(
         app.scope.as_ref().unwrap().locked(),
         Some("daily-workspace")

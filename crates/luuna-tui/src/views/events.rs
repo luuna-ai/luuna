@@ -12,6 +12,15 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
     let Some(command) = command else {
         return;
     };
+    // Home's overview reads go on one after another; one that fails leaves its line out.
+    if app.workbench.screen == Screen::Home
+        && GLANCE.contains(&command)
+        && event.event == EventKind::Error
+    {
+        app.status.clear();
+        glance_next(app);
+        return;
+    }
     if event.event == EventKind::Error {
         app.workbench.error = Some(app.status.clone());
         return;
@@ -45,6 +54,10 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
         }
     }
     if was_read {
+        if app.workbench.screen == Screen::Home && (command == "home" || GLANCE.contains(&command))
+        {
+            glance_next(app);
+        }
         return;
     }
     match command {
