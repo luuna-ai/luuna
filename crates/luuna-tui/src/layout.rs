@@ -1,9 +1,10 @@
 //! The workbench's panel layout and the developer's own commands, from the settings file
 //! (ADR 0100). This module holds the settings, their validation and the pure geometry that
-//! turns a terminal area into panels; it draws nothing and runs nothing. `style: "panels"`
-//! (the default) is the LazyGit-style layout: a stack of side panels, a main pane for the
-//! focused panel's selection, and an optional command log; `style: "classic"` keeps the
-//! one-section-at-a-time workbench.
+//! turns a terminal area into panels; it draws nothing and runs nothing. `style: "tabs"`
+//! (the default) puts the sections in a tab bar across the top with the section's own list
+//! and item content below; `style: "panels"` is the LazyGit-style layout: a stack of side
+//! panels, a main pane for the focused panel's selection, and an optional command log;
+//! `style: "classic"` keeps the one-section-at-a-time workbench with a side menu.
 use crate::keys::{self, Keymap};
 use ratatui::layout::{Constraint, Layout, Rect};
 use serde::Deserialize;
@@ -74,9 +75,12 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
 #[serde(rename_all = "lowercase")]
 pub enum Style {
     Classic,
-    /// The default since the ADR 0100 amendment of 2026-12-05.
-    #[default]
+    /// LazyGit-style side panels (ADR 0100 amendment 1).
     Panels,
+    /// Section tabs across the top, the section's own list and item content below
+    /// (ADR 0100 amendment 2, the default).
+    #[default]
+    Tabs,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -112,7 +116,7 @@ pub struct LayoutConfig {
 impl Default for LayoutConfig {
     fn default() -> Self {
         LayoutConfig {
-            style: Style::Panels,
+            style: Style::Tabs,
             panels: DEFAULT_PANELS.iter().map(|s| s.to_string()).collect(),
             side_width: 33,
             expand_focused: true,
@@ -532,7 +536,7 @@ mod tests {
         let mut warnings = Vec::new();
         let layout = validated(&LayoutConfig::default(), &mut warnings);
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(layout.style, Style::Panels);
+        assert_eq!(layout.style, Style::Tabs);
         assert_eq!(
             installed().layout.style,
             Style::Classic,

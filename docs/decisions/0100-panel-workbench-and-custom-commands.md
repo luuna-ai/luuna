@@ -42,6 +42,17 @@ The owner asked for the workbench to look like their terminal setup (kitty with 
 
 Evidence: `crates/luuna-tui/tests/panels.rs` draws the fixture workbench at 60x12 to 200x60 and checks the panel titles, the focused section, the mode line, the footer, the transparent background and rounded frames; `layout.rs` and `theme.rs` unit tests pin the new defaults. Existing snapshot tests still draw the classic layout because they install no layout.
 
+## Amendment 2 (2026-12-05): section tabs are the default
+
+After living with the panel stack, the owner preferred the navigation of their oh-my-posh settings screen: a tab bar across the top and a simple list on the left, keeping LazyGit's idea of showing the selected item's content beside the list.
+
+1. **`layout.style` gains `tabs`, the new default.** `panels` (amendment 1) and `classic` stay available; nothing else in `layout` changes.
+2. **Tab bar.** Inside a dashed frame titled with the section, one row lists `[key] Label` for Home, Repositories, Git, Tickets, Memory, Prompts, Runs, Intent and Config, with the current tab in the selection color. Detail screens light their list's tab (a ticket lights Tickets). The keys are the section keys, unchanged; the less frequent sections (Project, Setup, Commands, Help, Switch project) stay on the menu (`m`) and their keys. When the tabs do not fit, the bar starts late enough for the current tab to show, marked `‹`.
+3. **Body.** Under a dashed rule each section draws through its own renderer with no extra frame: list sections (Memory, Prompts, Runs, Intent, Config) are the left list with the selected item's content on the right; Tickets keeps its board columns; Home its glance. The status line and the key hints sit at the bottom of the frame, under a second rule, as the oh-my-posh screen keeps its help line. The list/detail divider follows the theme's frame (single line in `dusk`, double in the DOS-style presets).
+4. **Small terminals.** Below 60 columns or 16 rows the frame and tab bar are dropped and the body, status line and hints are drawn plainly; section keys work the same.
+
+Evidence: `crates/luuna-tui/tests/tabs.rs` draws the fixture workbench with the default settings at 60x12 to 200x60 and checks the tab bar, the highlighted current tab, the scrolled bar at 70 columns, the frame, the list and item content and that no side panels are drawn; `tests/panels.rs` keeps covering `style: "panels"`.
+
 ## Consequences
 
 - The redesign is opt-in and incremental: no current key, section or test changes in slice 1, and the V1 threads' work becomes the panels' content instead of conflicting with it.

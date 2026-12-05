@@ -13,7 +13,10 @@ use serde_json::json;
 
 fn install() {
     layout::install(Installed {
-        layout: LayoutConfig::default(),
+        layout: LayoutConfig {
+            style: layout::Style::Panels,
+            ..LayoutConfig::default()
+        },
         commands: Vec::new(),
     });
     theme::install(Palette::DUSK, Some(true));
@@ -169,7 +172,7 @@ fn an_80_by_24_terminal_keeps_room_for_the_board_cards() {
     // The card's detail lines come from the board renderer, not the side panel's summary.
     assert!(screen.contains("approve plan"), "{screen}");
     let body = ratatui::layout::Rect::new(0, 0, 80, 21);
-    let areas = layout::areas(body, &LayoutConfig::default(), 7, 1);
+    let areas = layout::areas(body, &layout::installed().layout, 7, 1);
     assert!(areas.main.height >= layout::MAIN_MIN);
     assert!(
         areas.log.is_none(),

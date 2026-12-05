@@ -26,7 +26,7 @@ use orbit::*;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 use serde_json::Value;
@@ -41,8 +41,12 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
             .main
             .height
             >= crate::layout::MAIN_MIN;
+    // The tab layout draws the section bar in the chrome, so the body is the section alone.
+    let tabs = layout.style == crate::layout::Style::Tabs && !app.workbench.nav;
     let content = if panels {
         panels::render_side(frame, app, area, layout, theme)
+    } else if tabs {
+        area
     } else if area.width >= 100 {
         let [navigation, content] =
             Layout::horizontal([Constraint::Percentage(26), Constraint::Percentage(74)])
@@ -100,8 +104,18 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
     } else {
         panel(title, !app.workbench.nav, theme)
     };
-    let inside = block.inner(content);
-    frame.render_widget(block, content);
+    let inside = if tabs {
+        // A one-column margin instead of a frame: the tab bar already names the section.
+        Rect {
+            x: content.x + 1,
+            width: content.width.saturating_sub(2),
+            ..content
+        }
+    } else {
+        let inside = block.inner(content);
+        frame.render_widget(block, content);
+        inside
+    };
     if inside.height == 0 || inside.width == 0 {
         return;
     }
@@ -189,6 +203,83 @@ fn panel(title: &str, focus: bool, theme: Theme) -> Block<'static> {
             if focus { theme.title() } else { theme.muted() },
         ))
         .style(theme.panel())
+}
+
+/// The sections the tab layout shows across the top, by NAV entry: everyday sections only;
+/// the rest stay on the menu (`m`) and their keys.
+const TABS: &[(&str, Screen)] = &[
+    ("Home", Screen::Home),
+    ("Repositories", Screen::Orbit),
+    ("Git", Screen::Git),
+    ("Tickets", Screen::Missions),
+    ("Memory", Screen::Memory),
+    ("Prompts", Screen::Prompts),
+    ("Runs", Screen::Runs),
+    ("Intent", Screen::Intent),
+    ("Config", Screen::Config),
+];
+
+/// The tab a screen belongs to: details belong to their list's tab.
+fn tab_of(screen: Screen) -> Option<Screen> {
+    Some(match screen {
+        Screen::Ticket | Screen::Plan => Screen::Missions,
+        Screen::MemoryDetail => Screen::Memory,
+        Screen::PromptDetail => Screen::Prompts,
+        Screen::RunDetail => Screen::Runs,
+        Screen::Switch => Screen::Git,
+        Screen::Project => Screen::Home,
+        other if TABS.iter().any(|(_, s)| *s == other) => other,
+        _ => return None,
+    })
+}
+
+/// The tab bar of the tab layout: `[key] Label` per section, the current one highlighted.
+/// When the tabs do not fit, the bar starts late enough for the current tab to show.
+pub fn tab_bar(app: &AppState, width: u16, theme: Theme) -> Line<'static> {
+    let keymap = crate::keys::keymap();
+    let current = tab_of(app.workbench.screen);
+    let tabs: Vec<(String, bool)> = TABS
+        .iter()
+        .map(|(label, screen)| {
+            let action = NAV
+                .iter()
+                .find(|(_, s, _)| s == screen)
+                .map(|(_, _, a)| *a)
+                .unwrap_or("");
+            (
+                format!(" [{}] {label} ", keymap.hint(action)),
+                current == Some(*screen),
+            )
+        })
+        .collect();
+    let gap = 2;
+    let len = |t: &(String, bool)| t.0.chars().count() + gap;
+    let active = tabs.iter().position(|t| t.1).unwrap_or(0);
+    let mut start = 0;
+    while start < active && tabs[start..=active].iter().map(len).sum::<usize>() > usize::from(width)
+    {
+        start += 1;
+    }
+    let mut spans = Vec::new();
+    let mut used = 0;
+    if start > 0 {
+        spans.push(Span::styled("‹ ", theme.muted()));
+        used += 2;
+    }
+    for tab in &tabs[start..] {
+        if used + tab.0.chars().count() > usize::from(width) {
+            break;
+        }
+        used += len(tab);
+        let style = if tab.1 {
+            theme.selected()
+        } else {
+            theme.panel()
+        };
+        spans.push(Span::styled(tab.0.clone(), style));
+        spans.push(Span::raw(" ".repeat(gap)));
+    }
+    Line::from(spans)
 }
 
 fn render_navigation(frame: &mut Frame, app: &AppState, area: Rect, theme: Theme) {
