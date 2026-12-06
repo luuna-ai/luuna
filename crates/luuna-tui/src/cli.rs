@@ -418,6 +418,24 @@ pub async fn main(argv: Vec<String>, process: &mut Process) -> Next {
         ));
         Next::Exit(2)
     };
+    // `lu agent …` (ADR 0102): local commands on the runtime data folder's agent/ files. They
+    // are not catalog actions: the app agent socket is not part of the HTTP API.
+    let agent_help =
+        name.as_deref() == Some("help") && rest.first().map(String::as_str) == Some("agent");
+    if name.as_deref() == Some("agent") || agent_help {
+        let args = if agent_help {
+            vec!["--help".to_string()]
+        } else {
+            rest.clone()
+        };
+        let data = crate::app_agent::data_dir(process.var("LUUNA_DATA_DIR"), || {
+            std::env::current_dir().ok()
+        });
+        let report = crate::app_agent::main(&args, data, &program);
+        process.out(&report.stdout);
+        process.err(&report.stderr);
+        return Next::Exit(report.code);
+    }
     // The command map (ADR 0076): `<group> <verb>` runs the one target the map gives it.
     // A group word that is also a flat command (tickets, memory, prompts, plan, run, orbit)
     // still runs that command when the next word is not a verb, so `lu tickets <project>` works.

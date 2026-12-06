@@ -515,6 +515,21 @@ pub fn overview(options: &Options) -> String {
         }
     }
     out.push(String::new());
+    out.extend(heading(
+        options,
+        "APP AGENTS",
+        "The app agent host's socket, tokens and profiles (ADR 0102); local files, not catalog actions.",
+        width,
+    ));
+    for (verb, args, summary) in crate::app_agent::VERBS {
+        out.extend(hanging(
+            &format!("  {}", s(&format!("agent {verb}{args}"), "name")),
+            summary,
+            width,
+            column,
+        ));
+    }
+    out.push(String::new());
     out.extend(hanging(
         "",
         &format!("Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the current folder's .luuna/ store with no runtime. A leading [project] defaults to the project whose checkout holds the current folder. {name} help <group> explains a group. The components' own upgrade, completions and migrate-from-beads commands stay under {name} missions|atlas|beacon."),

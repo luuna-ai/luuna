@@ -19,6 +19,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return outcome;
     }
     let settings = ServiceSettings::from_env(|name| std::env::var_os(name))?;
+    let data_dir = settings.runtime.data_dir.clone();
+    let service_token = settings.runtime.token.clone();
     let state = AppState::open(settings.runtime)
         .map_err(|error| StartupError(error.to_string()))?
         .with_publication(settings.publication)
@@ -36,6 +38,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = listener.local_addr()?;
     eprintln!("Luuna runtime listening on http://{address}");
     let state = state.with_listen_port(address.port());
+    // The app agent host (ADR 0102) listens on its own socket. It starts after AppState::open
+    // holds the data directory's owner lock, so a second runtime never touches the socket; a
+    // failure leaves the HTTP API serving.
+    match luuna_runtime::app_agent::start(&data_dir, &service_token) {
+        Ok(socket) => eprintln!("Luuna app agent socket at {}", socket.display()),
+        Err(error) => eprintln!("luuna-runtime: the app agent host is off: {error}"),
+    }
+    drop(service_token);
     watch_termination_signals(state.clone());
     match serve(listener, state, DRAIN_DEADLINE).await? {
         Stopped::Drained => {

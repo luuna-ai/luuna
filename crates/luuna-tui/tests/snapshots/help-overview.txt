@@ -343,6 +343,14 @@ RUNTIME  Isolated sessions and the service itself.
   start-session <prompt>            Start an isolated Pi session without repository tools
   shutdown                          Stop the runtime in an orderly way
 
+APP AGENTS
+  The app agent host's socket, tokens and profiles (ADR 0102); local files, not catalog actions.
+  agent socket                      Print the app agent socket's path
+  agent token <profile>             Mint an app's token for a profile (only its hash is kept;
+                                    minting again replaces it)
+  agent profiles                    List the app profiles: whether each loads, its models, limits
+                                    and tool rules
+
   Runtime verbs go through the runtime; the other verbs of tickets, memory and prompts run on the
   current folder's .luuna/ store with no runtime. A leading [project] defaults to the project whose
   checkout holds the current folder. luuna-tui help <group> explains a group. The components' own

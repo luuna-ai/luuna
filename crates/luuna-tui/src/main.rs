@@ -340,8 +340,10 @@ fn offline(argv: &[String]) -> bool {
     match argv.first().map(String::as_str) {
         None => !(io::stdin().is_terminal() && io::stdout().is_terminal()),
         Some("help" | "--help" | "-h" | "catalog" | "--version" | "-V") => true,
-        // A bare group word prints its page (ADR 0076).
+        // A bare group word prints its page (ADR 0076), as does a bare `agent` (ADR 0102).
         Some(word) if argv.len() == 1 && luuna_tui::map::group(word).is_some() => true,
+        // Every `lu agent` command works on the private data folder alone (ADR 0102).
+        Some("agent") => true,
         Some(_) => argv
             .iter()
             .take_while(|arg| *arg != "--")

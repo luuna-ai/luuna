@@ -7,6 +7,7 @@ pub mod agent_context;
 )]
 mod agent_onboarding;
 pub mod app;
+pub mod app_agent;
 pub mod audit_view;
 pub mod bridge;
 pub mod builders;

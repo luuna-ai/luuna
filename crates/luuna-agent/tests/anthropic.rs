@@ -1,0 +1,296 @@
+//! The Anthropic engine against a fake HTTP provider on loopback (no real network): request
+//! shape, retries, and byte-exact replay through the whole loop.
+mod support;
+
+use luuna_agent::engine::{
+    AgentEngine, AnthropicEngine, ModelRequest, RequestMessage, RetryPolicy,
+};
+use luuna_agent::host::Host;
+use luuna_agent::Code;
+use serde_json::value::RawValue;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// One canned answer: status, extra headers, body.
+type Canned = (u16, Vec<(&'static str, &'static str)>, String);
+
+#[derive(Clone, Default)]
+struct Provider {
+    answers: Arc<Mutex<VecDeque<Canned>>>,
+    /// Each request's header block (lowercased) and body.
+    requests: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Provider {
+    async fn start(answers: Vec<Canned>) -> (Provider, String) {
+        let provider = Provider {
+            answers: Arc::new(Mutex::new(answers.into())),
+            ..Provider::default()
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+        let serving = provider.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let provider = serving.clone();
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    let (head, body) = loop {
+                        let n = stream.read(&mut buffer).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        data.extend_from_slice(&buffer[..n]);
+                        if let Some(at) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&data[..at]).to_lowercase();
+                            let length = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                                .unwrap_or(0);
+                            while data.len() < at + 4 + length {
+                                let n = stream.read(&mut buffer).await.unwrap();
+                                data.extend_from_slice(&buffer[..n]);
+                            }
+                            break (
+                                head,
+                                String::from_utf8(data[at + 4..at + 4 + length].to_vec()).unwrap(),
+                            );
+                        }
+                    };
+                    provider.requests.lock().unwrap().push((head, body));
+                    let (status, headers, body) = provider
+                        .answers
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or((500, vec![], "{}".into()));
+                    let mut response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",
+                        body.len()
+                    );
+                    for (name, value) in headers {
+                        response.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    response.push_str("\r\n");
+                    response.push_str(&body);
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (provider, url)
+    }
+}
+
+fn fast() -> RetryPolicy {
+    RetryPolicy {
+        max_retries: 2,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(5),
+        max_retry_after: Duration::from_secs(60),
+    }
+}
+
+fn engine(url: &str, key: Option<&str>) -> AnthropicEngine {
+    AnthropicEngine::new(url, key.map(String::from), fast(), Duration::from_secs(10)).unwrap()
+}
+
+fn request() -> ModelRequest {
+    ModelRequest {
+        model: "claude-sonnet-5-5".into(),
+        max_tokens: 100,
+        system: "sys".into(),
+        tools: vec![],
+        messages: vec![RequestMessage {
+            role: "user",
+            content: RawValue::from_string("\"hi\"".into()).unwrap(),
+        }],
+        effort: None,
+        thinking: None,
+        tools_disabled: false,
+    }
+}
+
+#[tokio::test]
+async fn sends_the_messages_api_request_with_the_key_and_version() {
+    let (provider, url) = Provider::start(vec![(200, vec![], text_reply("hello"))]).await;
+    let response = engine(&url, Some("sk-test-not-real"))
+        .send(&request())
+        .await
+        .unwrap();
+    assert_eq!(response.raw.get(), text_reply("hello"));
+    let requests = provider.requests.lock().unwrap();
+    let (head, body) = &requests[0];
+    assert!(head.starts_with("post /v1/messages"));
+    assert!(head.contains("x-api-key: sk-test-not-real"));
+    assert!(head.contains("anthropic-version: 2023-06-01"));
+    assert_eq!(
+        body,
+        r#"{"model":"claude-sonnet-5-5","max_tokens":100,"system":"sys","messages":[{"role":"user","content":"hi"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn retries_overload_then_succeeds() {
+    let (provider, url) = Provider::start(vec![
+        (
+            529,
+            vec![],
+            r#"{"type":"error","error":{"message":"SECRETECHO"}}"#.into(),
+        ),
+        (503, vec![("retry-after", "0")], "{}".into()),
+        (200, vec![], text_reply("ok")),
+    ])
+    .await;
+    engine(&url, Some("k")).send(&request()).await.unwrap();
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn gives_up_after_two_retries_without_echoing_the_body() {
+    let (provider, url) = Provider::start(vec![
+        (500, vec![], "{\"echo\":\"SECRETECHO\"}".into()),
+        (500, vec![], "{}".into()),
+        (500, vec![], "{}".into()),
+        (200, vec![], text_reply("too late")),
+    ])
+    .await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ModelRetryExhausted);
+    assert!(!error.message.contains("SECRETECHO"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_429_without_retry_after_is_final_and_400_is_not_retried() {
+    let (provider, url) = Provider::start(vec![(429, vec![], "{}".into())]).await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    let (provider, url) = Provider::start(vec![
+        (429, vec![("retry-after", "0")], "{}".into()),
+        (200, vec![], text_reply("ok")),
+    ])
+    .await;
+    engine(&url, Some("k")).send(&request()).await.unwrap();
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+
+    let (provider, url) = Provider::start(vec![(400, vec![], "{}".into())]).await;
+    assert_eq!(
+        engine(&url, Some("k"))
+            .send(&request())
+            .await
+            .unwrap_err()
+            .code,
+        Code::ProviderError
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    let (provider, url) =
+        Provider::start(vec![(500, vec![("x-should-retry", "false")], "{}".into())]).await;
+    assert_eq!(
+        engine(&url, Some("k"))
+            .send(&request())
+            .await
+            .unwrap_err()
+            .code,
+        Code::ProviderError
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_key_fails_without_a_request() {
+    let (provider, url) = Provider::start(vec![]).await;
+    let error = engine(&url, None).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError);
+    assert!(error.message.contains("ANTHROPIC_API_KEY"));
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn thinking_bytes_reach_the_provider_unchanged_through_the_loop() {
+    let content = r#"[{"type":"thinking","thinking":"hmm — ok","signature":"Eq\/ZmFrZQ=="},  {"type":"tool_use","id":"toolu_9","name":"search","input":{"q":"x"}}]"#;
+    let first = format!(
+        r#"{{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":{content},"stop_reason":"tool_use","stop_sequence":null,"usage":{{"input_tokens":5,"output_tokens":6}}}}"#
+    );
+    let (provider, url) = Provider::start(vec![
+        (200, vec![], first),
+        (200, vec![], text_reply("answer")),
+    ])
+    .await;
+    let fixture = Fixture::new("test-app");
+    let host = Host::new(
+        fixture.paths.clone(),
+        Arc::new(engine(&url, Some("k"))),
+        None,
+    )
+    .unwrap();
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let mut request = open_request(None, &["search"]);
+    request.thinking = Some(serde_json::json!({"type": "adaptive"}));
+    request.effort = Some("high".into());
+    let (reply, _) = host.open(&mut session, request).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    submit(&host, &session, &id, "r1", "q");
+    let call = until(&mut events, "tool_call").await.pop().unwrap();
+    tool_result(
+        &host,
+        &session,
+        &id,
+        "toolu_9",
+        call["park_token"].as_str().unwrap(),
+        "found",
+    )
+    .unwrap();
+    until(&mut events, "turn_finished").await;
+    let requests = provider.requests.lock().unwrap();
+    let second = &requests[1].1;
+    assert!(
+        second.contains(&format!(r#"{{"role":"assistant","content":{content}}}"#)),
+        "{second}"
+    );
+    assert!(second.contains(r#""thinking":{"type":"adaptive"}"#));
+    assert!(second.contains(r#""output_config":{"effort":"high"}"#));
+    assert!(second.contains(
+        r#"{"type":"tool_result","tool_use_id":"toolu_9","content":"found","is_error":false}"#
+    ));
+}
+
+#[tokio::test]
+async fn a_timeout_is_final_and_never_retried() {
+    // A provider that reads the request and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
+    let accepted = Arc::new(Mutex::new(0usize));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            *counter.lock().unwrap() += 1;
+            held.push(stream);
+        }
+    });
+    let engine =
+        AnthropicEngine::new(&url, Some("k".into()), fast(), Duration::from_millis(200)).unwrap();
+    let error = engine.send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert!(error.message.contains("timed out"), "{error}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        *accepted.lock().unwrap(),
+        1,
+        "a timed-out request is not sent again"
+    );
+}
