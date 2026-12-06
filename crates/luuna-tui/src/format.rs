@@ -1415,7 +1415,7 @@ fn format_adopted_issues(summary: &J) -> R<String> {
         lines.push(format!(
             "  {}  {}  {}",
             sid(f(&ticket, "id")?),
-            s(f(&ticket, "status")?).replace('_', " "),
+            or(f(&ticket, "status")?, "open").replace('_', " "),
             s(f(&ticket, "title")?)
         ));
     }
@@ -2138,6 +2138,51 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adopted_issues_default_nullish_status_to_open() {
+        for ticket in [
+            r#"{"id":"ticket-adopted-open","title":"Open issue"}"#,
+            r#"{"id":"ticket-adopted-open","title":"Open issue","status":null}"#,
+        ] {
+            let summary = js::parse(&format!(
+                r#"{{"project_id":"app","adopted":[{ticket}],"failed":[]}}"#
+            ))
+            .unwrap();
+            assert_eq!(
+                format_adopted_issues(&summary).unwrap(),
+                "app: 1 issue(s) adopted, 0 failed\n  ticket-adopted-open  open  Open issue"
+            );
+        }
+    }
+
+    #[test]
+    fn adopted_issues_preserve_statuses_counts_and_failure_details() {
+        let summary = js::parse(
+            r#"{
+                "project_id":"app",
+                "adopted":[
+                    {"id":"ticket-adopted-open","title":"Open issue"},
+                    {"id":"ticket-adopted-progress","title":"Active issue","status":"in_progress"},
+                    {"id":"ticket-adopted-blocked","title":"Blocked issue","status":"blocked"},
+                    {"id":"ticket-adopted-closed","title":"Closed issue","status":"closed"}
+                ],
+                "failed":[{"issue_id":"luuna-failed","reason":"Issue not found"}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            format_adopted_issues(&summary).unwrap(),
+            concat!(
+                "app: 4 issue(s) adopted, 1 failed\n",
+                "  ticket-adopted-open  open  Open issue\n",
+                "  ticket-adopted-progress  in progress  Active issue\n",
+                "  ticket-adopted-blocked  blocked  Blocked issue\n",
+                "  ticket-adopted-closed  closed  Closed issue\n",
+                "  luuna-failed  failed: Issue not found"
+            )
+        );
+    }
 
     #[test]
     fn a_migration_names_what_moved_and_where_the_backup_is() {
