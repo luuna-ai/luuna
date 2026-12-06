@@ -5,13 +5,21 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub(crate) fn start(state: &AppState) {
-    let state = state.clone();
+    let mut idle = state.clone();
+    let ownership = std::sync::Arc::downgrade(idle._owner_lock.as_ref().unwrap());
+    // An idle timer is not a runtime owner. In particular, dropping the router
+    // must allow an immediate reopen, not just one after the next timer tick.
+    idle._owner_lock = None;
     tokio::spawn(async move {
-        // This idle service must not keep a dropped in-process runtime (and
-        // its data-directory lock) alive forever. Active requests and workflow
-        // drivers own their own state clones; once only this service remains,
-        // there is no runtime left to serve. Explicit shutdown also stops it.
-        while !state.shutting_down() && std::sync::Arc::strong_count(&state._owner_lock) > 1 {
+        loop {
+            let Some(owner) = ownership.upgrade() else {
+                return;
+            };
+            let mut state = idle.clone();
+            state._owner_lock = Some(owner);
+            if state.shutting_down() {
+                return;
+            }
             let pending = {
                 let store = match state.store.lock() {
                     Ok(store) => store,
@@ -99,6 +107,9 @@ pub(crate) fn start(state: &AppState) {
                     }
                 }
             }
+            // Work in progress owns the lock, and drivers spawned above inherit
+            // it. The sleeping service itself must not retain that ownership.
+            drop(state);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
