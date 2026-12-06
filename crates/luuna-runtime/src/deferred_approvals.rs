@@ -7,7 +7,11 @@ use std::time::Duration;
 pub(crate) fn start(state: &AppState) {
     let state = state.clone();
     tokio::spawn(async move {
-        while !state.shutting_down() {
+        // This idle service must not keep a dropped in-process runtime (and
+        // its data-directory lock) alive forever. Active requests and workflow
+        // drivers own their own state clones; once only this service remains,
+        // there is no runtime left to serve. Explicit shutdown also stops it.
+        while !state.shutting_down() && std::sync::Arc::strong_count(&state._owner_lock) > 1 {
             let pending = {
                 let store = match state.store.lock() {
                     Ok(store) => store,
@@ -95,7 +99,7 @@ pub(crate) fn start(state: &AppState) {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
 }

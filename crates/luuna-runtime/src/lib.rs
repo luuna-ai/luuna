@@ -1814,6 +1814,28 @@ mod ownership_tests {
     }
 
     #[tokio::test]
+    async fn idle_approval_retry_releases_a_dropped_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(root.path())).unwrap();
+        let ownership = Arc::downgrade(&state._owner_lock);
+        let app = router(state.clone());
+        // Let the retry service reach its idle sleep before dropping all
+        // external owners, as happens when an in-process runtime restarts.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(app);
+        drop(state);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while ownership.strong_count() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the idle approval service must release runtime ownership");
+        let reopened = AppState::open(config(root.path())).unwrap();
+        drop(reopened);
+    }
+
+    #[tokio::test]
     async fn blocked_database_does_not_block_io_and_admission_is_bounded() {
         use axum::{body::Body, http::Request};
         use tower::ServiceExt;
