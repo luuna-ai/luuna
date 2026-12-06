@@ -1111,7 +1111,7 @@ async fn a_check_that_moves_its_worktree_head_cannot_produce_passed_evidence() {
             0,
             vec![check(
                 "commit",
-                "import subprocess; subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'moved by a check'], check=True); print('committed')",
+                "import subprocess; open('moved.txt', 'w').write('code'); subprocess.run(['git', 'add', 'moved.txt'], check=True); subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'moved by a check'], check=True); print('committed')",
                 true,
                 30,
             )],
@@ -1337,7 +1337,7 @@ async fn a_check_that_moves_head_cannot_produce_passed_evidence() {
             0,
             vec![check(
                 "commit",
-                "import subprocess; subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'moved by a check'], check=True); print('committed')",
+                "import subprocess; open('moved.txt', 'w').write('code'); subprocess.run(['git', 'add', 'moved.txt'], check=True); subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'moved by a check'], check=True); print('committed')",
                 true,
                 30,
             )],

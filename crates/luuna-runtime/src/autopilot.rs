@@ -359,6 +359,7 @@ fn busy(status: StatusCode, reason: &str) -> bool {
         || (status == StatusCode::CONFLICT
             && (reason.contains("one writer per repository")
                 || reason.contains("already has an active writer")
+                || reason.contains("has an active writer")
                 || reason.contains("already has active work")
                 || reason.contains("has active work")
                 || reason.contains("already active")))
@@ -384,6 +385,10 @@ mod tests {
         assert!(busy(
             StatusCode::TOO_MANY_REQUESTS,
             "four runs are already active"
+        ));
+        assert!(busy(
+            StatusCode::CONFLICT,
+            "repository app has an active writer; wait for it to settle, then publish"
         ));
         assert!(!busy(
             StatusCode::UNPROCESSABLE_ENTITY,

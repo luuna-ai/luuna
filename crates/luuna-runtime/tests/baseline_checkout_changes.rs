@@ -290,7 +290,7 @@ async fn head_moved_mid_run_refuses_the_baseline() {
     let repo = tempfile::tempdir().unwrap();
     clean_repository(repo.path());
     register(&harness, repo.path()).await;
-    let commit = "import subprocess; subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'moved'], check=True); print('ran 1 test')";
+    let commit = &code_commit("code.txt", "moved");
     harness
         .confirm(
             "fixture",
@@ -316,4 +316,49 @@ async fn head_moved_mid_run_refuses_the_baseline() {
     );
     assert_eq!(baseline["results"][0]["status"], "passed");
     assert!(!started(&harness.events(&id).await, "after"));
+}
+
+/// A fixture check that commits one file in the checkout, as a developer or
+/// Luuna's store auto-commit (ADR 0068) would while checks run.
+fn code_commit(path: &str, message: &str) -> String {
+    format!(
+        "import os, subprocess; os.makedirs(os.path.dirname('{path}') or '.', exist_ok=True); open('{path}', 'a').write('x\\n'); subprocess.run(['git', 'add', '--', '{path}'], check=True); subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', '{message}'], check=True); print('ran 1 test')"
+    )
+}
+
+#[tokio::test]
+async fn a_store_only_commit_mid_run_keeps_the_baseline() {
+    // The runtime commits its own .luuna/ store after a ticket or memory
+    // write (ADR 0068); that moves HEAD but not the code the checks read, so
+    // the baseline still passes, bound to the commit it started at
+    // (luuna-7ac0).
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness
+        .confirm(
+            "fixture",
+            0,
+            vec![
+                check(
+                    "store",
+                    &code_commit(".luuna/missions/issues.jsonl", "luuna: missions create"),
+                    true,
+                    30,
+                ),
+                check("after", "print('ran 1 test')", true, 30),
+            ],
+        )
+        .await;
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let run = harness.baseline("fixture", false).await;
+    let id = run["id"].as_str().unwrap().to_owned();
+    let terminal = harness.terminal(&id).await;
+    assert_eq!(terminal["state"], "completed", "{terminal}");
+    let baseline = recorded(&harness, &id).await;
+    assert_eq!(baseline["status"], "passed", "{baseline}");
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(baseline["identity"]["commit"], head, "{baseline}");
+    assert!(started(&harness.events(&id).await, "after"));
 }
