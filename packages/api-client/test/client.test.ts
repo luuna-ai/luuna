@@ -342,6 +342,33 @@ describe("tickets, plans, approvals and the writer (M2c)", () => {
     expect(() => client.createTicket("p", { idempotency_key: " ", title: "T", intent: "I", acceptance_criteria: ["c"], repository_ids: ["app"] })).toThrow();
   });
 
+  it("preserves capacity deferral separately from policy rule failures", async () => {
+    const outcome = {
+      approved: false, deferred: true, plan_id: "plan-1", plan_revision: 1,
+      plan_hash: "sha256:abc", policy_id: "project", policy_revision: 1,
+      policy_hash: "sha256:def", approved_by: null, rules: [], failing: [],
+      approval: null, run_id: null,
+    };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(outcome)));
+    const client = new LuunaClient("http://127.0.0.1:4242", "test-token", fetcher);
+    const result = await client.approvePlanByPolicy("plan/1");
+    expect(result.deferred).toBe(true);
+    expect(result.approved).toBe(false);
+    expect(result.failing).toEqual([]);
+    expect(fetcher.mock.calls[0][0]).toBe("http://127.0.0.1:4242/api/v1/plans/plan%2F1/approvals/policy");
+  });
+
+  it("leaves a capacity-refused human request queued rather than hiding the refusal", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      error: "approval_capacity: queued unapproved; the runtime retries when a project approval slot frees",
+    }), { status: 409 }));
+    const client = new LuunaClient("http://127.0.0.1:4242", "test-token", fetcher);
+    await expect(client.approvePlan("plan-1", {
+      plan_revision: 1, plan_hash: "sha256:abc", approved_by: "Dana",
+      hands_off: { provider: "requested", model: "retained" },
+    })).rejects.toThrow("approval_capacity:");
+  });
+
   it("approves by exact hash and schedules the writer against the run", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(() => Promise.resolve(new Response("{}")));
     const client = new LuunaClient("http://127.0.0.1:4242", "test-token", fetcher);

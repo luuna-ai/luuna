@@ -227,7 +227,9 @@ pub struct AppState {
     admission: Arc<RwLock<()>>,
     request_slots: Arc<tokio::sync::Semaphore>,
     stream_slots: Arc<tokio::sync::Semaphore>,
-    _owner_lock: Arc<RuntimeOwnership>,
+    // Idle admission retry holds only a weak reference; requests and active
+    // drivers retain ownership of the data-directory lock.
+    _owner_lock: Option<Arc<RuntimeOwnership>>,
 }
 
 /// The final logical runtime owner releases its lock explicitly. On Unix a
@@ -272,6 +274,7 @@ mod audit;
 mod baselines;
 mod candidates;
 pub mod data_dir;
+mod deferred_approvals;
 mod dispatch;
 pub mod doctor;
 mod explore;
@@ -384,7 +387,7 @@ impl AppState {
             admission: Arc::new(RwLock::new(())),
             request_slots: Arc::new(tokio::sync::Semaphore::new(32)),
             stream_slots: Arc::new(tokio::sync::Semaphore::new(16)),
-            _owner_lock: Arc::new(owner_lock),
+            _owner_lock: Some(Arc::new(owner_lock)),
         })
     }
 
@@ -1813,6 +1816,26 @@ mod ownership_tests {
     }
 
     #[tokio::test]
+    async fn idle_approval_retry_releases_a_dropped_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(root.path())).unwrap();
+        let ownership = Arc::downgrade(state._owner_lock.as_ref().unwrap());
+        let app = router(state.clone());
+        // Let the retry service reach its idle sleep before dropping all
+        // external owners, as happens when an in-process runtime restarts.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(app);
+        drop(state);
+        assert_eq!(
+            ownership.strong_count(),
+            0,
+            "idle approval retry must release ownership synchronously, without a timer tick"
+        );
+        let reopened = AppState::open(config(root.path())).unwrap();
+        drop(reopened);
+    }
+
+    #[tokio::test]
     async fn blocked_database_does_not_block_io_and_admission_is_bounded() {
         use axum::{body::Body, http::Request};
         use tower::ServiceExt;
@@ -1960,7 +1983,7 @@ mod ownership_tests {
         let state = AppState::open(settings.clone()).unwrap();
         // dup/fork descriptors share the same open file description/flock.
         // Keep one alive deterministically instead of racing fork and exec.
-        let inherited = state._owner_lock.0.try_clone().unwrap();
+        let inherited = state._owner_lock.as_ref().unwrap().0.try_clone().unwrap();
         assert!(AppState::open(settings.clone()).is_err());
         drop(state);
         let replacement = AppState::open(settings)

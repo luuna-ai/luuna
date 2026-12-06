@@ -8,7 +8,7 @@
 use crate::{
     internal,
     projects::storage_error,
-    writer::{autopilot::HandsOff, record_approval, ApprovePlan, PolicyApproval},
+    writer::{autopilot::HandsOff, record_approval_locked, ApprovePlan, PolicyApproval},
     ApiError, AppState,
 };
 use axum::{
@@ -76,6 +76,8 @@ pub struct SetPolicy {
 #[derive(Serialize, Clone, Debug)]
 pub struct ApprovalOutcome {
     pub approved: bool,
+    /// Capacity is not a failed policy rule; no person needs to retry it.
+    pub deferred: bool,
     pub plan_id: String,
     pub plan_revision: u64,
     pub plan_hash: String,
@@ -213,6 +215,7 @@ pub(crate) async fn try_approve_with(
     plan_id: &str,
     settings: HandsOff,
 ) -> Result<Option<ApprovalOutcome>, ApiError> {
+    let _components = state.component_locks.lock().await;
     let plan_not_found = || ApiError(StatusCode::NOT_FOUND, "plan not found".into());
     if plan_id.is_empty() || plan_id.len() > 128 {
         return Err(plan_not_found());
@@ -280,6 +283,7 @@ pub(crate) async fn try_approve_with(
     );
     let mut outcome = ApprovalOutcome {
         approved: false,
+        deferred: false,
         plan_id: inputs.plan.id.clone(),
         plan_revision: inputs.plan.revision,
         plan_hash: inputs.plan.hash.clone(),
@@ -306,7 +310,16 @@ pub(crate) async fn try_approve_with(
         policy_hash: Some(inputs.policy_hash.clone()),
         rules,
     };
-    let (approval, run) = record_approval(state, &inputs.plan.id, request, policy).await?;
+    let (approval, run) = match record_approval_locked(state, &inputs.plan.id, request, policy)
+        .await
+    {
+        Ok(result) => result,
+        Err(ApiError(StatusCode::CONFLICT, detail)) if detail.starts_with("approval_capacity:") => {
+            outcome.deferred = true;
+            return Ok(Some(outcome));
+        }
+        Err(error) => return Err(error),
+    };
     outcome.approved = true;
     outcome.approved_by = Some(approved_by);
     outcome.approval = Some(approval);

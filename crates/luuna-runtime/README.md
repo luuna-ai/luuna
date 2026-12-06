@@ -1,5 +1,9 @@
 # Local runtime connectivity foundation
 
+Plan approval has a project-wide [approved-unstarted backlog cap](../../docs/approved-unstarted.md),
+by default twice `max_implementers`. Capacity queues requests durably instead of
+pre-approving stale work; both human and policy approvals share the limit.
+
 The independent runtime is authenticated and loopback-only. It owns repository import, baseline checks, immutable approval, scoped writers, candidate-bound validation, fresh read-only review and bounded repair. The tool-free connectivity demo remains available as a separate profile: those sessions use a private empty cwd/config with repository tools disabled. Writer and reviewer scope guards are runtime policy, not an OS sandbox. Genuine-provider M3 acceptance remains separate from fixture coverage.
 
 Install the latest `@earendil-works/pi-coding-agent` release (1.3.0 or newer,

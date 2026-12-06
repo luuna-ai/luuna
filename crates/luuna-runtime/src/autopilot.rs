@@ -67,20 +67,9 @@ pub struct HandsOff {
     pub model: Option<String>,
 }
 
-/// Record the choice on the run and start its driver.
-pub(crate) fn enable(state: &AppState, run_id: &str, settings: &HandsOff, approved_by: &str) {
-    let recorded = state.store.lock().ok().and_then(|mut store| {
-        store
-            .append_event(
-                run_id,
-                HANDS_OFF_EVENT,
-                json!({"provider": settings.provider, "model": settings.model, "approved_by": approved_by, "publish": "per manifest policy"}),
-            )
-            .ok()
-    });
-    if recorded.is_some() {
-        spawn(state, run_id.to_owned(), settings.clone());
-    }
+/// Start the driver; the choice was recorded atomically with approval.
+pub(crate) fn enable(state: &AppState, run_id: &str, settings: &HandsOff, _approved_by: &str) {
+    spawn(state, run_id.to_owned(), settings.clone());
 }
 
 /// Resume every hands-off workflow a previous runtime left unfinished. Called
@@ -92,6 +81,7 @@ pub fn resume_on_start(state: &AppState) {
     if !first_resume(state) {
         return;
     }
+    crate::deferred_approvals::start(state);
     let Ok(store) = state.store.lock() else {
         return;
     };

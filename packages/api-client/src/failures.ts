@@ -55,6 +55,7 @@ const REPLAN = "Create the next plan revision to continue.";
 
 // First match wins, so specific reasons precede the generic words they contain.
 const STEPS: Step[] = [
+  { match: /approval_capacity:/, step: "The plan remains unapproved and queued. The runtime retries automatically when a project approval slot frees, rechecking the current approval gates; no manual retry is needed." },
   { match: /rejected this token/, step: "Check the LUUNA_API_TOKEN value the service was started with, then connect again." },
   { match: /did not answer|could not be reached/, step: "" },
   { match: /shutting down/, step: "The runtime is stopping and admits no new work. Start it again with the same data directory and token; this panel reconnects by itself, then retry." },
