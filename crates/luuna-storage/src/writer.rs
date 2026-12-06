@@ -902,12 +902,15 @@ pub(crate) fn check_manifest_binding(tx: &Transaction<'_>, plan: &PlanRevision) 
         .map(|value| serde_json::from_str(&value))
         .transpose()?
         .unwrap_or_default();
-    for (repository_id, commit) in &plan.base_commits {
-        if recorded.get(repository_id) != Some(commit) {
+    // The plan's base is the repository's current base, which the runtime
+    // verified descends from the confirmed base when it made the plan (ADR
+    // 0090 amendment, luuna-7ac0); storage runs no git, so it requires only
+    // that the manifest recorded a base for every repository in scope. The
+    // approval binds the plan's exact hash, so the base cannot change after.
+    for repository_id in plan.base_commits.keys() {
+        if !recorded.contains_key(repository_id) {
             return Err(StorageError::Domain(DomainError::BaselineRequired(
-                format!(
-                "plan base commit for {repository_id} is not the base the current manifest recorded"
-            ),
+                format!("the current manifest recorded no base commit for {repository_id}"),
             )));
         }
     }

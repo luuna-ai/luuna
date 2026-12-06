@@ -394,14 +394,6 @@ fn plan_workflows_bind_to_the_current_ticket_manifest_and_base() {
             actual: 1
         })
     ));
-    // A plan against a base commit the manifest did not record is refused.
-    let mut wrong_base = plan(&hash, 2, 2);
-    wrong_base.base_commits.insert("app".into(), "9".repeat(40));
-    let wrong_base = wrong_base.seal().unwrap();
-    assert!(matches!(
-        store.open_plan_workflow("workflow-base", &wrong_base),
-        Err(StorageError::Domain(DomainError::BaselineRequired(_)))
-    ));
     // A plan against a stale manifest hash is refused.
     let fresh = BTreeMap::from([("app".to_owned(), observation())]);
     store
@@ -419,6 +411,14 @@ fn plan_workflows_bind_to_the_current_ticket_manifest_and_base() {
             .state,
         RunState::PlanReady
     );
+    // A plan's base may be a later commit than the confirmed one: the
+    // runtime verified it descends from the confirmed base on the default
+    // branch (ADR 0090 amendment, luuna-7ac0), and the approval binds it.
+    let mut later_base = plan(&current, 3, 2);
+    later_base.base_commits.insert("app".into(), "9".repeat(40));
+    let later_base = later_base.seal().unwrap();
+    let opened = store.open_plan_workflow("workflow-base", &later_base);
+    assert!(opened.is_ok(), "{opened:?}");
 }
 
 #[test]
