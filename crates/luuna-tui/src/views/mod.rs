@@ -195,7 +195,7 @@ pub fn hints(screen: Screen) -> String {
     let keymap = crate::keys::keymap();
     hint_items(screen)
         .iter()
-        .chain([("menu", "menu"), ("help", "help")].iter())
+        .chain([("copy", "copy"), ("menu", "menu"), ("help", "help")].iter())
         .map(|(action, label)| match *action {
             // Help's own settings keys are fixed letters, not keymap actions.
             "theme" => format!("t {label}"),

@@ -214,6 +214,8 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    //! JSON payloads print ticket members in the canonical order of ADR 0104,
+    //! not the order the fixture lines were written in (a departure from Go).
     use super::fixture::{go, project};
 
     #[test]
@@ -282,11 +284,11 @@ mod tests {
         // for tickets that name no plan.
         assert_eq!(
             go(root, &["ready", "--json", "--priority", "3"]).0,
-            "{\n  \"success\": true,\n  \"command\": \"ready\",\n  \"issues\": [\n    {\n      \"id\": \"e\",\n      \"title\": \"T e\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 3,\n      \"createdAt\": \"c5\",\n      \"updatedAt\": \"u\",\n      \"plan_id\": \"pl-d\",\n      \"blockedBy\": [\n        \"a\"\n      ],\n      \"plan_status\": \"draft\",\n      \"plan_children\": [\n        \"e\"\n      ]\n    }\n  ],\n  \"count\": 1\n}\n"
+            "{\n  \"success\": true,\n  \"command\": \"ready\",\n  \"issues\": [\n    {\n      \"id\": \"e\",\n      \"title\": \"T e\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 3,\n      \"createdAt\": \"c5\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\"\n      ],\n      \"plan_id\": \"pl-d\",\n      \"plan_status\": \"draft\",\n      \"plan_children\": [\n        \"e\"\n      ]\n    }\n  ],\n  \"count\": 1\n}\n"
         );
         assert_eq!(
             go(root, &["ready", "--json", "--priority", "1"]).0,
-            "{\n  \"success\": true,\n  \"command\": \"ready\",\n  \"issues\": [\n    {\n      \"id\": \"g\",\n      \"title\": \"T g\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"c7\",\n      \"updatedAt\": \"u\",\n      \"requires_plan\": true,\n      \"plan_id\": \"pl-g\",\n      \"plan_status\": \"approved\",\n      \"plan_children\": []\n    }\n  ],\n  \"count\": 1\n}\n"
+            "{\n  \"success\": true,\n  \"command\": \"ready\",\n  \"issues\": [\n    {\n      \"id\": \"g\",\n      \"title\": \"T g\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"c7\",\n      \"updatedAt\": \"u\",\n      \"plan_id\": \"pl-g\",\n      \"requires_plan\": true,\n      \"plan_status\": \"approved\",\n      \"plan_children\": []\n    }\n  ],\n  \"count\": 1\n}\n"
         );
         assert_eq!(
             go(root, &["ready", "--json", "--priority", "2", "--label", "q"]).0,

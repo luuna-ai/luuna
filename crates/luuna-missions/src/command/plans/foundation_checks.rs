@@ -1,4 +1,6 @@
 //! Preserved foundation inputs delegate their evolving plan expectations here.
+//! The `plan show` outputs in the asset follow the canonical record order of
+//! ADR 0104 rather than the Go tool's preserved key order.
 use crate::command::{run, Invocation};
 use std::{fs, path::Path};
 pub(in crate::command) fn read(root: &Path, args: &[&str]) {

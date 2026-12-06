@@ -157,6 +157,19 @@ impl Store {
         })
     }
 
+    /// Releases an operation that has no recorded outcome, so the key can be
+    /// begun again with a different request. Only call it when the write is
+    /// known not to have landed (the component refused it, or the source is
+    /// provably unchanged since); a completed operation is never removed.
+    /// Returns whether a row was released.
+    pub fn abandon_component_operation(&self, project_id: &str, key: &str) -> Result<bool> {
+        let removed = self.connection.execute(
+            "DELETE FROM component_operations WHERE project_id=?1 AND operation_key=?2 AND response IS NULL",
+            params![project_id, key],
+        )?;
+        Ok(removed > 0)
+    }
+
     pub fn mark_component_operation_attempted(&self, project_id: &str, key: &str) -> Result<()> {
         self.connection.execute(
             "UPDATE component_operations SET attempted=1 WHERE project_id=?1 AND operation_key=?2",

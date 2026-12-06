@@ -25,7 +25,7 @@ pub use crate::json::Value;
 pub(crate) const GO_TYPE: &str = "*model.Issue";
 
 /// The JSON keys of the fields Go's `Issue` type declares, in struct order.
-const KNOWN_KEYS: [&str; 21] = [
+pub(crate) const KNOWN_KEYS: [&str; 21] = [
     "id",
     "title",
     "status",
@@ -144,10 +144,13 @@ impl Ticket {
     /// escaped; raw members keep their bytes.
     pub fn marshal_json(&self) -> Result<Vec<u8>> {
         let current = self.marshal_wire().map_err(encode_error)?;
-        match &self.state {
-            None => Ok(current),
-            Some(state) => state.merge(&current),
-        }
+        let merged = match &self.state {
+            None => current,
+            Some(state) => state.merge(&current)?,
+        };
+        json::canonical_object(&merged, &KNOWN_KEYS).map_err(|error| Error::Encode {
+            message: format!("json: invalid record encoding: {error}"),
+        })
     }
 
     /// The record line Go's store writes (`json.Marshal`), without the
@@ -472,6 +475,9 @@ pub(crate) fn random_bytes(buffer: &mut [u8]) {
 }
 
 #[cfg(test)]
+/// Expected bytes follow the canonical record order of ADR 0104 (known keys
+/// in struct order, others sorted after them), which departs from Go's
+/// rewrites that keep a line's original key order.
 mod tests {
     use super::*;
 
@@ -509,26 +515,28 @@ mod tests {
         };
         assert_eq!(
             line(&ticket),
-            r#"{"id":"p-0001","title":"\u003cx\u003e\u0026\u2028","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"u","blocks":["p-0002"],"plan_step_index":0,"extensions":{"html":"\u003c\u0026\u003e","keep":{"n":[1,2.5,null]}},"labels":[]}"#
+            r#"{"id":"p-0001","title":"\u003cx\u003e\u0026\u2028","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"u","blocks":["p-0002"],"labels":[],"plan_step_index":0,"extensions":{"html":"\u003c\u0026\u003e","keep":{"n":[1,2.5,null]}}}"#
         );
     }
 
     #[test]
-    fn an_unchanged_record_is_written_with_its_original_bytes() {
+    fn an_unchanged_record_keeps_its_value_bytes_in_canonical_order() {
         let raw = r#"{"title":"Escaped \u003cb\u003e \u00fc","id":"p-r002","zzz":{"b":1,"a":[true,null,1.50,1e2,"\u003c"]},"status":"in_progress","type":"bug","priority":0,"createdAt":"c","updatedAt":"u","assignee":null,"labels":[],"extensions":{"k":"v","n":{"x":[]}}}"#;
-        assert_eq!(line(&read(raw)), raw);
+        let canonical = r#"{"id":"p-r002","title":"Escaped \u003cb\u003e \u00fc","status":"in_progress","type":"bug","priority":0,"createdAt":"c","updatedAt":"u","assignee":null,"labels":[],"extensions":{"k":"v","n":{"x":[]}},"zzz":{"b":1,"a":[true,null,1.50,1e2,"\u003c"]}}"#;
+        assert_eq!(line(&read(raw)), canonical);
+        assert_eq!(line(&read(canonical)), canonical);
         assert_eq!(line(&read(PLAIN)), PLAIN);
     }
 
     #[test]
-    fn unknown_keys_null_values_and_key_order_survive_a_change() {
+    fn unknown_keys_and_null_values_survive_a_change_in_canonical_order() {
         let raw = r#"{"x_first":{"keep":[1,null,"x"]},"id":"p-u001","priority":2,"title":"Old","assignee":null,"status":"open","type":"task","createdAt":"c","updatedAt":"u","x_last":null}"#;
         let mut ticket = read(raw);
         ticket.title = "New".into();
         ticket.priority = 3;
         assert_eq!(
             line(&ticket),
-            r#"{"x_first":{"keep":[1,null,"x"]},"id":"p-u001","priority":3,"title":"New","assignee":null,"status":"open","type":"task","createdAt":"c","updatedAt":"u","x_last":null}"#
+            r#"{"id":"p-u001","title":"New","status":"open","type":"task","priority":3,"createdAt":"c","updatedAt":"u","assignee":null,"x_first":{"keep":[1,null,"x"]},"x_last":null}"#
         );
     }
 
@@ -552,7 +560,10 @@ mod tests {
         assert_eq!(ticket.blocks, Some(Vec::new()));
         assert_eq!(ticket.blocked_by, Some(Vec::new()));
         assert_eq!(ticket.labels, None);
-        assert_eq!(line(&ticket), raw);
+        assert_eq!(
+            line(&ticket),
+            r#"{"id":"p-1","title":"T","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"u","blocks":[],"blockedBy":[]}"#
+        );
         let mut changed = ticket.clone();
         changed.labels = Some(Vec::new());
         changed.blocks = None;
@@ -566,7 +577,7 @@ mod tests {
         };
         assert!(!line(&fresh).contains("labels"));
         fresh.labels = Some(Vec::new());
-        assert!(line(&fresh).ends_with(r#","labels":[]}"#));
+        assert!(line(&fresh).ends_with(r#","updatedAt":"","labels":[]}"#));
     }
 
     #[test]
@@ -578,18 +589,21 @@ mod tests {
         assert_eq!(ticket.title, "Literal <i> & \u{fc} \u{2028}");
         assert_eq!(
             line(&ticket),
-            "{\"id\":\"p-1\",\"title\":\"Literal \\u003ci\\u003e \\u0026 \u{fc} \\u2028\",\"x\":\"\\u003c\\u0026\\u003e\\u2029\",\"status\":\"open\",\"type\":\"task\",\"priority\":2,\"createdAt\":\"c\",\"updatedAt\":\"u\"}"
+            "{\"id\":\"p-1\",\"title\":\"Literal \\u003ci\\u003e \\u0026 \u{fc} \\u2028\",\"status\":\"open\",\"type\":\"task\",\"priority\":2,\"createdAt\":\"c\",\"updatedAt\":\"u\",\"x\":\"\\u003c\\u0026\\u003e\\u2029\"}"
         );
         // MarshalJSON keeps them literal; only json.Marshal escapes.
-        assert_eq!(ticket.marshal_json().unwrap(), raw.as_bytes());
+        assert_eq!(
+            ticket.marshal_json().unwrap(),
+            "{\"id\":\"p-1\",\"title\":\"Literal <i> & \u{fc} \u{2028}\",\"status\":\"open\",\"type\":\"task\",\"priority\":2,\"createdAt\":\"c\",\"updatedAt\":\"u\",\"x\":\"<&>\u{2029}\"}".as_bytes()
+        );
     }
 
     #[test]
-    fn missing_known_fields_are_appended_and_whitespace_is_compacted() {
+    fn missing_known_fields_take_their_struct_place_and_whitespace_is_compacted() {
         let ticket = read(r#"  {"id":"r3","x":"v" , "y" : [ 1 , 2 ] }  "#);
         assert_eq!(
             line(&ticket),
-            r#"{"id":"r3","x":"v","y":[1,2],"title":"","status":"","type":"","priority":0,"createdAt":"","updatedAt":""}"#
+            r#"{"id":"r3","title":"","status":"","type":"","priority":0,"createdAt":"","updatedAt":"","x":"v","y":[1,2]}"#
         );
     }
 
@@ -609,14 +623,103 @@ mod tests {
         assert_eq!(ticket.title, "");
         assert_eq!(ticket.blocks, None);
         // Unchanged, so every odd value is written back as it was.
-        assert!(line(&ticket).starts_with(r#"{"id":"r4","priority":1e2,"plan_step_index":1.5,"labels":["a",1,null],"requires_plan":"yes","extensions":[1],"intent":null,"title":5,"blocks":"x","#));
+        assert!(
+            line(&ticket).starts_with(r#"{"id":"r4","title":5,"#),
+            "{}",
+            line(&ticket)
+        );
+        for raw in [
+            r#""priority":1e2,"#,
+            r#""blocks":"x","#,
+            r#""labels":["a",1,null],"#,
+            r#""plan_step_index":1.5,"#,
+            r#""requires_plan":"yes","#,
+            r#""intent":null,"#,
+            r#""extensions":[1]"#,
+        ] {
+            assert!(line(&ticket).contains(raw), "{raw}");
+        }
     }
 
     #[test]
-    fn repeated_keys_keep_the_first_position_and_the_last_value() {
+    fn repeated_keys_keep_the_last_value() {
         let ticket = read(r#"{"id":"r6","title":"first","x":1,"x":2,"title":"again"}"#);
         assert_eq!(ticket.title, "again");
-        assert!(line(&ticket).starts_with(r#"{"id":"r6","title":"again","x":2,"#));
+        assert!(line(&ticket).starts_with(r#"{"id":"r6","title":"again","status":"#));
+        assert!(line(&ticket).ends_with(r#","x":2}"#));
+    }
+
+    /// ADR 0104 property: whatever key order the stored line had and in
+    /// whatever order (and through whatever intermediate writes) the fields
+    /// were edited, the same final record is written as the same bytes.
+    #[test]
+    fn every_edit_history_to_the_same_state_writes_the_same_line() {
+        type Edit = fn(&mut Ticket);
+        let edits: [Edit; 5] = [
+            |t| t.assignee = "cli-agent".into(),
+            |t| t.status = "closed".into(),
+            |t| t.close_reason = "done".into(),
+            |t| t.closed_at = "2026-01-02T00:00:00.000Z".into(),
+            |t| t.labels = Some(vec!["a".into(), "b".into()]),
+        ];
+        let members = [
+            r#""id":"p-1""#,
+            r#""title":"T""#,
+            r#""status":"open""#,
+            r#""type":"task""#,
+            r#""priority":2"#,
+            r#""createdAt":"c""#,
+            r#""updatedAt":"u""#,
+            r#""description":"d""#,
+            r#""zz_unknown":{"b":1,"a":2}"#,
+            r#""aa_unknown":[1]"#,
+        ];
+        // Stored key orders: CLI order, sorted (the old doctor), reversed,
+        // and a rotation.
+        let mut sorted = members.to_vec();
+        sorted.sort();
+        let mut reversed = members.to_vec();
+        reversed.reverse();
+        let mut rotated = members.to_vec();
+        rotated.rotate_left(3);
+        let layouts = [members.to_vec(), sorted, reversed, rotated];
+        // Every permutation of the edits, applied one write at a time (each
+        // write re-read from the line the previous write produced).
+        let mut orders: Vec<Vec<usize>> = vec![vec![]];
+        for _ in 0..edits.len() {
+            orders = orders
+                .into_iter()
+                .flat_map(|o| {
+                    (0..edits.len())
+                        .filter(|i| !o.contains(i))
+                        .map(|i| [o.clone(), vec![i]].concat())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+        }
+        assert_eq!(orders.len(), 120);
+        let mut expected: Option<String> = None;
+        for layout in &layouts {
+            let start = format!("{{{}}}", layout.join(","));
+            for order in &orders {
+                let mut current = start.clone();
+                for &i in order {
+                    let mut ticket = read(&current);
+                    edits[i](&mut ticket);
+                    current = line(&ticket);
+                }
+                match &expected {
+                    None => expected = Some(current),
+                    Some(want) => assert_eq!(&current, want, "{start} via {order:?}"),
+                }
+            }
+        }
+        // A ticket created with the same fields writes the same bytes too.
+        let mut fresh = read(&format!("{{{}}}", members.join(",")));
+        for edit in edits {
+            edit(&mut fresh);
+        }
+        assert_eq!(Some(line(&fresh)), expected);
     }
 
     #[test]
@@ -640,7 +743,8 @@ mod tests {
         let raw = b"{\"id\":\"r7\",\"title\":\"a\xffb\",\"u\":\"\xfe\",\"status\":\"open\",\"type\":\"task\",\"priority\":2,\"createdAt\":\"c\",\"updatedAt\":\"u\"}";
         let ticket = Ticket::from_json(raw).unwrap();
         assert_eq!(ticket.title, "a\u{fffd}b");
-        assert_eq!(ticket.to_json_line().unwrap(), raw.to_vec());
+        let canonical = b"{\"id\":\"r7\",\"title\":\"a\xffb\",\"status\":\"open\",\"type\":\"task\",\"priority\":2,\"createdAt\":\"c\",\"updatedAt\":\"u\",\"u\":\"\xfe\"}";
+        assert_eq!(ticket.to_json_line().unwrap(), canonical.to_vec());
     }
 
     #[test]

@@ -559,12 +559,16 @@ pub(super) mod tests {
         assert_eq!(invoke(t.path(),&["tpl","status","tpl-1","--json"]).stdout,b"{\n  \"success\": true,\n  \"command\": \"tpl status\",\n  \"templateId\": \"tpl-1\",\n  \"total\": 0,\n  \"issues\": []\n}\n");
     }
     #[test]
-    fn template_records_round_trip_in_go_order() {
+    fn template_records_round_trip_in_canonical_order() {
         use crate::store::Record;
         let raw=br#"{"name":"n","id":"t","steps":[{"priority":"high","title":"old","extra":7}],"unknown":4}"#;
         let t = Template::from_line(raw).unwrap();
         assert_eq!(t.steps()[0].priority, Some(0));
-        assert_eq!(t.to_line().unwrap(), raw);
+        // ADR 0104: written in canonical order, steps included.
+        assert_eq!(
+            t.to_line().unwrap(),
+            br#"{"id":"t","name":"n","steps":[{"title":"old","priority":"high","extra":7}],"unknown":4}"#
+        );
         let null = project_with(b"{\"id\":\"tpl-1\",\"name\":\"Test\",\"steps\":null}\n");
         assert_eq!(
             invoke(

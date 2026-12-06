@@ -79,7 +79,9 @@ fn check(path: &Path, dir: bool) -> Result<bool> {
     })
 }
 
-/// How far a ticket's Missions delivery has gone; it never goes back.
+/// How far a ticket's Missions delivery has gone. It goes back only from
+/// started to reserved, when Missions definitely refused the create
+/// (`abandon_missions_delivery`); a file still ahead keeps the started stage.
 fn stage(entry: &Entry) -> u8 {
     match &entry.missions {
         None => 0,

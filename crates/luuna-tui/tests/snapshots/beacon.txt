@@ -32,4 +32,4 @@
 ║Open one, press s to add     ║║                                                                                       ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
- s use in plan  e new version  m menu  ? help
+ s use in plan  e new version  Y copy  m menu  ? help

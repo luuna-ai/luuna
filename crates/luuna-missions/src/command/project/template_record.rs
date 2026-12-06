@@ -59,6 +59,50 @@ fn string(raw: Option<&[u8]>) -> String {
         .map(json::unquote)
         .unwrap_or_default()
 }
+const STEP_KNOWN: &[&str] = &["title", "type", "priority", "plan_template"];
+/// The canonical template line (ADR 0104) also orders the members of each
+/// step object, including steps kept raw because they did not change, so a
+/// template's line does not depend on which steps were edited.
+pub(super) fn canonical_template_line(line: &[u8]) -> Result<Vec<u8>> {
+    let line = &json::canonical_object(line, &["id", "name", "steps"]).map_err(encoding)?;
+    let members = json::parse_object(line).map_err(encoding)?;
+    let Some(items) = members.get("steps").and_then(array) else {
+        return Ok(line.to_vec());
+    };
+    let mut steps = vec![b'['];
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            steps.push(b',');
+        }
+        steps.extend(canonical_step(item));
+    }
+    steps.push(b']');
+    let mut out = vec![b'{'];
+    for key in members.keys() {
+        let value = if key == "steps" {
+            steps.as_slice()
+        } else {
+            members.get(key).unwrap_or_default()
+        };
+        field(&mut out, key, value);
+    }
+    out.push(b'}');
+    Ok(out)
+}
+/// A step object in canonical order, or the step unchanged when reordering
+/// could not keep its bytes (a repeated key or a key that does not decode
+/// exactly), so a step's content is never altered, only its member order.
+fn canonical_step(item: &[u8]) -> Vec<u8> {
+    let Ok(members) = json::parse_object(item) else {
+        return item.to_vec();
+    };
+    let order: Vec<&str> = members.keys().iter().map(String::as_str).collect();
+    let same = json::canonical_object(item, &order).ok();
+    if same.as_deref() != json::compact(item).ok().as_deref() {
+        return item.to_vec();
+    }
+    json::canonical_object(item, STEP_KNOWN).unwrap_or_else(|_| item.to_vec())
+}
 fn field(out: &mut Vec<u8>, key: &str, value: &[u8]) {
     if out.len() > 1 {
         out.push(b',');
@@ -166,10 +210,11 @@ impl TemplateStep {
     }
     fn marshal(&self) -> Result<Vec<u8>> {
         let current = self.wire();
-        match &self.state {
-            Some(s) => s.merge(&current, &["title", "type", "priority", "plan_template"]),
-            None => Ok(current),
-        }
+        let merged = match &self.state {
+            Some(s) => s.merge(&current, &["title", "type", "priority", "plan_template"])?,
+            None => current,
+        };
+        json::canonical_object(&merged, STEP_KNOWN).map_err(encoding)
     }
 }
 #[derive(Debug, Clone, Default)]
@@ -217,10 +262,11 @@ impl Template {
     }
     pub fn marshal(&self) -> Result<Vec<u8>> {
         let current = self.wire()?;
-        match &self.state {
-            Some(s) => s.merge(&current, &["id", "name", "steps"]),
-            None => Ok(current),
-        }
+        let merged = match &self.state {
+            Some(s) => s.merge(&current, &["id", "name", "steps"])?,
+            None => current,
+        };
+        canonical_template_line(&merged)
     }
 }
 impl Record for Template {

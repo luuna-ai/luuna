@@ -126,6 +126,12 @@ pub const ACTIONS: &[(&str, &str, &[&str], &str)] = &[
         "Delete a character",
     ),
     ("search", "/", &["/"], "Search"),
+    (
+        "copy",
+        "Y",
+        &["Y"],
+        "Copy the focused pane's text to the clipboard",
+    ),
     ("reload", "r", &["r"], "Refresh; Orbit: run a recipe"),
     ("new", "n", &["n"], "New project, ticket, memory or prompt"),
     ("edit", "e", &["e"], "Edit the inspected record"),

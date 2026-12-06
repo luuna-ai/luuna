@@ -669,6 +669,37 @@ pub(crate) fn parse_object(src: &[u8]) -> Result<Members, SyntaxError> {
     }
 }
 
+/// The one serialization of a store record (ADR 0104): the members `known`
+/// names first, in that (struct) order, then every other member sorted by
+/// key, each value kept as given. Identical records are therefore identical
+/// bytes whatever their edit history, so a Git union merge collapses them.
+/// This departs from Go, whose rewrites keep a line's original key order.
+pub(crate) fn canonical_object(src: &[u8], known: &[&str]) -> Result<Vec<u8>, SyntaxError> {
+    let members = parse_object(src)?;
+    let mut unknown: Vec<&str> = members
+        .keys()
+        .iter()
+        .map(String::as_str)
+        .filter(|key| !known.contains(key))
+        .collect();
+    unknown.sort_unstable();
+    let mut out = Vec::with_capacity(src.len());
+    out.push(b'{');
+    for key in known.iter().copied().chain(unknown) {
+        let Some(value) = members.get(key) else {
+            continue;
+        };
+        if out.len() > 1 {
+            out.push(b',');
+        }
+        out.extend_from_slice(&quoted(key));
+        out.push(b':');
+        out.extend_from_slice(value);
+    }
+    out.push(b'}');
+    Ok(out)
+}
+
 /// The members of a JSON object in first-seen key order, each with its last
 /// raw value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

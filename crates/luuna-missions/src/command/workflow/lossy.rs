@@ -136,13 +136,13 @@ fn scan_file(content: &[u8]) -> std::result::Result<Vec<Record<'_>>, String> {
         }
         let id = ticket.id().to_owned();
         if let Some(&first) = first_line_of.get(&id) {
-            let holds = if id.is_empty() {
-                "a record without an id".to_owned()
+            let (holds, fix) = if id.is_empty() {
+                ("a record without an id".to_owned(), "")
             } else {
-                format!("the ticket \"{id}\"")
+                (format!("the ticket \"{id}\""), FIX_DUPLICATES)
             };
             return Err(refusal(&format!(
-                "lines {first} and {number} both hold {holds}, and rewriting the file would keep only the last one."
+                "lines {first} and {number} both hold {holds}, and rewriting the file would keep only the last one.{fix}"
             )));
         }
         first_line_of.insert(id.clone(), number);
@@ -150,6 +150,10 @@ fn scan_file(content: &[u8]) -> std::result::Result<Vec<Record<'_>>, String> {
     }
     Ok(records)
 }
+
+/// Appended to a duplicate-ticket refusal: the command that merges the copies.
+pub(in crate::command) const FIX_DUPLICATES: &str =
+    " Run `lu tickets doctor --fix` to keep the newest copy of each ticket.";
 
 fn refusal(reason: &str) -> String {
     format!("Refusing to rewrite issues.jsonl: {reason} {NOTHING_WRITTEN}")
@@ -483,7 +487,7 @@ mod tests {
 
     #[test]
     fn repeated_ids_are_found_including_records_without_an_id() {
-        let b13 = "Refusing to rewrite issues.jsonl: lines 1 and 3 both hold the ticket \"a\", and rewriting the file would keep only the last one. Nothing was written.";
+        let b13 = "Refusing to rewrite issues.jsonl: lines 1 and 3 both hold the ticket \"a\", and rewriting the file would keep only the last one. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written.";
         let content = file(&[rec("a", b""), rec("b", b""), rec("a", b"")]);
         assert_eq!(lossy_rewrite_problem(&content).as_deref(), Some(b13));
         // Ids compare decoded.
@@ -497,7 +501,7 @@ mod tests {
         let three = file(&[rec("a", b""), rec("a", b""), rec("a", b"")]);
         assert_eq!(
             lossy_rewrite_problem(&three).as_deref(),
-            Some("Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"a\", and rewriting the file would keep only the last one. Nothing was written.")
+            Some("Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"a\", and rewriting the file would keep only the last one. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written.")
         );
         // Records without an id share the id "".
         let no_id = "Refusing to rewrite issues.jsonl: lines 1 and 2 both hold a record without an id, and rewriting the file would keep only the last one. Nothing was written.";
@@ -604,7 +608,7 @@ mod tests {
             ),
             (
                 file(&[rec("p-1", b""), rec("p-1", b"")]),
-                "Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"p-1\", and rewriting the file would keep only the last one. Nothing was written.",
+                "Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"p-1\", and rewriting the file would keep only the last one. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written.",
             ),
             (
                 b"{}\n{}\n".to_vec(),
@@ -893,7 +897,7 @@ mod tests {
         let content = file(&[first.clone(), second.clone(), second.clone()]);
         assert_eq!(
             lossy_change_problem(&content, &before, &after).as_deref(),
-            Some("Refusing to rewrite issues.jsonl: lines 2 and 3 both hold the ticket \"b\", and rewriting the file would keep only the last one. Nothing was written.")
+            Some("Refusing to rewrite issues.jsonl: lines 2 and 3 both hold the ticket \"b\", and rewriting the file would keep only the last one. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written.")
         );
         // Changed V2 on lines 2 and 1: line 1, whatever the order of the lists.
         let second = rec("b", v2);

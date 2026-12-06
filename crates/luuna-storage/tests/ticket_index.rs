@@ -412,3 +412,45 @@ fn a_memory_only_store_writes_no_ticket_file() {
     assert!(!dir.path().join("project-records").exists());
     assert!(!PathBuf::from("project-records").join("app").exists());
 }
+
+#[test]
+fn a_refused_delivery_is_released_only_while_unbound() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut store = populated(dir.path());
+        store
+            .create_ticket(&ticket("t-3", "Refused"), "key-3")
+            .unwrap();
+        store.reserve_missions_delivery("t-3").unwrap();
+        store.begin_missions_delivery("t-3").unwrap();
+        assert!(
+            store
+                .missions_binding("t-3")
+                .unwrap()
+                .unwrap()
+                .delivery_started
+        );
+        assert!(store.abandon_missions_delivery("t-3").unwrap());
+        assert!(!store.abandon_missions_delivery("t-3").unwrap());
+        let binding = store.missions_binding("t-3").unwrap().unwrap();
+        assert!(!binding.delivery_started && binding.source_id.is_none());
+        // A bound delivery is never released.
+        assert!(!store.abandon_missions_delivery("t-22").unwrap());
+        assert!(
+            store
+                .missions_binding("t-22")
+                .unwrap()
+                .unwrap()
+                .delivery_started
+        );
+    }
+    // The release survives reopening the database and its ticket file.
+    let store = Store::open(database(dir.path())).unwrap();
+    assert!(
+        !store
+            .missions_binding("t-3")
+            .unwrap()
+            .unwrap()
+            .delivery_started
+    );
+}

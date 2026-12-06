@@ -23,6 +23,17 @@ fn unavailable() -> ApiError {
         "Missions refused the request; check the project store before retrying".into(),
     )
 }
+/// A refusal Missions explained keeps its reason, so a client can show the
+/// repair (for example `lu tickets doctor --fix`) instead of a bare refusal.
+fn refused(error: luuna_components::ComponentError) -> ApiError {
+    match error {
+        luuna_components::ComponentError::Missions(reason) => ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("Missions refused the request: {reason}"),
+        ),
+        _ => unavailable(),
+    }
+}
 fn malformed() -> ApiError {
     ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Missions ticket metadata is invalid; restore its Luuna intent envelope before reconciliation".into())
 }
@@ -53,11 +64,27 @@ impl Intent {
 }
 
 async fn call(state: &AppState, project: &str, args: &[String]) -> Result<Value, ApiError> {
-    let workspace = integrations::workspace(state, project)?;
-    integrations::require_store(&workspace, "missions")?;
+    call_checked(state, project, args)
+        .await
+        .map_err(|(error, _)| error)
+}
+
+/// `call`, also saying whether a failure is definite: Missions refused the
+/// command and wrote nothing (`ComponentError::Missions` from the managed
+/// call). Any other failure leaves the outcome unknown.
+async fn call_checked(
+    state: &AppState,
+    project: &str,
+    args: &[String],
+) -> Result<Value, (ApiError, bool)> {
+    let workspace = integrations::workspace(state, project).map_err(|e| (e, true))?;
+    integrations::require_store(&workspace, "missions").map_err(|e| (e, true))?;
     let value = luuna_components::call_missions_in(&workspace, args)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|error| {
+            let definite = matches!(error, luuna_components::ComponentError::Missions(_));
+            (refused(error), definite)
+        })?;
     let command = args.first().map(String::as_str).unwrap_or_default();
     crate::stores::commit_checkout_store(state, &workspace, "missions", Some(command)).await;
     Ok(value)
@@ -341,7 +368,7 @@ async fn deliver(state: &AppState, ticket: &Ticket) -> Result<Ticket, ApiError> 
             .map_err(internal)?
             .begin_missions_delivery(&ticket.id)
             .map_err(storage_error)?;
-        let created = call(
+        let created = call_checked(
             state,
             &ticket.project_id,
             &[
@@ -353,7 +380,23 @@ async fn deliver(state: &AppState, ticket: &Ticket) -> Result<Ticket, ApiError> 
                 format!("--labels={}", label_list(expected)),
             ],
         )
-        .await?;
+        .await;
+        let created = match created {
+            Ok(created) => created,
+            Err((error, definite)) => {
+                if definite {
+                    // Missions refused and wrote nothing: a retry with the
+                    // same key may create again.
+                    state
+                        .store
+                        .lock()
+                        .map_err(internal)?
+                        .abandon_missions_delivery(&ticket.id)
+                        .map_err(storage_error)?;
+                }
+                return Err(error);
+            }
+        };
         if created["id"].as_str().is_none() {
             return Err(malformed());
         }
@@ -569,18 +612,41 @@ pub(crate) async fn update(
     }
     let description = serde_json::to_string(&Intent::from_ticket(&desired)).map_err(internal)?;
     let key = format!("ticket-update:{}:{expected_revision}", ticket.id);
-    let operation = state
-        .store
-        .lock()
-        .map_err(internal)?
-        .begin_component_operation(
-            &ticket.project_id,
-            &key,
-            "ticket.update",
-            &ledger_request(&desired, &description),
-            &ticket.id,
-        )
-        .map_err(|_| conflict("A different edit of this ticket revision was already recorded; refresh and edit the current revision"))?;
+    // The source still holds exactly what Luuna reconciled last, so no earlier
+    // attempt at this revision landed.
+    let unchanged = binding.source_revision.as_deref() == Some(hash.as_str());
+    let request = ledger_request(&desired, &description);
+    let begin = || {
+        state.store.lock().map_err(internal).map(|store| {
+            store.begin_component_operation(
+                &ticket.project_id,
+                &key,
+                "ticket.update",
+                &request,
+                &ticket.id,
+            )
+        })
+    };
+    let different = || {
+        conflict("A different edit of this ticket revision was already recorded; refresh and edit the current revision")
+    };
+    let operation = match begin()? {
+        Ok(operation) => operation,
+        // A different edit began at this revision but never recorded an
+        // outcome, and the source is unchanged, so it did not land (for
+        // example Missions refused it): release it and begin this edit.
+        // A completed edit, or one whose write may have landed, still wins.
+        Err(_) if unchanged => {
+            state
+                .store
+                .lock()
+                .map_err(internal)?
+                .abandon_component_operation(&ticket.project_id, &key)
+                .map_err(internal)?;
+            begin()?.map_err(|_| different())?
+        }
+        Err(_) => return Err(different()),
+    };
     if let Some(response) = operation.response {
         return serde_json::from_value(response).map_err(internal);
     }
@@ -597,21 +663,20 @@ pub(crate) async fn update(
         // made outside Luuna. (A changed fingerprint with the content present
         // is this edit's own uncertain write, resolved by its ledger entry
         // above: the lost response is reconciled below instead of refused.)
-        if binding.source_revision.as_deref() != Some(hash.as_str()) {
+        if !unchanged {
             return Err(conflict(
                 "Missions ticket changed outside Luuna; reconcile the source before editing it",
             ));
         }
-        if operation.attempted {
-            return Err(conflict("Uncertain Missions update cannot be reconciled by its identity; inspect the managed source before retrying"));
-        }
+        // An earlier attempt of this same edit (`operation.attempted`) that
+        // left the source unchanged did not land, so it is simply retried.
         state
             .store
             .lock()
             .map_err(internal)?
             .mark_component_operation_attempted(&ticket.project_id, &key)
             .map_err(internal)?;
-        call(
+        let result = call_checked(
             state,
             &ticket.project_id,
             &[
@@ -624,7 +689,20 @@ pub(crate) async fn update(
                 format!("--set-labels={}", label_list(&desired)),
             ],
         )
-        .await?;
+        .await;
+        if let Err((error, definite)) = result {
+            if definite {
+                // Missions refused and wrote nothing: release the ledger row so
+                // a later edit of this revision, with any content, can begin.
+                state
+                    .store
+                    .lock()
+                    .map_err(internal)?
+                    .abandon_component_operation(&ticket.project_id, &key)
+                    .map_err(internal)?;
+            }
+            return Err(error);
+        }
     }
     // The source fingerprint changed, so the projection revision advances;
     // a plan bound to the previous revision is stale from here on.
@@ -870,6 +948,290 @@ mod tests {
             .unwrap();
     }
 
+    /// A Missions refusal (it wrote nothing) must not poison the ticket's
+    /// edit ledger: the next edit of the same revision, with other content,
+    /// proceeds. A row an older build left (attempted, no outcome) heals when
+    /// the source is unchanged, and stays a conflict when it is not.
+    #[tokio::test]
+    async fn missions_refused_edit_releases_its_ledger_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(directory.path()))
+            .unwrap()
+            .without_components();
+        register(&state);
+        let original = legacy();
+        let project = &original.project_id;
+        state
+            .store
+            .lock()
+            .unwrap()
+            .begin_component_enable(project)
+            .unwrap();
+        call(&state, project, &["init".into()]).await.unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .finish_component_enable(project)
+            .unwrap();
+        let (created, _) = create_projection(&state, &original, "refused-request")
+            .await
+            .unwrap();
+        let store = integrations::workspace(&state, project)
+            .unwrap()
+            .path()
+            .join(".luuna/missions/issues.jsonl");
+        let bytes = std::fs::read(&store).unwrap();
+        let edit = |title: &str| TicketRevision {
+            title: Some(title.into()),
+            ..Default::default()
+        };
+        let key = format!("ticket-update:{}:1", created.id);
+        let row = |state: &AppState| {
+            state
+                .store
+                .lock()
+                .unwrap()
+                .component_operation_response(project, &key)
+                .unwrap()
+        };
+
+        // Half 1: Missions refuses (a duplicated line); the row is released.
+        std::fs::write(&store, [bytes.as_slice(), &bytes].concat()).unwrap();
+        let refused = update(&state, &created, 1, &edit("First try"))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            refused.1.contains("lu tickets doctor --fix"),
+            "{}",
+            refused.1
+        );
+        assert!(state
+            .store
+            .lock()
+            .unwrap()
+            .uncertain_component_operations(project)
+            .unwrap()
+            .is_empty());
+        std::fs::write(&store, &bytes).unwrap();
+        let edited = update(&state, &created, 1, &edit("Second try"))
+            .await
+            .unwrap();
+        assert_eq!(edited.title, "Second try");
+        assert_eq!(edited.revision, 2);
+        assert!(row(&state).is_some());
+
+        // Half 2: a poisoned row from an older build (a different request,
+        // attempted, no outcome) at revision 2 while the source is unchanged.
+        let key2 = format!("ticket-update:{}:2", created.id);
+        let poison = |state: &AppState| {
+            let store = state.store.lock().unwrap();
+            store
+                .begin_component_operation(
+                    project,
+                    &key2,
+                    "ticket.update",
+                    &json!({"title":"never landed"}),
+                    &created.id,
+                )
+                .unwrap();
+            store
+                .mark_component_operation_attempted(project, &key2)
+                .unwrap();
+        };
+        poison(&state);
+        let healed = update(&state, &edited, 2, &edit("Healed")).await.unwrap();
+        assert_eq!(healed.title, "Healed");
+        assert_eq!(healed.revision, 3);
+
+        // The same row with the source changed since (it may have landed)
+        // stays a conflict and is kept.
+        let key3 = format!("ticket-update:{}:3", created.id);
+        {
+            let store = state.store.lock().unwrap();
+            store
+                .begin_component_operation(
+                    project,
+                    &key3,
+                    "ticket.update",
+                    &json!({"title":"maybe landed"}),
+                    &created.id,
+                )
+                .unwrap();
+            store
+                .mark_component_operation_attempted(project, &key3)
+                .unwrap();
+        }
+        let source_id = source(&state, &healed).await.unwrap()["source_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(
+            &state,
+            project,
+            &["update".into(), source_id, "--title=Outside".into()],
+        )
+        .await
+        .unwrap();
+        let kept = update(&state, &healed, 3, &edit("Mine")).await.unwrap_err();
+        assert_eq!(kept.0, StatusCode::CONFLICT);
+        assert!(kept.1.contains("already recorded"), "{}", kept.1);
+        assert_eq!(
+            state
+                .store
+                .lock()
+                .unwrap()
+                .uncertain_component_operations(project)
+                .unwrap(),
+            ["ticket.update"]
+        );
+    }
+
+    /// A create Missions refused (it wrote nothing) is not left "started":
+    /// the retry with the same key creates the ticket instead of reporting a
+    /// lost source identity. From the runtime, create's own refusals are
+    /// pre-validated inputs, so the refusal is simulated at the ledger: a
+    /// started delivery with no record refuses, and once `deliver` releases
+    /// it (as it does on a definite refusal) the same key creates.
+    #[tokio::test]
+    async fn missions_refused_create_can_be_retried_with_its_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(directory.path()))
+            .unwrap()
+            .without_components();
+        register(&state);
+        let original = legacy();
+        let project = &original.project_id;
+        state
+            .store
+            .lock()
+            .unwrap()
+            .begin_component_enable(project)
+            .unwrap();
+        call(&state, project, &["init".into()]).await.unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .finish_component_enable(project)
+            .unwrap();
+        let (stored, _) = state
+            .store
+            .lock()
+            .unwrap()
+            .create_ticket(&original, "refused-create")
+            .unwrap();
+        {
+            let mut store = state.store.lock().unwrap();
+            store.reserve_missions_delivery(&stored.id).unwrap();
+            store.begin_missions_delivery(&stored.id).unwrap();
+        }
+        let stuck = create_projection(&state, &original, "refused-create")
+            .await
+            .unwrap_err();
+        assert!(stuck.1.contains("already attempted"), "{}", stuck.1);
+        assert!(state
+            .store
+            .lock()
+            .unwrap()
+            .abandon_missions_delivery(&stored.id)
+            .unwrap());
+        let (created, _) = create_projection(&state, &original, "refused-create")
+            .await
+            .unwrap();
+        assert_eq!(created.source, TicketSource::Missions);
+        assert_eq!(issues(&state, project).await.unwrap().len(), 1);
+        // Once bound, nothing can release the delivery.
+        assert!(!state
+            .store
+            .lock()
+            .unwrap()
+            .abandon_missions_delivery(&stored.id)
+            .unwrap());
+    }
+
+    /// An uncertain edit whose content did land is still reconciled from its
+    /// ledger row, never released and replaced.
+    #[tokio::test]
+    async fn an_uncertain_edit_that_landed_still_reconciles() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(directory.path()))
+            .unwrap()
+            .without_components();
+        register(&state);
+        let original = legacy();
+        let project = &original.project_id;
+        state
+            .store
+            .lock()
+            .unwrap()
+            .begin_component_enable(project)
+            .unwrap();
+        call(&state, project, &["init".into()]).await.unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .finish_component_enable(project)
+            .unwrap();
+        let (created, _) = create_projection(&state, &original, "landed-request")
+            .await
+            .unwrap();
+        let changes = TicketRevision {
+            title: Some("Landed".into()),
+            ..Default::default()
+        };
+        let mut desired = created.clone();
+        changes.apply(&mut desired);
+        let description = serde_json::to_string(&Intent::from_ticket(&desired)).unwrap();
+        let key = format!("ticket-update:{}:1", created.id);
+        {
+            let store = state.store.lock().unwrap();
+            store
+                .begin_component_operation(
+                    project,
+                    &key,
+                    "ticket.update",
+                    &ledger_request(&desired, &description),
+                    &created.id,
+                )
+                .unwrap();
+            store
+                .mark_component_operation_attempted(project, &key)
+                .unwrap();
+        }
+        let source_id = source(&state, &created).await.unwrap()["source_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(
+            &state,
+            project,
+            &[
+                "update".into(),
+                source_id,
+                format!("--title={}", desired.title),
+                format!("--description={description}"),
+                format!("--set-labels={}", label_list(&desired)),
+            ],
+        )
+        .await
+        .unwrap();
+        let reconciled = update(&state, &created, 1, &changes).await.unwrap();
+        assert_eq!(reconciled.title, "Landed");
+        assert_eq!(reconciled.revision, 2);
+        // A different edit at the same revision is still refused.
+        let other = TicketRevision {
+            title: Some("Other".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update(&state, &created, 1, &other).await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+    }
+
     #[tokio::test]
     async fn native_projection_edit_and_reconciliation_need_no_legacy_handle() {
         let directory = tempfile::tempdir().unwrap();
@@ -969,6 +1331,32 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(std::fs::read(&store).unwrap(), b"invalid");
+        // A ticket left twice by a union merge: the refusal keeps Missions'
+        // reason and names the repair instead of a bare "check the store".
+        std::fs::write(&store, [bytes.as_slice(), &bytes].concat()).unwrap();
+        let first: Value =
+            serde_json::from_slice(bytes.split(|b| *b == b'\n').next().unwrap()).unwrap();
+        let duplicated = first["id"].as_str().unwrap().to_owned();
+        let refused = call(
+            &state,
+            project,
+            &["update".into(), duplicated, "--title=x".into()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            refused
+                .1
+                .starts_with("Missions refused the request: Refusing to rewrite issues.jsonl"),
+            "{}",
+            refused.1
+        );
+        assert!(
+            refused.1.contains("lu tickets doctor --fix"),
+            "{}",
+            refused.1
+        );
         std::fs::write(store, bytes).unwrap();
         // The authenticated HTTP boundary also dispatches to the native path.
         use axum::{

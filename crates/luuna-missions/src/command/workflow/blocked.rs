@@ -55,6 +55,8 @@ pub(super) fn run(context: &mut Context<'_>, args: &[String]) -> Result<(), Fail
 
 #[cfg(test)]
 mod tests {
+    //! JSON payloads print ticket members in the canonical order of ADR 0104,
+    //! not the order the fixture lines were written in (a departure from Go).
     use super::super::ready::fixture::{go, project};
 
     #[test]
@@ -73,7 +75,7 @@ mod tests {
         );
         assert_eq!(
             go(root, &["blocked", "--json"]).0,
-            "{\n  \"success\": true,\n  \"command\": \"blocked\",\n  \"issues\": [\n    {\n      \"id\": \"b\",\n      \"title\": \"T b\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"c2\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\"\n      ]\n    },\n    {\n      \"id\": \"e\",\n      \"title\": \"T e\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 3,\n      \"createdAt\": \"c5\",\n      \"updatedAt\": \"u\",\n      \"plan_id\": \"pl-d\",\n      \"blockedBy\": [\n        \"a\"\n      ],\n      \"plan_status\": \"draft\",\n      \"plan_children\": [\n        \"e\"\n      ]\n    },\n    {\n      \"id\": \"k\",\n      \"title\": \"T k\",\n      \"status\": \"in_progress\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"cb\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\",\n        \"zz\"\n      ]\n    }\n  ],\n  \"count\": 3\n}\n"
+            "{\n  \"success\": true,\n  \"command\": \"blocked\",\n  \"issues\": [\n    {\n      \"id\": \"b\",\n      \"title\": \"T b\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"c2\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\"\n      ]\n    },\n    {\n      \"id\": \"e\",\n      \"title\": \"T e\",\n      \"status\": \"open\",\n      \"type\": \"task\",\n      \"priority\": 3,\n      \"createdAt\": \"c5\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\"\n      ],\n      \"plan_id\": \"pl-d\",\n      \"plan_status\": \"draft\",\n      \"plan_children\": [\n        \"e\"\n      ]\n    },\n    {\n      \"id\": \"k\",\n      \"title\": \"T k\",\n      \"status\": \"in_progress\",\n      \"type\": \"task\",\n      \"priority\": 1,\n      \"createdAt\": \"cb\",\n      \"updatedAt\": \"u\",\n      \"blockedBy\": [\n        \"a\",\n        \"zz\"\n      ]\n    }\n  ],\n  \"count\": 3\n}\n"
         );
         // `--format json` alone gives the same payload.
         assert_eq!(

@@ -503,3 +503,38 @@ fn positional_arrays_cannot_replace_named_component_objects() {
         assert_eq!(rows(dir.path()), before);
     }
 }
+
+#[test]
+fn abandon_releases_only_operations_without_an_outcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = populated(dir.path());
+    let begin = |request: Value| {
+        store.begin_component_operation("app", "edit:1", "ticket.update", &request, "t-1")
+    };
+    begin(json!({"title":"first"})).unwrap();
+    store
+        .mark_component_operation_attempted("app", "edit:1")
+        .unwrap();
+    assert!(begin(json!({"title":"second"})).is_err());
+    assert_eq!(
+        store.uncertain_component_operations("app").unwrap(),
+        ["ticket.update"]
+    );
+    assert!(store.abandon_component_operation("app", "edit:1").unwrap());
+    assert!(!store.abandon_component_operation("app", "edit:1").unwrap());
+    assert!(store
+        .uncertain_component_operations("app")
+        .unwrap()
+        .is_empty());
+    let fresh = begin(json!({"title":"second"})).unwrap();
+    assert!(!fresh.attempted && fresh.response.is_none());
+    store
+        .complete_component_operation("app", "edit:1", &json!({"done":true}))
+        .unwrap();
+    assert!(!store.abandon_component_operation("app", "edit:1").unwrap());
+    assert_eq!(
+        begin(json!({"title":"second"})).unwrap().response,
+        Some(json!({"done":true}))
+    );
+    assert!(begin(json!({"title":"third"})).is_err());
+}

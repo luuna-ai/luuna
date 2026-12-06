@@ -79,6 +79,34 @@ impl Store {
         Ok(())
     }
 
+    /// Undo [`Self::begin_missions_delivery`] after Missions definitely
+    /// refused the create (it wrote nothing), so a retry with the same key
+    /// creates instead of reporting a lost source identity. Only for a
+    /// delivery that has no source yet; returns whether an attempt was
+    /// cleared. If the ticket file cannot be rewritten, the next open keeps
+    /// the started stage, which is the safe (refusing) side.
+    pub fn abandon_missions_delivery(&mut self, id: &str) -> Result<bool> {
+        let removed = self.connection.execute(
+            "DELETE FROM ticket_delivery_attempts WHERE ticket_id=?1 AND NOT EXISTS
+             (SELECT 1 FROM ticket_sources WHERE ticket_id=?1 AND source_id IS NOT NULL)",
+            [id],
+        )?;
+        if removed > 0 {
+            let project: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT project_id FROM ticket_sources WHERE ticket_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(project) = project {
+                self.mirror_tickets(&[&project]);
+            }
+        }
+        Ok(removed > 0)
+    }
+
     /// Finish the initial external delivery. Identity and numeric revision are
     /// preserved so migration does not invalidate an otherwise exact old plan.
     pub fn complete_missions_delivery(

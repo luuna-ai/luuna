@@ -160,6 +160,12 @@ pub async fn run(guide: Option<Vec<(String, String)>>) -> io::Result<u8> {
                 break Err(error);
             }
             clock.frame_drawn(now);
+            // The copy key's text was captured from this frame; hand it to the clipboard.
+            if let Some(text) = app.copied.take() {
+                crate::copy::deliver(terminal.backend_mut(), &text);
+                app.status = crate::copy::status(&text);
+                clock.mark_dirty();
+            }
             // A drawn frame clears the request; an animation still running asks for the next one.
             if app.animating() {
                 clock.request_animation_frame();

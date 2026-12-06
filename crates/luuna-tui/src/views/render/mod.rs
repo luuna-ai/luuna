@@ -120,6 +120,10 @@ pub fn render(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
         return;
     }
     let body = inside;
+    // The copy key takes the section pane's text, not the menu beside it.
+    if !app.workbench.nav {
+        app.copy_area = Some(body);
+    }
     match screen {
         Screen::Missions => render_board(frame, app, body, theme),
         Screen::Home => render_home(frame, app, body, theme),
