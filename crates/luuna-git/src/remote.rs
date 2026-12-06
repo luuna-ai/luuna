@@ -316,7 +316,9 @@ impl RemoteOperations {
                 );
                 command.env(
                     "GIT_CONFIG_VALUE_0",
-                    format!("Authorization: Bearer {}", credential.token),
+                    // GitHub's Git-over-HTTPS endpoint rejects a Bearer header;
+                    // a token is accepted as Basic `x-access-token:<token>`.
+                    format!("Authorization: Basic {}", basic_token(&credential.token)),
                 );
                 command.env("GIT_CONFIG_KEY_1", "credential.helper");
                 command.env("GIT_CONFIG_VALUE_1", "");
@@ -327,6 +329,49 @@ impl RemoteOperations {
                 command.env("GIT_CONFIG_VALUE_0", "");
             }
         }
+    }
+}
+
+/// Standard base64 of `x-access-token:<token>`, the Basic credential GitHub
+/// accepts for a token over Git HTTPS.
+fn basic_token(token: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let input = format!("x-access-token:{token}");
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod basic_token_tests {
+    use super::basic_token;
+
+    #[test]
+    fn encodes_the_x_access_token_credential_like_base64() {
+        // printf 'x-access-token:abc' | base64
+        assert_eq!(basic_token("abc"), "eC1hY2Nlc3MtdG9rZW46YWJj");
+        // printf 'x-access-token:ab' | base64
+        assert_eq!(basic_token("ab"), "eC1hY2Nlc3MtdG9rZW46YWI=");
     }
 }
 
