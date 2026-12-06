@@ -1,0 +1,50 @@
+# ADR 0106: A self-healing, self-improving loop: watch the application, turn every error into a hands-off pull request
+
+Date: 2026-12-06. Status: accepted (the owner asked for it on 2026-12-06: "a feature to run the given application … jev agents monitor the console for errors and as soon as one is spotted start the hands-off autonomous cycle … a forever self-improving harness"). Builds on jev and `lu watch` ([ADR 0099](0099-run-audits-and-jev.md)), exploration ([ADR 0088](0088-lu-explore.md)), scouting and the standing approval policy ([ADR 0103](0103-scout-swarm-and-standing-approval.md)), hands-off workflows and adoption ([ADR 0105](0105-hands-off-workflows.md)). Keeps "the developer controls merging".
+
+## Context
+
+Each piece of an autonomous loop exists:
+
+- jev files one deduplicated ticket per new warning, error or crash in the application's output.
+- `lu tickets adopt` turns an issue into a runtime ticket.
+- `lu scout` proposes a plan.
+- A human-written standing policy approves it.
+- Hands-off implements, validates, reviews, repairs and opens a pull request.
+
+But a person, or a script on the developer's machine, still has to connect them. On 2026-12-06 that script was a 150-line poller in a Claude Code session, and every gap it papered over was a product gap: stale plans, paused repairs, policy refusals nobody saw. jev also runs only in the client (`lu watch`), so the runtime never sees the application run.
+
+## Decision
+
+1. **Autonomy is a human-written project setting, like the policy.** `luuna-autonomy/1` is stored and versioned like the approval policy. It is written only through `PUT /api/v1/projects/{id}/autonomy`, with a person's `acknowledged_by`, and agents never write it. Its fields:
+   - `enabled`;
+   - `pick_up`: which open issues the loop takes, by label (for example `jev`, `dogfood`) or `all`;
+   - `max_concurrent` workflows;
+   - `max_new_per_day`;
+   - `max_cycles_per_ticket` (default 3);
+   - `explore_every_hours` (0 means never);
+   - `watch`: the application recipe to run, described in point 4;
+   - `paused`.
+
+   `lu autonomy pause` and `lu autonomy resume`, and a desktop switch, stop and start the loop at once. Pausing is the kill switch and never needs a hash.
+2. **The steward.** One runtime task per enabled project, resumed at startup like the hands-off drivers. On each tick it does the following:
+   1. Adopt matching open issues.
+   2. Scout tickets that have no current plan.
+   3. Evaluate each proposed plan against the standing policy.
+   4. Approve passing plans with `hands_off`.
+   5. Re-plan a plan that went stale on a moved base or manifest.
+   6. Resume paused repairs when the writer slot frees.
+   7. Retry a publication whose failure is transient.
+
+   Every step calls the ordinary handlers, so every gate applies unchanged. Every decision is a durable `autonomy.*` event with a reason. A plan the policy refuses is not dropped: it gets a `needs-human` label and the failing rules in a comment, and it appears in `lu home` under "needs you".
+3. **Loop safety.** A ticket gets at most `max_cycles_per_ticket` scout→publish cycles. A jev fingerprint that recurs after its fix was merged reopens its ticket once; a second recurrence escalates it to `needs-human`. The steward never edits the policy, the autonomy setting or the manifest, never merges, and never runs more than `max_concurrent` workflows. It counts its own failures, and three failed cycles in a row pause the project with the reason.
+4. **The runtime watches the application.** `watch` names a manifest recipe (for example `run` = `npm run dev`). `POST /api/v1/projects/{id}/watch` starts it under runtime supervision in the registered checkout, with the developer's permissions as in ADR 0099 and outside any sandbox. The runtime streams its output through jev's deterministic triage and files new incidents as runtime tickets labelled `jev`, with the same redaction and fingerprinting. When a pull request the loop opened is observed merged (`publication.integrated`) and the checkout's HEAD moves, the watch restarts the application on the new code, so a fix is verified by the next run. `lu watch` stays as the client-side form.
+5. **Self-improvement.** Every `explore_every_hours`, the steward starts a read-only exploration (ADR 0088). Its ticket proposals are accepted as tickets labelled `explore`, and the loop picks them up when `pick_up` includes `explore`. Memory and check proposals still need a person, because they change what agents believe and what counts as evidence.
+6. **Clients.** The terminal gets `lu autonomy [project]` (status, the last decisions, what needs you), `lu autonomy set <file> --as <name>`, `lu autonomy pause|resume`, `lu watch-app start|stop|status`. The desktop gets an Autonomy panel with the same controls and a live feed of `autonomy.*` events.
+
+## Consequences
+
+- A developer who has written a policy and an autonomy setting and started a watch is out of the loop until a pull request is ready to merge, or until the loop says it needs them and why.
+- Everything the loop does is an event with a reason, auditable with `lu run audit` and the project event log.
+- Merging stays human, so a wrong fix costs a closed pull request, not a broken main branch. The watch restart after merge is what closes the loop.
+- The loop is only as good as the gates it calls. The dogfood tickets of 2026-12-06 (luuna-26b9, luuna-ac47, luuna-15d2, luuna-8fca, luuna-1e92, luuna-3f04) are prerequisites for it to run unattended.
