@@ -1,9 +1,11 @@
-//! The Anthropic engine against a fake HTTP provider on loopback (no real network): request
-//! shape, retries, and byte-exact replay through the whole loop.
+//! The Messages engines (Anthropic and OpenRouter, A13) against a fake HTTP provider on loopback
+//! (no real network): request shape, retries, byte-exact replay through the whole loop, and
+//! OpenRouter's replay without thinking blocks.
 mod support;
 
 use luuna_agent::engine::{
-    AgentEngine, AnthropicEngine, ModelRequest, RequestMessage, RetryPolicy,
+    AgentEngine, AnthropicEngine, MessagesEngine, ModelRequest, Provider as Kind, RequestMessage,
+    RetryPolicy,
 };
 use luuna_agent::host::Host;
 use luuna_agent::Code;
@@ -293,4 +295,192 @@ async fn a_timeout_is_final_and_never_retried() {
         1,
         "a timed-out request is not sent again"
     );
+}
+
+fn openrouter(url: &str, key: Option<&str>) -> MessagesEngine {
+    MessagesEngine::for_provider(
+        Kind::OpenRouter,
+        url,
+        key.map(String::from),
+        fast(),
+        Duration::from_secs(10),
+    )
+    .unwrap()
+}
+
+/// A profile that allows both providers, with a token for it.
+const BOTH: &str = r#"profile = "both-app"
+providers = ["anthropic", "openrouter"]
+models = ["claude-sonnet-5-5", "deepseek/deepseek-v4-flash"]
+max_tool_rounds = 2
+max_output_tokens = 1000
+[[tools]]
+name = "search"
+kind = "read"
+"#;
+
+fn both_token(fixture: &Fixture) -> String {
+    std::fs::write(fixture.paths.profiles.join("both-app.toml"), BOTH).unwrap();
+    luuna_agent::tokens::mint(&fixture.paths.tokens, "both-app").unwrap()
+}
+
+#[tokio::test]
+async fn openrouter_sends_a_bearer_key_and_no_claude_controls() {
+    let (provider, url) = Provider::start(vec![(200, vec![], text_reply("hello"))]).await;
+    let mut request = request();
+    request.model = "deepseek/deepseek-v4-flash".into();
+    request.effort = Some("high".into());
+    request.thinking = Some(serde_json::json!({"type": "adaptive"}));
+    let engine = openrouter(&url, Some("sk-or-test-not-real"));
+    assert_eq!(engine.provider(), "openrouter");
+    engine.send(&request).await.unwrap();
+    let requests = provider.requests.lock().unwrap();
+    let (head, body) = &requests[0];
+    assert!(
+        head.contains("authorization: bearer sk-or-test-not-real"),
+        "{head}"
+    );
+    assert!(!head.contains("x-api-key"));
+    assert!(!head.contains("anthropic-version"));
+    assert_eq!(
+        body,
+        r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":100,"system":"sys","messages":[{"role":"user","content":"hi"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn a_missing_openrouter_key_names_its_variable() {
+    let (provider, url) = Provider::start(vec![]).await;
+    let error = openrouter(&url, None).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError);
+    assert!(error.message.contains("OPENROUTER_API_KEY"), "{error}");
+    assert!(error.message.contains("OpenRouter"), "{error}");
+    assert!(provider.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn openrouter_replays_everything_but_thinking_through_the_loop() {
+    // A model that returns a thinking block without a signature: replaying it would be refused.
+    let content = r#"[{"type":"thinking","thinking":"unsigned"},{"type":"text","text":"Let me look."},  {"type":"tool_use","id":"call_9","name":"search","input":{"q":"x"}}]"#;
+    let first = format!(
+        r#"{{"id":"gen-1","type":"message","role":"assistant","model":"deepseek/deepseek-v4-flash","content":{content},"stop_reason":"tool_use","usage":{{"input_tokens":5,"output_tokens":6}}}}"#
+    );
+    let (anthropic, anthropic_url) = Provider::start(vec![]).await;
+    let (provider, url) = Provider::start(vec![
+        (200, vec![], first),
+        (200, vec![], text_reply("answer")),
+    ])
+    .await;
+    let fixture = Fixture::new("test-app");
+    let token = both_token(&fixture);
+    let host = Host::with_engines(
+        fixture.paths.clone(),
+        vec![
+            Arc::new(engine(&anthropic_url, Some("k"))),
+            Arc::new(openrouter(&url, Some("k"))),
+        ],
+        None,
+    )
+    .unwrap();
+    let (mut session, mut events) = hello(&host, &token, &KEY);
+    let mut request = open_request(None, &["search"]);
+    request.model = "deepseek/deepseek-v4-flash".into();
+    request.provider = Some("openrouter".into());
+    request.thinking = Some(serde_json::json!({"type": "adaptive"}));
+    let (reply, _) = host.open(&mut session, request).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    submit(&host, &session, &id, "r1", "q");
+    let call = until(&mut events, "tool_call").await.pop().unwrap();
+    tool_result(
+        &host,
+        &session,
+        &id,
+        "call_9",
+        call["park_token"].as_str().unwrap(),
+        "found",
+    )
+    .unwrap();
+    until(&mut events, "turn_finished").await;
+    assert!(
+        anthropic.requests.lock().unwrap().is_empty(),
+        "only OpenRouter is called"
+    );
+    let requests = provider.requests.lock().unwrap();
+    let second = &requests[1].1;
+    assert!(
+        second.contains(
+            r#"{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"call_9","name":"search","input":{"q":"x"}}]}"#
+        ),
+        "{second}"
+    );
+    assert!(!second.contains("unsigned"), "{second}");
+    assert!(!second.contains(r#""thinking""#), "{second}");
+    assert!(second.contains(
+        r#"{"type":"tool_result","tool_use_id":"call_9","content":"found","is_error":false}"#
+    ));
+}
+
+#[tokio::test]
+async fn a_provider_must_be_allowed_and_match_the_model() {
+    let fixture = Fixture::new("test-app");
+    let host = fixture.host(FakeEngine::new(vec![]));
+    // test-app allows Anthropic only.
+    let (mut session, _events) = hello(&host, &fixture.token, &KEY);
+    let mut request = open_request(None, &[]);
+    request.provider = Some("openrouter".into());
+    let error = host.open(&mut session, request).unwrap_err();
+    assert_eq!(error.code, Code::BadRequest);
+    assert!(error.message.contains("openrouter"), "{error}");
+    let mut request = open_request(None, &[]);
+    request.provider = Some("nobody".into());
+    assert_eq!(
+        host.open(&mut session, request).unwrap_err().code,
+        Code::BadRequest
+    );
+
+    let token = both_token(&fixture);
+    let (mut session, _events) = hello(&host, &token, &KEY);
+    let mut request = open_request(None, &[]);
+    request.provider = Some("openrouter".into());
+    let error = host.open(&mut session, request).unwrap_err();
+    assert_eq!(
+        error.code,
+        Code::BadRequest,
+        "an Anthropic id on OpenRouter"
+    );
+    let mut request = open_request(None, &[]);
+    request.model = "deepseek/deepseek-v4-flash".into();
+    let error = host.open(&mut session, request).unwrap_err();
+    assert_eq!(
+        error.code,
+        Code::BadRequest,
+        "an OpenRouter slug without the provider"
+    );
+    let mut request = open_request(None, &[]);
+    request.model = "deepseek/deepseek-v4-flash".into();
+    request.provider = Some("openrouter".into());
+    host.open(&mut session, request).unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_on_a_provider_without_an_engine_fails_cleanly() {
+    let fixture = Fixture::new("test-app");
+    let token = both_token(&fixture);
+    // Only an Anthropic engine (FakeEngine serves "anthropic").
+    let host = fixture.host(FakeEngine::new(vec![]));
+    let (mut session, mut events) = hello(&host, &token, &KEY);
+    let mut request = open_request(None, &[]);
+    request.model = "deepseek/deepseek-v4-flash".into();
+    request.provider = Some("openrouter".into());
+    let (reply, _) = host.open(&mut session, request).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    submit(&host, &session, &id, "r1", "q");
+    let failed = until(&mut events, "turn_failed").await.pop().unwrap();
+    assert_eq!(failed["code"], "provider_error", "{failed}");
 }

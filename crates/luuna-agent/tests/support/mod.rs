@@ -201,6 +201,7 @@ pub fn open_request(id: Option<&str>, tools: &[&str]) -> OpenRequest {
         effort: None,
         thinking: None,
         max_tool_rounds: None,
+        provider: None,
     }
 }
 

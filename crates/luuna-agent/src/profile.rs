@@ -22,8 +22,13 @@ pub const BUILTIN_PROFILES: &[(&str, &str)] = &[("daily-workspace", DAILY_WORKSP
 /// can hold text written by others, so they are `untrusted`; so is `memory` (its `view` returns
 /// stored text). There is no `*` rule and no egress tool.
 pub const DAILY_WORKSPACE: &str = r#"profile = "daily-workspace"
-providers = ["anthropic"]
-models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+providers = ["anthropic", "openrouter"]
+# Anthropic ids, then OpenRouter slugs (A13): DeepSeek, the owner's cheap default.
+models = [
+  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+  "deepseek/deepseek-v4-flash", "deepseek/deepseek-v4.1-flash", "~deepseek/deepseek-flash-latest",
+  "deepseek/deepseek-v4-pro", "~deepseek/deepseek-pro-latest",
+]
 max_tool_rounds = 20
 max_output_tokens = 64000
 # Every tool is client-executed. kind: read | write | egress.
@@ -96,7 +101,7 @@ untrusted = true
 "#;
 
 /// The providers an engine exists for.
-pub const KNOWN_PROVIDERS: &[&str] = &["anthropic"];
+pub const KNOWN_PROVIDERS: &[&str] = &["anthropic", "openrouter"];
 
 /// Upper bounds no profile can exceed.
 pub const MAX_TOOL_ROUNDS_CEILING: u32 = 100;
@@ -221,7 +226,10 @@ impl Profile {
         {
             return Err(invalid(
                 &name,
-                format!("provider {unknown:?} has no engine (known: anthropic)"),
+                format!(
+                    "provider {unknown:?} has no engine (known: {})",
+                    KNOWN_PROVIDERS.join(", ")
+                ),
             ));
         }
         if raw.models.is_empty() || raw.models.iter().any(|m| m.trim().is_empty()) {
@@ -410,8 +418,13 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<Listed>> {
 }
 
 /// Earlier built-in profile texts that a build replaces when it finds them unchanged: the first
-/// `daily-workspace` profile used `name = "*"` with `untrusted = true`, which no longer loads (A8).
-const SUPERSEDED_BUILTINS: &[(&str, &str)] = &[("daily-workspace", DAILY_WORKSPACE_V0)];
+/// `daily-workspace` profile used `name = "*"` with `untrusted = true`, which no longer loads (A8);
+/// the second allowed Anthropic models only (A13). When the built-in text changes, its previous
+/// text goes here, or installed copies keep the old one.
+const SUPERSEDED_BUILTINS: &[(&str, &str)] = &[
+    ("daily-workspace", DAILY_WORKSPACE_V0),
+    ("daily-workspace", DAILY_WORKSPACE_V1),
+];
 
 const DAILY_WORKSPACE_V0: &str = r#"profile = "daily-workspace"
 providers = ["anthropic"]
@@ -427,6 +440,81 @@ untrusted = true
 [[tools.overrides]]
 names = ["create_note", "edit_note", "append_to_note", "capture", "add_under_heading", "memory"]
 kind = "write"
+"#;
+
+/// The built-in `daily-workspace` profile before OpenRouter (A13): Anthropic models only.
+const DAILY_WORKSPACE_V1: &str = r#"profile = "daily-workspace"
+providers = ["anthropic"]
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+max_tool_rounds = 20
+max_output_tokens = 64000
+# Every tool is client-executed. kind: read | write | egress.
+# untrusted = the tool can return text written by third parties.
+# Tools are listed by name: a profile may not combine name = "*" with untrusted = true.
+[[tools]]
+name = "get_agenda"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_projects"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_project"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_open_loops"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "read_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "search_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_daily_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_backlinks"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "resurface_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "create_note"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "edit_note"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "append_to_note"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "capture"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "add_under_heading"
+kind = "write"
+untrusted = false
+[[tools]]
+name = "memory"
+kind = "write"
+untrusted = true
 "#;
 
 /// Writes each built-in profile whose file is missing (mode 0600). A file is overwritten only
@@ -464,6 +552,13 @@ mod tests {
         );
         write_builtin_profiles(dir.path()).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), DAILY_WORKSPACE);
+        std::fs::write(&path, DAILY_WORKSPACE_V1).unwrap();
+        write_builtin_profiles(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            DAILY_WORKSPACE,
+            "the Anthropic-only text is replaced too (A13)"
+        );
         let edited = format!("{DAILY_WORKSPACE}# mine\n");
         std::fs::write(&path, &edited).unwrap();
         write_builtin_profiles(dir.path()).unwrap();
@@ -474,6 +569,9 @@ mod tests {
     fn builtin_profile_loads_and_classifies() {
         let p = Profile::parse(DAILY_WORKSPACE, "daily-workspace").unwrap();
         assert_eq!(p.max_tool_rounds, 20);
+        assert_eq!(p.providers, ["anthropic", "openrouter"]);
+        p.check_model("deepseek/deepseek-v4-flash").unwrap();
+        p.check_model("claude-opus-5-5").unwrap();
         assert!(p.rules.iter().all(|r| r.name != "*"), "no wildcard (A8)");
         let read = p.classify("search_notes").unwrap();
         assert_eq!(read.kind, ToolKind::Read);

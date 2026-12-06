@@ -40,7 +40,7 @@ The capability catalog ([ADR 0020](0020-capability-catalog-and-tui.md), checked 
 
 - **Code-signature caller verification.** Phase 2 adds a macOS `CallerVerifier` that reads the peer's audit token (`LOCAL_PEERTOKEN`) and checks its code signature against the app's team and bundle id. Until then, any process of the same user that holds an app token can act as that app. This is why tokens are per app, hashed and replaceable.
 - **Server-side write tools.** The host runs no tool. Writes stay client-executed under each app's own review rules.
-- **OpenRouter and other providers.** Profiles list `providers`, and only `anthropic` loads today.
+- **Other providers.** OpenRouter landed on 2026-12-06 (protocol A13, `open.provider`), so Daily Workspace's durable agent can run DeepSeek. Any other provider still needs its own engine.
 - **A Pi Durable engine** behind `AgentEngine`, for a profile that opts in. It can come in only once Pi Durable has gone two minor releases without breaking changes, can delete a conversation, passes a `synchronous=FULL` backend through its conformance suite, and passes this crate's byte-exact thinking-replay test. A Claude Agent SDK engine for a Claude-only profile meets the same bar.
 - **Routines that run while an app is closed.** No model call can be made without the app's seal key, so a run waits for its app. Background work needs its own owner decision.
 - **Windows.** The socket is Unix-only in Phase 1. On Windows the runtime reports the host as off and keeps serving HTTP.

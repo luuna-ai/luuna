@@ -16,26 +16,29 @@ use std::time::Duration;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Opens the journal, binds the socket and serves it on the current Tokio runtime. The provider
-/// key is read once from the runtime's environment, which the credential chain (ADR 0070) fills
-/// when Luuna starts the runtime. Returns the socket path.
+/// keys (Anthropic, OpenRouter) are read once from the runtime's environment, which the
+/// credential chain (ADR 0070) fills when Luuna starts the runtime. Returns the socket path.
 #[cfg(unix)]
 pub fn start(data_dir: &Path, service_token: &str) -> Result<PathBuf, String> {
-    use luuna_agent::engine::{AnthropicEngine, RetryPolicy, ANTHROPIC_URL};
+    use luuna_agent::engine::{AgentEngine, MessagesEngine, Provider, RetryPolicy};
     use luuna_agent::{host::Host, paths::AgentPaths, server};
     let paths = AgentPaths::new(data_dir);
-    let engine = AnthropicEngine::new(
-        ANTHROPIC_URL,
-        AnthropicEngine::key_from_env(),
-        RetryPolicy::default(),
-        MODEL_TIMEOUT,
-    )
-    .map_err(|error| error.message)?;
-    let host = Host::new(
-        paths.clone(),
-        Arc::new(engine),
-        Some(service_token.to_owned()),
-    )
-    .map_err(|error| error.message)?;
+    // One engine per provider (A13), each with its key from the credential chain. A missing key
+    // fails only the turns that use that provider.
+    let mut engines: Vec<Arc<dyn AgentEngine>> = Vec::new();
+    for provider in Provider::ALL {
+        let engine = MessagesEngine::for_provider(
+            provider,
+            provider.url(),
+            MessagesEngine::provider_key_from_env(provider),
+            RetryPolicy::default(),
+            MODEL_TIMEOUT,
+        )
+        .map_err(|error| error.message)?;
+        engines.push(Arc::new(engine));
+    }
+    let host = Host::with_engines(paths.clone(), engines, Some(service_token.to_owned()))
+        .map_err(|error| error.message)?;
     if let Ok((running, parked)) = host.active_counts() {
         if running + parked > 0 {
             eprintln!(
