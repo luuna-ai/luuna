@@ -793,20 +793,25 @@ async fn stale_or_missing_approval_base_recipe_baseline_and_repository_are_refus
     );
     assert_eq!(harness.run(&second_run).await["state"], "approved");
 
-    // Re-plan against the new manifest, approve, baseline, then move HEAD: the base changed.
+    // Re-plan against the new manifest, approve, baseline, then move HEAD off
+    // the base's line of history (a developer commit on another branch): the
+    // approved base is still an ancestor, but HEAD is not on the default
+    // branch, so the plan does not follow it (ADR 0105 amendment).
     harness.baseline().await;
     let third = harness.plan(&ticket_id, json!({})).await;
     harness.approve(&third["plan"]).await;
     let third_run = third["run"]["id"].as_str().unwrap().to_owned();
+    git(repo.path(), &["checkout", "-q", "-b", "elsewhere"]);
     fs::write(repo.path().join("README.md"), "developer moved on\n").unwrap();
     git(repo.path(), &["commit", "-q", "-am", "developer commit"]);
     let (status, body) = harness.implement(&third_run).await;
+    git(repo.path(), &["checkout", "-q", "main"]);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
         body["error"]
             .as_str()
             .unwrap()
-            .contains("no longer the planned base"),
+            .contains("not on the default branch"),
         "{body}"
     );
     assert_eq!(harness.run(&third_run).await["state"], "approved");

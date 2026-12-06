@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 mod approval_policy;
+mod autonomy;
 mod baseline;
 mod project;
 mod store_mode;
 mod validation;
 mod writer;
 pub use approval_policy::*;
+pub use autonomy::*;
 pub use baseline::*;
 pub use project::*;
 pub use store_mode::*;

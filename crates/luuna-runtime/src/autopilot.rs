@@ -399,7 +399,7 @@ mod tests {
         ));
         assert!(!busy(
             StatusCode::CONFLICT,
-            "repository HEAD a is no longer the planned base b; re-confirm the manifest and re-plan"
+            "repository app HEAD a does not descend from the approved base b (history was rewritten or another line of work is checked out); plan again"
         ));
     }
 }

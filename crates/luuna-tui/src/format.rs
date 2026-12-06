@@ -1793,6 +1793,32 @@ fn format_approval_policy(v: &J) -> String {
     )
 }
 
+/// A project's autonomy view: its revision, hash and state, then the setting document.
+fn format_autonomy(v: &J) -> String {
+    let setting = o(v, "setting");
+    if setting.nullish() {
+        return format!(
+            "No autonomy setting (revision {}).",
+            or(o(v, "revision"), "0")
+        );
+    }
+    let state = if o(setting, "paused").truthy() {
+        "paused"
+    } else if o(setting, "enabled").truthy() {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    format!(
+        "Autonomy r{} {} · {} · level {}\n{}",
+        s(o(v, "revision")),
+        or(o(v, "hash"), ""),
+        state,
+        or(o(setting, "level"), "ask"),
+        setting.stringify_pretty().unwrap_or_default()
+    )
+}
+
 /// Renders one command result for a terminal; `id` is the catalog id; `colour` paints the tones.
 pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
     if value.nullish() {
@@ -2022,6 +2048,9 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         }
         "scouting.start" | "scouting.show" | "scouting.cancel" => format_scouting(v),
         "approval_policy.show" | "approval_policy.set" => format_approval_policy(v),
+        "autonomy.show" | "autonomy.set" | "autonomy.pause" | "autonomy.resume" => {
+            format_autonomy(v)
+        }
         "runs.stream" => format!("Followed {}: {} event(s), last sequence {}, run {}.", sid(f(v, "run_id")?), s(f(v, "events_followed")?), s(f(v, "last_sequence")?), s(f(v, "state")?)),
         "runs.candidate" => format_candidate(v, colour)?,
         "runs.diff" => {
