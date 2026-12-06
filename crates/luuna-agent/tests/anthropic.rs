@@ -344,7 +344,7 @@ async fn openrouter_sends_a_bearer_key_and_no_claude_controls() {
     assert!(!head.contains("anthropic-version"));
     assert_eq!(
         body,
-        r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":100,"system":"sys","messages":[{"role":"user","content":"hi"}]}"#
+        r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":100,"system":"sys","messages":[{"role":"user","content":"hi"}],"provider":{"data_collection":"deny"}}"#
     );
 }
 

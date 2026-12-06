@@ -72,6 +72,16 @@ struct AnthropicBody<'a> {
     thinking: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<Effort<'a>>,
+    /// OpenRouter's provider routing preferences (A14). Never sent to Anthropic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<ProviderRouting>,
+}
+
+/// OpenRouter routes only to providers that do not store or train on prompts (A14). Its default,
+/// `allow`, would let note text reach a provider that keeps it.
+#[derive(Serialize)]
+struct ProviderRouting {
+    data_collection: &'static str,
 }
 
 /// Assistant content block types that are never replayed to OpenRouter.
@@ -136,6 +146,9 @@ impl ModelRequest {
             messages: &messages,
             thinking: None,
             output_config: None,
+            provider: Some(ProviderRouting {
+                data_collection: "deny",
+            }),
         };
         serde_json::to_vec(&body).map_err(|error| AgentError::internal(error.to_string()))
     }
@@ -152,6 +165,7 @@ impl ModelRequest {
             messages: &self.messages,
             thinking: self.thinking.as_ref(),
             output_config: self.effort.as_deref().map(|effort| Effort { effort }),
+            provider: None,
         };
         serde_json::to_vec(&body).map_err(|error| AgentError::internal(error.to_string()))
     }
@@ -636,8 +650,9 @@ mod tests {
         let body = String::from_utf8(request.openrouter_body().unwrap()).unwrap();
         assert_eq!(
             body,
-            r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":10,"messages":[{"role":"user","content":[{"type":"thinking","x":1}]},{"role":"assistant","content":[{"type":"text","text":"é"}]}]}"#,
-            "user content unchanged, a thinking-only message dropped, no thinking or effort"
+            r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":10,"messages":[{"role":"user","content":[{"type":"thinking","x":1}]},{"role":"assistant","content":[{"type":"text","text":"é"}]}],"provider":{"data_collection":"deny"}}"#,
+            "user content unchanged, a thinking-only message dropped, no thinking or effort, \
+             only providers that don't collect data (A14)"
         );
     }
 

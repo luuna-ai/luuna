@@ -15,7 +15,10 @@ use serde::Deserialize;
 use std::path::Path;
 
 /// The built-in profiles, written on first run when their file is missing.
-pub const BUILTIN_PROFILES: &[(&str, &str)] = &[("daily-workspace", DAILY_WORKSPACE)];
+pub const BUILTIN_PROFILES: &[(&str, &str)] = &[
+    ("daily-workspace", DAILY_WORKSPACE),
+    ("daily-workspace-sentinel", DAILY_WORKSPACE_SENTINEL),
+];
 
 /// The built-in `daily-workspace` profile (protocol v1, amendment A8): Daily Workspace's tools
 /// (`AssistantTool` in its Swift sources), each listed by name. Read tools return note text, which
@@ -97,6 +100,62 @@ untrusted = false
 [[tools]]
 name = "memory"
 kind = "write"
+untrusted = true
+"#;
+
+/// The built-in `daily-workspace-sentinel` profile (A14): Daily Workspace's Sentinel, the manager's
+/// background hole-hunt (ADR 0107). Its own token and permission set: the app's read tools only, no
+/// write, memory or egress tool, few rounds and short replies. It never shares a token with the
+/// `daily-workspace` profile.
+pub const DAILY_WORKSPACE_SENTINEL: &str = r#"profile = "daily-workspace-sentinel"
+providers = ["anthropic", "openrouter"]
+models = [
+  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+  "deepseek/deepseek-v4-flash", "deepseek/deepseek-v4.1-flash", "~deepseek/deepseek-flash-latest",
+  "deepseek/deepseek-v4-pro", "~deepseek/deepseek-pro-latest",
+]
+max_tool_rounds = 6
+max_output_tokens = 8000
+# Read tools only, each client-executed and able to return third-party text.
+[[tools]]
+name = "get_agenda"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_projects"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_project"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_open_loops"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "read_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "search_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_daily_note"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "list_notes"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "get_backlinks"
+kind = "read"
+untrusted = true
+[[tools]]
+name = "resurface_notes"
+kind = "read"
 untrusted = true
 "#;
 
@@ -593,5 +652,32 @@ mod tests {
         );
         assert!(p.classify("bad name").is_none());
         assert!(p.classify("*").is_none());
+    }
+
+    #[test]
+    fn sentinel_profile_is_read_only() {
+        let p = Profile::parse(DAILY_WORKSPACE_SENTINEL, "daily-workspace-sentinel").unwrap();
+        p.check_model("deepseek/deepseek-v4-flash").unwrap();
+        assert_eq!(p.rules.len(), 10);
+        assert!(p.rules.iter().all(|r| r.name != "*"));
+        for rule in &p.rules {
+            assert_eq!(
+                p.classify(&rule.name).unwrap().kind,
+                ToolKind::Read,
+                "{}",
+                rule.name
+            );
+        }
+        for name in ["create_note", "edit_note", "capture", "memory"] {
+            assert!(p.classify(name).is_none(), "{name} is denied");
+        }
+        let full = Profile::parse(DAILY_WORKSPACE, "daily-workspace").unwrap();
+        for rule in &p.rules {
+            assert_eq!(
+                full.classify(&rule.name).unwrap().kind,
+                ToolKind::Read,
+                "same read tools"
+            );
+        }
     }
 }
