@@ -144,6 +144,7 @@ pub const GROUPS: &[Group] = &[
             rt("source", "ticket-source"),
             rt("reconcile", "reconcile-ticket"),
             rt("reconcile-all", "reconcile-tickets"),
+            rt("adopt", "adopt-issue"),
             missions("query", &["list"], "", "List issues with filters: status, type, label, priority, assignee"),
             missions("new-issue", &["create"], "", "Create an issue directly in the store (agents; lu tickets create goes through the runtime)"),
             missions("show-issue", &["show"], " <issue> [issues...]", "Show Missions issues by their store id"),

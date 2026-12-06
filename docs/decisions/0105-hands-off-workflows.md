@@ -1,0 +1,20 @@
+# ADR 0105: Hands-off workflows, repair across a moved base, and adopting Missions issues
+
+Date: 2026-12-06. Status: accepted (the owner asked for hands-off runs on 2026-12-06). Builds on hash-bound plan approval, validation, independent review and idempotent publication ([ADR 0018](0018-publication-and-doctor.md)). Keeps "the developer controls merging". [ADR 0103](0103-scout-swarm-and-standing-approval.md)'s standing approval will set the same `hands_off` field.
+
+## Context
+
+After approval a developer still had to call implement, validate and publish by hand. Automatic validation after `candidate.recorded` never fired (luuna-a4c4). `policy.publish = automatic_pr` was ignored (luuna-addc). A restart left candidates interrupted (luuna-b15a). A busy writer slot refused a second approval (luuna-503b). Repair refused once the developer's HEAD moved, even though candidates live in Luuna-owned worktrees (luuna-2d52). Separately, an existing open Missions issue could not become a runtime ticket without creating a duplicate issue.
+
+## Decision
+
+1. **Hands-off is opt-in per approval.** An approval may carry `hands_off: {provider?, model?}`, recorded as a durable `workflow.hands_off` event. The runtime then drives the workflow (`crates/luuna-runtime/src/autopilot.rs`) by calling the same implement, validate (with bounded automatic repair) and publish handlers a client would. Approval, baseline, candidate identity, validation, independent review, the pre-push policy scan and idempotent publication intents therefore all apply unchanged. It publishes only when the confirmed manifest policy is `automatic_pr`, under the stable idempotency key `hands-off-<hash prefix>`. Merge stays the developer's. Clients expose it as `lu plan approve --hands-off` and a Hands-off setting in the desktop.
+2. **Queue, do not refuse.** A busy repository writer slot or the runtime's run limit makes a hands-off workflow wait, recording `workflow.queued` once.
+3. **Resume on start.** At startup the runtime resumes hands-off workflows: an approved workflow implements, a pending or interrupted candidate validates again in a fresh generation, and a reviewed one publishes. An interrupted writer still requires the next plan revision. Any other refusal ends driving with `workflow.hands_off_stopped` and its reason.
+4. **Repair across a moved base.** A repair of an existing candidate is admitted when HEAD has moved past the planned base, as long as the base is still an ancestor of HEAD. The repair stays on the approved base in its own worktree, the developer's checkout is never touched, and the pull request shows any conflict to the developer. A first implementation still requires the planned base. The runtime does not rebase onto the new HEAD.
+5. **Adopting a Missions issue.** `POST /api/v1/projects/{id}/tickets/adopt` (`lu tickets adopt <issue>|all`, the desktop's Adopt controls) binds a runtime ticket to an existing open issue without creating a record. The ticket id is derived from the project and issue, so adopting again returns the same ticket. Adoption rewrites the issue's description into the Luuna intent envelope, keeping the original text as the intent, and adds the `luuna-ticket-<id>` marker label, because projection, reconcile and edit read only that envelope. Closed issues and issues already held by another ticket are refused.
+
+## Consequences
+
+- There are no manual calls between a hands-off approval and an open pull request. `crates/luuna-runtime/tests/hands_off.rs` covers three cases with the fixture Pi: zero-touch publication with a queued second workflow, resuming after a restart mid-validation, and repair after the base moved.
+- The approve-time warning when no baseline exists (part of luuna-503b) is not done. A hands-off workflow records the baseline refusal as its stop reason.

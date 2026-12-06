@@ -23,6 +23,8 @@ export interface RunSettings {
   timeoutSeconds: string;
   costDollars: string;
   autoRepair: boolean;
+  /** Approve with hands_off: the runtime drives the approved plan through to a candidate (autopilot). */
+  handsOff: boolean;
 }
 
 export const DEFAULT_RUN_SETTINGS: RunSettings = {
@@ -38,6 +40,7 @@ export const DEFAULT_RUN_SETTINGS: RunSettings = {
   timeoutSeconds: String(DEFAULT_PLAN_BUDGETS.timeout_seconds),
   costDollars: (DEFAULT_PLAN_BUDGETS.cost_usd_micros / 1_000_000).toFixed(2),
   autoRepair: false,
+  handsOff: false,
 };
 
 export type Patch<T> = Partial<T> | ((current: T) => Partial<T>);

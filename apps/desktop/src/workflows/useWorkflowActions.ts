@@ -110,7 +110,7 @@ export function useWorkflowActions({ client, projectId, repositoryId, settings, 
       if (!client) return;
       const approvedBy = settings.approver.trim() || "developer";
       if (utf8Bytes(approvedBy) > TEXT_LIMITS.approver) throw new Error(`The approver name is ${utf8Bytes(approvedBy)} bytes; the runtime accepts at most ${TEXT_LIMITS.approver} (UTF-8).`);
-      await client.approvePlan(revision.id, { plan_revision: revision.revision, plan_hash: revision.hash, approved_by: approvedBy }, signal);
+      await client.approvePlan(revision.id, { plan_revision: revision.revision, plan_hash: revision.hash, approved_by: approvedBy, ...(settings.handsOff ? { hands_off: {} } : {}) }, signal);
     });
   }
 

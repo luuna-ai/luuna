@@ -459,6 +459,16 @@ export interface TicketsReconciled {
   failed: { ticket_id: string; revision: number; reason: string }[];
 }
 
+/** `POST /projects/{id}/tickets/adopt`: one existing Missions issue by id, or every open issue with `all`. */
+export type AdoptIssuesRequest = { issue_id: string; all?: never } | { all: true; issue_id?: never };
+
+/** What adopting Missions issues as runtime tickets bound; an issue adopted before returns its same ticket. */
+export interface IssuesAdopted {
+  project_id: string;
+  adopted: Ticket[];
+  failed: { issue_id: string; reason: string }[];
+}
+
 export interface ComponentStatus {
   enabled: boolean;
   workspace_path?: string;
@@ -1256,6 +1266,8 @@ export interface ApprovePlanRequest {
   /** The exact hash the approver saw; anything else is a stale approval. */
   plan_hash: string;
   approved_by: string;
+  /** Drive the approved plan hands-off: implement, validate, review, bounded repair and publication per the manifest policy. `{}` uses the runtime's default provider and model. */
+  hands_off?: { provider?: string; model?: string };
 }
 
 export interface PlanApproved {
@@ -2011,6 +2023,11 @@ export class LuunaClient {
   /** Reconciles every ticket of a project edited outside Luuna, each at its current revision (ADR 0082). */
   reconcileTickets(projectId: string, signal?: AbortSignal): Promise<TicketsReconciled> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/tickets/reconcile`, { method: "POST", signal });
+  }
+
+  /** Binds runtime tickets to existing Missions issues without creating new records; closed or already-bound issues are refused. */
+  adoptIssues(projectId: string, request: AdoptIssuesRequest, signal?: AbortSignal): Promise<IssuesAdopted> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/tickets/adopt`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
   /** Edits a ticket at the revision the client read; the runtime advances the revision and stales earlier plans. */

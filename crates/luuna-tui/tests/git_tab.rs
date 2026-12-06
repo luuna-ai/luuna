@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use luuna_tui::{
     app::{AppState, Mode},
     protocol::{BridgeEvent, CommandDef},
-    scope::{LaunchScope, ScopeState},
+    scope::LaunchScope,
     theme::Theme,
     ui,
     views::{self, Screen},
@@ -17,11 +17,8 @@ fn scoped(dir: &str) -> AppState {
         serde_json::from_str::<Vec<CommandDef>>(include_str!("fixtures/catalog.json")).unwrap();
     app.mode = Mode::Workbench;
     app.connection = "connected".into();
-    app.scope = Some(LaunchScope {
-        dir: dir.into(),
-        state: ScopeState::Resolving,
-        known: Vec::new(),
-    });
+    // The app canonicalizes the launch folder (macOS tempdirs live under /private/var).
+    app.scope = Some(LaunchScope::new(dir.into()));
     app
 }
 

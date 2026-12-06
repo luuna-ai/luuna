@@ -103,7 +103,7 @@ pub fn received(app: &mut AppState, event: &BridgeEvent, command: Option<&str>, 
             }
         }
         "create-ticket" | "edit-ticket" | "reconcile-ticket" | "close-ticket" | "reopen-ticket"
-        | "reconcile-tickets" => open(app, Screen::Missions),
+        | "reconcile-tickets" | "adopt-issue" => open(app, Screen::Missions),
         "remember" | "correct-memory" | "forget" | "promote" => open(app, Screen::Memory),
         "save-prompt" => open(app, Screen::Prompts),
         "approve" => open(app, Screen::Plan),

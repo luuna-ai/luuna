@@ -1358,6 +1358,29 @@
       ]
     },
     {
+      "id": "tickets.adopt",
+      "title": "Adopt existing Missions issues as runtime tickets",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/tickets/adopt",
+      "client_method": "adoptIssues",
+      "desktop": "tickets.adopt",
+      "tui": "adopt-issue",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R02",
+        "docs/decisions/0082-ticket-status-and-closing-tickets.md"
+      ]
+    },
+    {
       "id": "plans.create",
       "title": "Record the next immutable plan revision",
       "method": "POST",

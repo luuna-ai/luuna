@@ -261,7 +261,10 @@ fn projection(ticket: &Ticket, issue: &Value, dependencies: &[Value]) -> Result<
 }
 
 fn marker(ticket: &Ticket) -> String {
-    format!("{RESERVED_LABEL_PREFIX}{}", ticket.id)
+    marker_for(&ticket.id)
+}
+fn marker_for(ticket_id: &str) -> String {
+    format!("{RESERVED_LABEL_PREFIX}{ticket_id}")
 }
 
 /// The component-ledger request of an edit. Type, priority and labels are
@@ -869,6 +872,350 @@ pub(crate) async fn reconcile_all(state: &AppState, project: &str) -> Result<Val
     }))
 }
 
+/// `POST /projects/{id}/tickets/adopt`: one Missions issue by id, or every
+/// open issue with `all` (never both).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdoptIssues {
+    #[serde(default)]
+    issue_id: Option<String>,
+    #[serde(default)]
+    all: bool,
+}
+
+/// The runtime ticket an adopted issue binds to: a stable id from the project
+/// and the issue, so adopting the same issue again finds the same ticket.
+fn adopted_ticket_id(project: &str, issue: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(format!("{project}\n{issue}")));
+    format!("ticket-adopted-{}", &digest[..32])
+}
+
+fn valid_issue_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+/// The ticket an existing issue describes. A description that is already the
+/// envelope of this ticket (an interrupted adoption) is read back as it was.
+fn adopted_ticket(
+    state: &AppState,
+    project: &str,
+    issue: &Value,
+    dependencies: &[Value],
+) -> Result<Ticket, ApiError> {
+    let issue_id = issue["id"].as_str().ok_or_else(malformed)?;
+    let id = adopted_ticket_id(project, issue_id);
+    let repository_ids: Vec<String> = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .repositories(project)
+        .map_err(internal)?
+        .into_iter()
+        .map(|registration| registration.repository_id)
+        .collect();
+    let timestamp = crate::explore::now();
+    let title = issue["title"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let description = issue["description"].as_str().unwrap_or_default().trim();
+    let intent = if description.is_empty() {
+        title.clone()
+    } else {
+        description.to_owned()
+    };
+    let mut ticket = Ticket {
+        schema_version: luuna_domain::SCHEMA_VERSION.into(),
+        id: id.clone(),
+        project_id: project.into(),
+        revision: 1,
+        source: TicketSource::LuunaSqliteTemporary,
+        title,
+        intent,
+        acceptance_criteria: vec![format!(
+            "Missions issue {issue_id} is resolved as described"
+        )],
+        repository_ids,
+        purpose: Default::default(),
+        ticket_type: TicketType::Task,
+        priority: DEFAULT_TICKET_PRIORITY,
+        labels: vec![],
+        status: Default::default(),
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+    };
+    if let Some(envelope) = serde_json::from_str::<Intent>(description)
+        .ok()
+        .filter(|envelope| envelope.ticket_id == id && envelope.project_id == project)
+    {
+        ticket.intent = envelope.intent;
+        ticket.acceptance_criteria = envelope.acceptance_criteria;
+        ticket.repository_ids = envelope.repository_ids;
+    }
+    // Type, priority, labels and status as `projection` reads them; a field
+    // the ticket model cannot hold refuses the adoption.
+    let mut read = issue.clone();
+    read["description"] =
+        json!(serde_json::to_string(&Intent::from_ticket(&ticket)).map_err(internal)?);
+    let projected = projection(&ticket, &read, dependencies).map_err(|_| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Missions issue {issue_id} cannot be a runtime ticket: it needs a title of 1..200 bytes, a description of at most 16000 bytes, a registered repository, and type, priority and labels Luuna accepts"),
+        )
+    })?;
+    ticket.ticket_type = projected.ticket_type;
+    ticket.priority = projected.priority;
+    ticket.labels = projected.labels;
+    ticket.status = projected.status;
+    Ok(ticket)
+}
+
+/// Bind a new runtime ticket to an existing open Missions issue, with no new
+/// Missions record: the issue's description becomes the ticket's intent
+/// envelope and it gains the ticket's marker label. Adopting the same issue
+/// again returns the same ticket; a closed issue, or one another ticket
+/// already holds, is refused. The caller holds the component lock.
+pub(crate) async fn adopt(
+    state: &AppState,
+    project: &str,
+    issue_id: &str,
+) -> Result<Ticket, ApiError> {
+    if !valid_issue_id(issue_id) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Missions issue not found".into(),
+        ));
+    }
+    let id = adopted_ticket_id(project, issue_id);
+    let existing = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_ticket(&id)
+        .map_err(internal)?;
+    if let Some(ticket) = &existing {
+        let binding = state
+            .store
+            .lock()
+            .map_err(internal)?
+            .missions_binding(&ticket.id)
+            .map_err(internal)?;
+        if binding.as_ref().and_then(|b| b.source_id.as_deref()) == Some(issue_id) {
+            return Ok(ticket.clone());
+        }
+    }
+    let (issue, dependencies) =
+        source_snapshot(state, project, issue_id)
+            .await
+            .map_err(|error| {
+                if error.0 == StatusCode::SERVICE_UNAVAILABLE {
+                    ApiError(
+                        StatusCode::NOT_FOUND,
+                        format!(
+                        "Missions issue {issue_id} was not found in project {project}'s store ({})",
+                        error.1
+                    ),
+                    )
+                } else {
+                    error
+                }
+            })?;
+    // Another ticket's marker or envelope: the issue is already bound.
+    let own = marker_for(&id);
+    if let Some(other) = source_labels(&issue)
+        .into_iter()
+        .find(|label| label.starts_with(RESERVED_LABEL_PREFIX) && *label != own)
+    {
+        return Err(conflict(&format!(
+            "Missions issue {issue_id} is already bound to runtime ticket {}",
+            &other[RESERVED_LABEL_PREFIX.len()..]
+        )));
+    }
+    if let Some(envelope) = issue["description"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Intent>(text).ok())
+    {
+        if envelope.ticket_id != id {
+            return Err(conflict(&format!(
+                "Missions issue {issue_id} is already bound to runtime ticket {}",
+                envelope.ticket_id
+            )));
+        }
+    }
+    let bound = {
+        let store = state.store.lock().map_err(internal)?;
+        let mut holder = None;
+        for ticket in store.tickets(project).map_err(internal)? {
+            if ticket.id != id
+                && store
+                    .missions_binding(&ticket.id)
+                    .map_err(internal)?
+                    .and_then(|b| b.source_id)
+                    .as_deref()
+                    == Some(issue_id)
+            {
+                holder = Some(ticket.id);
+                break;
+            }
+        }
+        holder
+    };
+    if let Some(holder) = bound {
+        return Err(conflict(&format!(
+            "Missions issue {issue_id} is already bound to runtime ticket {holder}"
+        )));
+    }
+    if issue["status"].as_str() == Some("closed") {
+        return Err(conflict(&format!(
+            "Missions issue {issue_id} is closed; reopen it before adopting it"
+        )));
+    }
+    let stored = match existing {
+        Some(ticket) => ticket,
+        None => {
+            let ticket = adopted_ticket(state, project, &issue, &dependencies)?;
+            state
+                .store
+                .lock()
+                .map_err(internal)?
+                .create_ticket(&ticket, &format!("adopt:{issue_id}"))
+                .map_err(storage_error)?
+                .0
+        }
+    };
+    let binding = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .reserve_missions_delivery(&stored.id)
+        .map_err(storage_error)?;
+    if binding.source_id.is_some() {
+        return Ok(stored);
+    }
+    let expected = &binding.original;
+    let description = serde_json::to_string(&Intent::from_ticket(expected)).map_err(internal)?;
+    let written = issue["description"].as_str() == Some(description.as_str())
+        && source_labels(&issue).contains(&own.as_str());
+    if !written {
+        if !binding.delivery_started {
+            state
+                .store
+                .lock()
+                .map_err(internal)?
+                .begin_missions_delivery(&stored.id)
+                .map_err(storage_error)?;
+        }
+        // Rewriting the same issue is idempotent, so an uncertain earlier
+        // attempt is simply repeated: no record can be duplicated.
+        let result = call_checked(
+            state,
+            project,
+            &[
+                "update".into(),
+                issue_id.into(),
+                format!("--description={description}"),
+                format!("--set-labels={}", label_list(expected)),
+            ],
+        )
+        .await;
+        if let Err((error, definite)) = result {
+            if definite {
+                state
+                    .store
+                    .lock()
+                    .map_err(internal)?
+                    .abandon_missions_delivery(&stored.id)
+                    .map_err(storage_error)?;
+            }
+            return Err(error);
+        }
+    }
+    let (issue, dependencies) = source_snapshot(state, project, issue_id).await?;
+    let projected = projection(expected, &issue, &dependencies)?;
+    if !projected.same_content(expected) {
+        return Err(conflict(
+            "Missions issue changed during adoption; reconcile it and adopt again",
+        ));
+    }
+    let hash = source_hash(&issue, &dependencies)?;
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .complete_missions_delivery(&stored.id, stored.revision, issue_id, &hash)
+        .map_err(storage_error)
+}
+
+/// Every open or in-progress issue no ticket holds yet, adopted one by one;
+/// one issue's refusal is reported with its reason and the others go on.
+async fn adopt_open(state: &AppState, project: &str) -> Result<Value, ApiError> {
+    let mut adopted = Vec::new();
+    let mut failed = Vec::new();
+    for issue in query_issues(state, project, vec!["list".into()]).await? {
+        let Some(issue_id) = issue["id"].as_str() else {
+            continue;
+        };
+        if issue["status"].as_str() == Some("closed")
+            || source_labels(&issue).iter().any(|label| {
+                label.starts_with(RESERVED_LABEL_PREFIX)
+                    && *label != marker_for(&adopted_ticket_id(project, issue_id))
+            })
+        {
+            continue;
+        }
+        match adopt(state, project, issue_id).await {
+            Ok(ticket) => adopted.push(serde_json::to_value(ticket).map_err(internal)?),
+            Err(ApiError(_, reason)) => {
+                failed.push(json!({"issue_id": issue_id, "reason": reason}))
+            }
+        }
+    }
+    Ok(json!({"project_id": project, "adopted": adopted, "failed": failed}))
+}
+
+pub(crate) async fn adopt_issues(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(project): axum::extract::Path<String>,
+    axum::Json(request): axum::Json<AdoptIssues>,
+) -> Result<axum::Json<Value>, ApiError> {
+    if !luuna_domain::valid_project_id(&project) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "project not found".into()));
+    }
+    let _components = state.component_locks.lock().await;
+    state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_project(&project)
+        .map_err(internal)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "project not found".into()))?;
+    if !integrations::enabled(&state, &project)? {
+        return Err(conflict(
+            "enable components before adopting Missions issues",
+        ));
+    }
+    match (request.issue_id, request.all) {
+        (Some(issue), false) => {
+            let ticket = adopt(&state, &project, issue.trim()).await?;
+            Ok(axum::Json(json!({
+                "project_id": project,
+                "adopted": [ticket],
+                "failed": [],
+            })))
+        }
+        (None, true) => Ok(axum::Json(adopt_open(&state, &project).await?)),
+        _ => Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "name exactly one of issue_id or all".into(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,6 +1432,126 @@ mod tests {
                 .uncertain_component_operations(project)
                 .unwrap(),
             ["ticket.update"]
+        );
+    }
+
+    /// An issue filed straight into Missions becomes a runtime ticket bound to
+    /// that same record: no new record, the marker label added, the same
+    /// ticket on a second adoption, and closed or already-bound issues refused.
+    #[tokio::test]
+    async fn adopting_an_existing_issue_binds_the_same_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(directory.path()))
+            .unwrap()
+            .without_components();
+        register(&state);
+        let project = "missions-fixture";
+        state
+            .store
+            .lock()
+            .unwrap()
+            .begin_component_enable(project)
+            .unwrap();
+        call(&state, project, &["init".into()]).await.unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .finish_component_enable(project)
+            .unwrap();
+        let filed = call(
+            &state,
+            project,
+            &[
+                "create".into(),
+                "--title=Filed by an agent".into(),
+                "--description=Do the thing".into(),
+                "--type=bug".into(),
+                "--priority=1".into(),
+                "--labels=runtime".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        let issue_id = filed["id"].as_str().unwrap().to_owned();
+
+        let ticket = adopt(&state, project, &issue_id).await.unwrap();
+        assert_eq!(ticket.source, TicketSource::Missions);
+        assert_eq!(ticket.title, "Filed by an agent");
+        assert_eq!(ticket.intent, "Do the thing");
+        assert_eq!(ticket.ticket_type, TicketType::parse("bug").unwrap());
+        assert_eq!(ticket.priority, 1);
+        assert_eq!(ticket.labels, ["runtime"]);
+        assert_eq!(ticket.repository_ids, ["app"]);
+        let all = issues(&state, project).await.unwrap();
+        assert_eq!(all.len(), 1, "no new Missions record");
+        assert!(source_labels(&all[0]).contains(&marker(&ticket).as_str()));
+        assert_eq!(
+            source(&state, &ticket).await.unwrap()["source_id"],
+            issue_id
+        );
+        ensure_current(&state, &ticket).await.unwrap();
+
+        // Idempotent by issue id.
+        let again = adopt(&state, project, &issue_id).await.unwrap();
+        assert_eq!(again.id, ticket.id);
+        assert_eq!(issues(&state, project).await.unwrap().len(), 1);
+        assert_eq!(
+            state.store.lock().unwrap().tickets(project).unwrap().len(),
+            1
+        );
+
+        // A ticket created through the runtime already holds its record.
+        let (created, _) = create_projection(&state, &legacy(), "adopt-created")
+            .await
+            .unwrap();
+        let created_issue = source(&state, &created).await.unwrap()["source_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let held = adopt(&state, project, &created_issue).await.unwrap_err();
+        assert_eq!(held.0, StatusCode::CONFLICT);
+        assert!(held.1.contains(&created.id), "{}", held.1);
+
+        // A closed issue is refused, and adopt-all skips it.
+        let closed = call(
+            &state,
+            project,
+            &["create".into(), "--title=Done already".into()],
+        )
+        .await
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call(&state, project, &["close".into(), closed.clone()])
+            .await
+            .unwrap();
+        let refused = adopt(&state, project, &closed).await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.contains("closed"), "{}", refused.1);
+        call(
+            &state,
+            project,
+            &["create".into(), "--title=Another open one".into()],
+        )
+        .await
+        .unwrap();
+        let summary = adopt_open(&state, project).await.unwrap();
+        assert_eq!(summary["failed"], json!([]));
+        // Issues are adopted in id order, and ids are random, so compare as a set.
+        let mut adopted: Vec<&str> = summary["adopted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap())
+            .collect();
+        adopted.sort_unstable();
+        assert_eq!(adopted, ["Another open one", "Filed by an agent"]);
+        assert_eq!(issues(&state, project).await.unwrap().len(), 4);
+        assert_eq!(
+            state.store.lock().unwrap().tickets(project).unwrap().len(),
+            3
         );
     }
 

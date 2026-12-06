@@ -724,6 +724,7 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    writer::autopilot::resume_on_start(&state);
     let protected = Router::new()
         .route(
             "/api/v1/projects/{id}/components",
@@ -876,6 +877,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{id}/tickets/reconcile",
             post(writer::reconcile_tickets),
+        )
+        .route(
+            "/api/v1/projects/{id}/tickets/adopt",
+            post(missions::adopt_issues),
         )
         .route(
             "/api/v1/tickets/{id}",
