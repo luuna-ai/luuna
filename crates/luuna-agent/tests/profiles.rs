@@ -57,7 +57,7 @@ fn the_trifecta_fails_to_load() {
 fn malformed_profiles_fail_to_load() {
     for (text, name) in [
         (format!("{BASE}unknown_field = 1\n"), "p"),
-        (BASE.replace("\"anthropic\"", "\"openrouter\""), "p"),
+        (BASE.replace("\"anthropic\"", "\"nobody\""), "p"),
         (BASE.replace("max_tool_rounds = 3", "max_tool_rounds = 0"), "p"),
         (BASE.to_string(), "other-name"),
         (format!("{BASE}[[tools]]\nname = \"a\"\nkind = \"read\"\n[[tools]]\nname = \"a\"\nkind = \"write\"\n"), "p"),

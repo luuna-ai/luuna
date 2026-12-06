@@ -20,7 +20,7 @@
 //! 5. Content is replayed to the provider exactly as stored.
 //! 6. Logs carry ids, counts, stop reasons and durations only.
 
-use crate::engine::{parse_message, AgentEngine, ModelRequest, RequestMessage};
+use crate::engine::{parse_message, AgentEngine, ModelRequest, Provider, RequestMessage};
 use crate::journal::{Claim, Journal, ToolDecision, ToolResultCommit};
 use crate::paths::AgentPaths;
 use crate::profile::Profile;
@@ -56,6 +56,8 @@ pub struct Params {
     pub effort: Option<String>,
     pub thinking: Option<Value>,
     pub max_tool_rounds: u32,
+    /// The provider whose engine runs the model (A13).
+    pub provider: Provider,
 }
 
 /// An `open` request.
@@ -70,6 +72,8 @@ pub struct OpenRequest {
     pub thinking: Option<Value>,
     /// Narrows the profile's tool-round limit (A1); clamped to `1..=profile.max_tool_rounds`.
     pub max_tool_rounds: Option<u64>,
+    /// `anthropic` (the default) or `openrouter` (A13); the profile must list it.
+    pub provider: Option<String>,
 }
 
 /// The content block types a `submit` may carry (A7).
@@ -157,7 +161,8 @@ struct Live {
 struct Inner {
     paths: AgentPaths,
     journal: Mutex<Journal>,
-    engine: Arc<dyn AgentEngine>,
+    /// One engine per provider, found by [`AgentEngine::provider`].
+    engines: Vec<Arc<dyn AgentEngine>>,
     admin_token: Option<String>,
     live: Mutex<HashMap<String, Live>>,
     sessions: AtomicU64,
@@ -346,6 +351,15 @@ impl Host {
         engine: Arc<dyn AgentEngine>,
         admin_token: Option<String>,
     ) -> Result<Host, AgentError> {
+        Self::with_engines(paths, vec![engine], admin_token)
+    }
+
+    /// As [`Host::new`], with one engine per provider (A13).
+    pub fn with_engines(
+        paths: AgentPaths,
+        engines: Vec<Arc<dyn AgentEngine>>,
+        admin_token: Option<String>,
+    ) -> Result<Host, AgentError> {
         paths.prepare().map_err(|error| {
             AgentError::internal(format!("cannot prepare {}: {error}", paths.dir.display()))
         })?;
@@ -354,7 +368,7 @@ impl Host {
             inner: Arc::new(Inner {
                 paths,
                 journal: Mutex::new(journal),
-                engine,
+                engines,
                 admin_token: admin_token.filter(|t| !t.is_empty()),
                 live: Mutex::new(HashMap::new()),
                 sessions: AtomicU64::new(1),
@@ -413,6 +427,7 @@ impl Host {
             "protocol": crate::PROTOCOL_VERSION,
             "limits": {"max_tool_rounds": profile.max_tool_rounds, "max_output_tokens": profile.max_output_tokens},
             "models": profile.models,
+            "providers": profile.providers,
         });
         let session = Session {
             id: self.inner.sessions.fetch_add(1, Ordering::Relaxed),
@@ -434,7 +449,23 @@ impl Host {
         stored_rounds: Option<i64>,
     ) -> Result<(Arc<Params>, Vec<Value>), AgentError> {
         let profile = &session.profile;
+        let provider_name = request.provider.as_deref().unwrap_or("anthropic");
+        let provider = Provider::from_name(provider_name)
+            .filter(|_| profile.providers.iter().any(|p| p == provider_name))
+            .ok_or_else(|| {
+                AgentError::bad_request(format!(
+                    "provider {provider_name:?} is not allowed by profile {}",
+                    profile.name
+                ))
+            })?;
         profile.check_model(&request.model)?;
+        if !provider.accepts_model(&request.model) {
+            return Err(AgentError::bad_request(format!(
+                "model {:?} is not a {} model id",
+                request.model,
+                provider.label()
+            )));
+        }
         let max_tokens = profile.clamp_output_tokens(request.max_output_tokens)?;
         if let Some(effort) = &request.effort {
             if !EFFORTS.contains(&effort.as_str()) {
@@ -524,6 +555,7 @@ impl Host {
             effort: request.effort.clone(),
             thinking: request.thinking.clone(),
             max_tool_rounds: u32::try_from(rounds).unwrap_or(profile.max_tool_rounds),
+            provider,
         };
         Ok((Arc::new(params), values))
     }
@@ -564,6 +596,7 @@ impl Host {
                 "max_output_tokens": params.max_tokens,
                 "effort": request.effort,
                 "thinking": request.thinking,
+                "provider": params.provider.name(),
             }));
             let id = self.journal().create_conversation(
                 &session.profile.name,
@@ -1200,7 +1233,17 @@ async fn drive_turn(inner: &Arc<Inner>, start: &Start) -> Result<(), AgentError>
             thinking: params.thinking.clone(),
             tools_disabled: final_round,
         };
-        let response = inner.engine.send(&request).await?;
+        let engine = inner
+            .engines
+            .iter()
+            .find(|e| e.provider() == params.provider.name())
+            .ok_or_else(|| {
+                AgentError::new(
+                    Code::ProviderError,
+                    format!("this runtime has no {} engine", params.provider.label()),
+                )
+            })?;
+        let response = engine.send(&request).await?;
         let parsed = parse_message(&response.raw)?;
         let wants_tools = parsed.stop_reason == "tool_use" && !parsed.tool_uses.is_empty();
         let mut decisions = Vec::new();

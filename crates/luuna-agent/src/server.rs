@@ -129,6 +129,7 @@ struct Message {
     keep_partial: Option<bool>,
     keep: Option<Vec<String>>,
     turn_id: Option<String>,
+    provider: Option<String>,
 }
 
 enum Line {
@@ -329,6 +330,7 @@ async fn handle(
                 effort: message.effort,
                 thinking: message.thinking,
                 max_tool_rounds: message.max_tool_rounds,
+                provider: message.provider,
             },
         ),
         "submit" => host.submit(
