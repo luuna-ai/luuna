@@ -315,7 +315,7 @@ fn plan_request_hash(request: &CreatePlan) -> Result<String, ApiError> {
     luuna_domain::hash_value(&value).map_err(|e| unprocessable(e.to_string()))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovePlan {
     pub plan_revision: u64,
@@ -1133,13 +1133,26 @@ pub(crate) async fn record_approval(
     request: ApprovePlan,
     policy: PolicyApproval,
 ) -> Result<(Approval, RunRecord), ApiError> {
-    let state = state.clone();
-    let id = id.to_owned();
     let _components = state.component_locks.lock().await;
+    record_approval_locked(state, id, request, policy).await
+}
+
+/// Caller holds component_locks, including while judging standing authority.
+pub(crate) async fn record_approval_locked(
+    state: &AppState,
+    id: &str,
+    request: ApprovePlan,
+    policy: PolicyApproval,
+) -> Result<(Approval, RunRecord), ApiError> {
+    let deferred_intent = if policy.policy_hash.is_some() {
+        serde_json::json!({"kind": "policy", "plan_id": id, "settings": request.hands_off})
+    } else {
+        serde_json::json!({"kind": "person", "plan_id": id, "request": request})
+    };
     let (guard_plan, guard_ticket) = {
         let store = state.store.lock().map_err(internal)?;
         let plan = store
-            .get_plan(&id, request.plan_revision)
+            .get_plan(id, request.plan_revision)
             .map_err(internal)?
             .ok_or(ApiError(
                 StatusCode::NOT_FOUND,
@@ -1163,9 +1176,19 @@ pub(crate) async fn record_approval(
             "ticket revision changed; create a new plan before approving",
         ));
     }
+    let (manifest_hash, bases) = plan_bases(state, &guard_ticket).await?;
+    if manifest_hash != guard_plan.manifest_hash
+        || guard_plan.base_commits.iter().any(|(repository, base)| {
+            !matches!(bases.get(repository), Some(Ok(current)) if current == base)
+        })
+    {
+        return Err(conflict(
+            "plan base changed; create a new plan at the current code base before approving",
+        ));
+    }
     let mut store = state.store.lock().map_err(internal)?;
     let plan = store
-        .get_plan(&id, request.plan_revision)
+        .get_plan(id, request.plan_revision)
         .map_err(internal)?
         .ok_or(ApiError(
             StatusCode::NOT_FOUND,
@@ -1177,7 +1200,7 @@ pub(crate) async fn record_approval(
         ));
     }
     let run = store
-        .run_for_plan(&id, request.plan_revision)
+        .run_for_plan(id, request.plan_revision)
         .map_err(internal)?
         .ok_or_else(|| unprocessable("no workflow run is bound to this plan revision"))?;
     let approval = Approval {
@@ -1198,13 +1221,16 @@ pub(crate) async fn record_approval(
         rules: policy.rules,
     };
     let run = store
-        .approve_plan(&run.id, run.revision, &approval)
+        .approve_plan_with_intent(&run.id, run.revision, &approval, Some(deferred_intent))
         .map_err(|e| match e {
             StorageError::Domain(luuna_domain::DomainError::StaleApproval) => {
                 conflict("approval does not authorize the current plan revision; it is stale")
             }
             StorageError::Domain(luuna_domain::DomainError::InvalidTransition { .. }) => {
                 conflict("the workflow is not waiting for approval")
+            }
+            StorageError::Invalid(detail) if detail.starts_with("approval_capacity:") => {
+                conflict(detail)
             }
             other => storage_error(other),
         })?;

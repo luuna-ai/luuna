@@ -677,11 +677,39 @@ impl Store {
         expected_run_revision: u64,
         approval: &Approval,
     ) -> Result<RunRecord> {
+        self.approve_plan_with_intent(run_id, expected_run_revision, approval, None)
+    }
+
+    /// Capacity and authorization are serialized with persistence. On capacity
+    /// refusal only the retry intent is committed; no approval is inserted.
+    pub fn approve_plan_with_intent(
+        &mut self,
+        run_id: &str,
+        expected_run_revision: u64,
+        approval: &Approval,
+        deferred_intent: Option<Value>,
+    ) -> Result<RunRecord> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let plan = latest_plan(&tx, &approval.plan_id)?;
         approval.authorize(&plan)?;
+        if let Some(hash) = &approval.policy_hash {
+            let current = approval_policy::latest(&tx, &plan.project_id)?;
+            let authorized = current.is_some_and(|record| {
+                record.hash.as_ref() == Some(hash)
+                    && record.policy.is_some_and(|policy| {
+                        chrono::DateTime::parse_from_rfc3339(&policy.expires_at)
+                            .is_ok_and(|expires| expires > Utc::now())
+                    })
+            });
+            if !authorized {
+                return Err(StorageError::Invalid(
+                    "standing approval policy changed or expired; reevaluate the current policy"
+                        .into(),
+                ));
+            }
+        }
         let registered: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
             [&plan.project_id],
@@ -689,6 +717,7 @@ impl Store {
         )?;
         if registered {
             writer::check_manifest_binding(&tx, &plan)?;
+            writer::check_ticket_binding(&tx, &plan)?;
         }
 
         let bound: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE id=?1 AND plan_id=?2 AND plan_revision=?3 AND project_id=?4)",
@@ -697,6 +726,47 @@ impl Store {
             return Err(StorageError::Invalid(
                 "approval does not match the workflow's bound plan".into(),
             ));
+        }
+        let run = get_run(&tx, run_id)?.ok_or_else(|| StorageError::NotFound(run_id.into()))?;
+        if run.revision != expected_run_revision {
+            return Err(StorageError::RevisionConflict {
+                expected: expected_run_revision,
+                actual: run.revision,
+            });
+        }
+        run.state.transition(RunState::Approved)?;
+        if let Some(manifest) = projects::current_manifest(&tx, &plan.project_id)? {
+            // Superseded revisions and terminal workflows consume no slot.
+            // A durable first implementation transition releases it even if
+            // the runtime crashes before creating an attempt. Repairs/resumes
+            // never re-enter this admission queue.
+            let count: u32 = tx.query_row(
+                "SELECT COUNT(*) FROM runs r JOIN approvals a ON a.id=r.approval_id
+                 WHERE r.project_id=?1 AND r.state IN (?2,?3)
+                 AND r.plan_revision=(SELECT MAX(p.revision) FROM plan_revisions p WHERE p.id=r.plan_id)
+                 AND NOT EXISTS(SELECT 1 FROM attempts t WHERE t.run_id=r.id)
+                 AND NOT EXISTS(SELECT 1 FROM events e WHERE e.run_id=r.id AND json_extract(e.envelope,'$.type')='run.implementing')",
+                params![plan.project_id, state_json(RunState::Approved)?, state_json(RunState::Paused)?],
+                |row| row.get(0),
+            )?;
+            if count >= manifest.policy.approved_unstarted_limit() {
+                if let Some(intent) = deferred_intent {
+                    let previous: Option<String> = tx.query_row(
+                        "SELECT envelope FROM events WHERE run_id=?1 AND json_extract(envelope,'$.type') IN ('plan.approval_deferred','plan.approval_deferred_stopped') ORDER BY sequence DESC LIMIT 1",
+                        [run_id], |row| row.get(0),
+                    ).optional()?;
+                    let unchanged = previous
+                        .and_then(|value| serde_json::from_str::<EventEnvelope>(&value).ok())
+                        .is_some_and(|event| {
+                            event.event_type == "plan.approval_deferred" && event.payload == intent
+                        });
+                    if !unchanged {
+                        append(&tx, run_id, "plan.approval_deferred", intent)?;
+                    }
+                }
+                tx.commit()?;
+                return Err(StorageError::Invalid("approval_capacity: queued unapproved; the runtime retries when a project approval slot frees; existing exact-hash approvals are not revoked".into()));
+            }
         }
         tx.execute(
             "INSERT INTO approvals(id,plan_id,plan_revision,payload) VALUES (?1,?2,?3,?4)",
@@ -719,6 +789,24 @@ impl Store {
             "plan.approved",
             serde_json::json!({"approval_id":approval.id,"plan_id":plan.id,"plan_revision":plan.revision,"plan_hash":plan.hash}),
         )?;
+        if let Some(intent) = deferred_intent {
+            let settings = if intent["kind"] == "policy" {
+                &intent["settings"]
+            } else {
+                &intent["request"]["hands_off"]
+            };
+            if settings.is_object() {
+                append(
+                    &tx,
+                    run_id,
+                    "workflow.hands_off",
+                    serde_json::json!({
+                        "provider": settings["provider"], "model": settings["model"],
+                        "approved_by": approval.approved_by, "publish": "per manifest policy"
+                    }),
+                )?;
+            }
+        }
         tx.commit()?;
         self.get_run(run_id)?
             .ok_or_else(|| StorageError::NotFound(run_id.into()))

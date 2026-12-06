@@ -680,7 +680,10 @@ fn registration_at(connection: &Connection, local_path: &str) -> Result<Option<(
         .map_err(Into::into)
 }
 
-fn current_manifest(connection: &Connection, project_id: &str) -> Result<Option<ProjectManifest>> {
+pub(crate) fn current_manifest(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<ProjectManifest>> {
     let payload: Option<String> = connection
         .query_row(
             "SELECT m.payload FROM manifest_revisions m JOIN projects p ON p.id=m.project_id AND p.revision=m.revision AND p.manifest_hash=m.hash WHERE p.id=?1",

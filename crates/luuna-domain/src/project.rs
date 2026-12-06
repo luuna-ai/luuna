@@ -92,10 +92,18 @@ pub struct ProjectPolicy {
     pub merge: String,
     pub max_explorers: u32,
     pub max_implementers: u32,
+    /// Absent in older manifests: twice writer capacity (saturating at u32::MAX).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_approved_unstarted: Option<u32>,
     pub max_task_repairs: u32,
 }
 
 impl ProjectPolicy {
+    pub fn approved_unstarted_limit(&self) -> u32 {
+        self.max_approved_unstarted
+            .unwrap_or_else(|| self.max_implementers.saturating_mul(2))
+    }
+
     /// The only v1 policy: plan approval, testing prerequisite, automatic PRs, human merge.
     pub fn v1(max_explorers: u32, max_implementers: u32, max_task_repairs: u32) -> Self {
         Self {
@@ -105,6 +113,7 @@ impl ProjectPolicy {
             merge: "human".into(),
             max_explorers,
             max_implementers,
+            max_approved_unstarted: None,
             max_task_repairs,
         }
     }
@@ -254,6 +263,9 @@ impl ProjectManifest {
             )));
         }
         let policy = &self.policy;
+        if policy.max_approved_unstarted == Some(0) {
+            return invalid("max_approved_unstarted must be between 1 and 4294967295; omit it for twice max_implementers");
+        }
         if policy.approval != "plan"
             || !policy.testing_prerequisite
             || policy.publish != "automatic_pr"
@@ -742,6 +754,28 @@ mod tests {
         assert_ne!(hash, revised.computed_hash().unwrap());
         let json = serde_json::to_value(&revised).unwrap();
         assert_eq!(json["repositories"][0]["checks"][0]["cwd"], ".");
+    }
+
+    #[test]
+    fn approval_backlog_limit_is_compatible_validated_and_project_scoped() {
+        let mut project = manifest();
+        let old_hash = project.computed_hash().unwrap();
+        let encoded = serde_json::to_value(&project).unwrap();
+        assert!(encoded["policy"].get("max_approved_unstarted").is_none());
+        let restored: ProjectManifest = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored.computed_hash().unwrap(), old_hash);
+        assert_eq!(
+            restored.policy.approved_unstarted_limit(),
+            restored.policy.max_implementers * 2
+        );
+        project.policy.max_approved_unstarted = Some(1);
+        project.validate().unwrap();
+        assert_eq!(project.policy.approved_unstarted_limit(), 1);
+        assert_ne!(project.computed_hash().unwrap(), old_hash);
+        project.policy.max_approved_unstarted = Some(0);
+        assert!(project.validate().is_err());
+        let maximum = ProjectPolicy::v1(1, u32::MAX, 1);
+        assert_eq!(maximum.approved_unstarted_limit(), u32::MAX);
     }
 
     #[test]

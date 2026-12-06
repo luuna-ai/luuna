@@ -118,6 +118,152 @@ fn approval(plan: &PlanRevision) -> Approval {
 }
 
 #[test]
+fn concurrent_approvals_share_a_durable_project_backlog_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite3");
+    let (mut store, hash) = confirmed_store_at(&path);
+    let mut work = Vec::new();
+    for index in 0..3 {
+        let mut ticket = ticket();
+        ticket.id = format!("ticket-{index}");
+        store
+            .create_ticket(&ticket, &format!("key-{index}"))
+            .unwrap();
+        let mut plan = plan(&hash, 1, 1);
+        plan.id = format!("plan-{index}");
+        plan.ticket_id = ticket.id;
+        let plan = plan.seal().unwrap();
+        let run = store
+            .open_plan_workflow(&format!("workflow-{index}"), &plan)
+            .unwrap();
+        let mut approval = approval(&plan);
+        approval.id = format!("approval-{index}");
+        let intent = serde_json::json!({
+            "kind": "person", "plan_id": plan.id,
+            "request": {"plan_revision": plan.revision, "plan_hash": plan.hash,
+                "approved_by": "human", "hands_off": {"provider": "requested", "model": "retained"}}
+        });
+        work.push((run, plan, approval, intent));
+    }
+    // Open independent connections before racing the authoritative writes.
+    let connections: Vec<_> = (0..3).map(|_| Store::open(&path).unwrap()).collect();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let threads: Vec<_> = connections
+        .into_iter()
+        .zip(work.clone())
+        .map(|(mut store, (run, _, approval, intent))| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                store.approve_plan_with_intent(&run.id, run.revision, &approval, Some(intent))
+            })
+        })
+        .collect();
+    let results: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 2);
+    assert_eq!(results.iter().filter(|result| matches!(result, Err(StorageError::Invalid(detail)) if detail.starts_with("approval_capacity:"))).count(), 1);
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let waiting = work
+        .iter()
+        .find(|(run, _, _, _)| {
+            store.get_run(&run.id).unwrap().unwrap().state == RunState::PlanReady
+        })
+        .unwrap();
+    let events = store.events_after(&waiting.0.id, 0).unwrap();
+    assert!(!events
+        .iter()
+        .any(|event| event.event_type == "plan.approved"));
+    let deferred = events
+        .iter()
+        .find(|event| event.event_type == "plan.approval_deferred")
+        .unwrap();
+    assert_eq!(
+        deferred.payload["request"]["hands_off"]["model"],
+        "retained"
+    );
+    // Cancellation releases a slot without revoking any other exact hash.
+    let admitted = work
+        .iter()
+        .find_map(|(run, _, _, _)| {
+            let current = store.get_run(&run.id).unwrap().unwrap();
+            (current.state == RunState::Approved).then_some(current)
+        })
+        .unwrap();
+    store
+        .transition_run(
+            &admitted.id,
+            admitted.revision,
+            RunState::Cancelled,
+            "run.cancelled",
+            serde_json::json!({}),
+        )
+        .unwrap();
+    store
+        .approve_plan_with_intent(
+            &waiting.0.id,
+            waiting.0.revision,
+            &waiting.2,
+            Some(waiting.3.clone()),
+        )
+        .unwrap();
+    let events = store.events_after(&waiting.0.id, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event_type == "plan.approved")
+            .count(),
+        1
+    );
+    assert!(events
+        .iter()
+        .any(|event| event.event_type == "workflow.hands_off"
+            && event.payload["model"] == "retained"));
+}
+
+#[test]
+fn first_implementation_releases_an_approval_slot_before_an_attempt_exists() {
+    let (mut store, hash) = confirmed_store();
+    let mut work = Vec::new();
+    for index in 0..3 {
+        let mut ticket = ticket();
+        ticket.id = format!("ticket-{index}");
+        store
+            .create_ticket(&ticket, &format!("key-{index}"))
+            .unwrap();
+        let mut plan = plan(&hash, 1, 1);
+        plan.id = format!("plan-{index}");
+        plan.ticket_id = ticket.id;
+        let plan = plan.seal().unwrap();
+        let run = store
+            .open_plan_workflow(&format!("workflow-{index}"), &plan)
+            .unwrap();
+        let mut approval = approval(&plan);
+        approval.id = format!("approval-{index}");
+        work.push((run, plan, approval));
+    }
+    for (run, _, approval) in &work[..2] {
+        store.approve_plan(&run.id, run.revision, approval).unwrap();
+    }
+    let waiting = &work[2];
+    assert!(store
+        .approve_plan(&waiting.0.id, waiting.0.revision, &waiting.2)
+        .is_err());
+    passed_baseline(&mut store, &work[0].1);
+    let first = store.get_run(&work[0].0.id).unwrap().unwrap();
+    store
+        .begin_implementation(&first.id, first.revision, HOST)
+        .unwrap();
+    assert!(store.attempts(&first.id).unwrap().is_empty());
+    store
+        .approve_plan(&waiting.0.id, waiting.0.revision, &waiting.2)
+        .unwrap();
+}
+
+#[test]
 fn missions_delivery_survives_restart_and_preserves_legacy_identity() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("state.sqlite3");
