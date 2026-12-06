@@ -101,7 +101,7 @@
       "pl-1",
       "--json"
     ],
-    "stdout": "{\n  \"success\": true,\n  \"command\": \"plan show\",\n  \"plan\": {\n    \"id\": \"pl-1\",\n    \"seed\": \"a\",\n    \"template\": \"t\",\n    \"status\": \"draft\",\n    \"children\": [],\n    \"revision\": 0,\n    \"sections\": null,\n    \"createdAt\": \"\",\n    \"updatedAt\": \"\"\n  },\n  \"children\": [],\n  \"children_plans\": []\n}\n",
+    "stdout": "{\n  \"success\": true,\n  \"command\": \"plan show\",\n  \"plan\": {\n    \"id\": \"pl-1\",\n    \"seed\": \"a\",\n    \"template\": \"t\",\n    \"status\": \"draft\",\n    \"revision\": 0,\n    \"sections\": null,\n    \"children\": [],\n    \"createdAt\": \"\",\n    \"updatedAt\": \"\"\n  },\n  \"children\": [],\n  \"children_plans\": []\n}\n",
     "stderr": "",
     "exit": 0
   },

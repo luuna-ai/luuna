@@ -18,9 +18,12 @@ use std::{
     path::{Path, PathBuf},
 };
 /// One object per id, at the position of the id's first line, holding the
-/// record with the newest `updatedAt` (see [`doctor::replaces`]).
-fn dedup(lines: &[Line]) -> (Vec<Object>, usize) {
+/// record with the newest `updatedAt` (see [`doctor::replaces`]; a tie goes to
+/// the later line). The notes say, for each repeated id, which line was kept.
+fn dedup(lines: &[Line]) -> (Vec<Object>, usize, Vec<String>) {
     let mut result: Vec<Object> = Vec::new();
+    // Per kept object: the line it came from and every line that held its id.
+    let mut origin: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut positions: HashMap<&str, usize> = HashMap::new();
     let mut parsed = 0;
     for line in lines {
@@ -35,25 +38,63 @@ fn dedup(lines: &[Line]) -> (Vec<Object>, usize) {
             continue;
         };
         if let Some(&i) = positions.get(id) {
+            origin[i].1.push(line.number);
             if doctor::replaces(
                 string(object.get("updatedAt")),
                 string(result[i].get("updatedAt")),
             ) {
                 result[i] = object.clone();
+                origin[i].0 = line.number;
             }
         } else {
             positions.insert(id, result.len());
             result.push(object.clone());
+            origin.push((line.number, vec![line.number]));
         }
     }
-    (result, parsed)
+    let notes = result
+        .iter()
+        .zip(&origin)
+        .filter(|(_, (_, all))| all.len() > 1)
+        .map(|(object, (kept, all))| {
+            let dropped = all
+                .iter()
+                .filter(|n| *n != kept)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let stamp = string(object.get("updatedAt"));
+            let why = if stamp.is_empty() {
+                "no updatedAt, so the later line".to_owned()
+            } else {
+                format!("newest updatedAt {stamp}")
+            };
+            format!(
+                "kept line {kept} of \"{}\" ({why}), dropped line(s) {dropped}",
+                string(object.get("id"))
+            )
+        })
+        .collect();
+    (result, parsed, notes)
 }
-fn objects_bytes(objects: &[Object]) -> Result<Vec<u8>, Failure> {
+/// Records are written in the canonical order of ADR 0104 that every
+/// Missions writer uses (`json::canonical_object`): known keys in struct
+/// order, then the others sorted, template steps included. One serialization
+/// for every writer lets a Git union merge collapse identical records.
+fn objects_bytes(objects: &[Object], tickets: bool) -> Result<Vec<u8>, Failure> {
+    let encode_error = |message: String| -> Failure { Error::Encode { message }.into() };
     let mut out = Vec::new();
     for object in objects {
-        json::encode_map(&mut out, object, true).map_err(|e| Error::Encode {
-            message: e.to_string(),
-        })?;
+        let mut line = Vec::new();
+        json::encode_map(&mut line, object, true).map_err(|e| encode_error(e.to_string()))?;
+        let line = if tickets {
+            json::canonical_object(&line, &crate::model::KNOWN_KEYS)
+                .map_err(|e| encode_error(e.to_string()))?
+        } else {
+            super::template_record::canonical_template_line(&line)
+                .map_err(|e| encode_error(e.to_string()))?
+        };
+        out.extend_from_slice(&line);
         out.push(b'\n');
     }
     Ok(out)
@@ -468,15 +509,17 @@ fn plan(store: &Store, checks: &[Check]) -> Result<Vec<Operation>, Failure> {
             "duplicate-ids" => {
                 for i in 0..2 {
                     let rows = doctor::lines(work[i].as_deref().unwrap_or_default());
-                    let (objects, parsed) = dedup(&rows);
+                    let (objects, parsed, notes) = dedup(&rows);
                     let (after, fixed) = if objects.len() >= parsed {
                         (None, None)
                     } else {
                         object_rewrites[i] = true;
-                        (
-                            Some(objects_bytes(&objects)?),
-                            Some(format!("Deduplicated {}", kinds[i].file_name())),
-                        )
+                        let mut message = format!("Deduplicated {}", kinds[i].file_name());
+                        if !notes.is_empty() {
+                            message.push_str(": ");
+                            message.push_str(&notes.join("; "));
+                        }
+                        (Some(objects_bytes(&objects, i == 0)?), Some(message))
                     };
                     ops.push(Operation::File {
                         kind: kinds[i],
@@ -496,11 +539,11 @@ fn plan(store: &Store, checks: &[Check]) -> Result<Vec<Operation>, Failure> {
             | "extensions-schema"
             | "closed-fields-consistency" => {
                 let rows = doctor::lines(work[0].as_deref().unwrap_or_default());
-                let (mut objects, _) = dedup(&rows);
+                let (mut objects, _, _) = dedup(&rows);
                 let (after, fixed) = if mutate(&mut objects, check.name, &mut loss_hints) {
                     object_rewrites[0] = true;
                     (
-                        Some(objects_bytes(&objects)?),
+                        Some(objects_bytes(&objects, true)?),
                         Some(label(check.name).into()),
                     )
                 } else {
@@ -777,7 +820,7 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             payload["fixed"],
-            serde_json::json!(["Deduplicated templates.jsonl"])
+            serde_json::json!(["Deduplicated templates.jsonl: kept line 2 of \"tpl-1\" (no updatedAt, so the later line), dropped line(s) 1"])
         );
         assert_eq!(
             fs::read(path).unwrap(),
@@ -885,11 +928,51 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             payload["fixed"],
-            serde_json::json!(["Deduplicated issues.jsonl"])
+            serde_json::json!(["Deduplicated issues.jsonl: kept line 1 of \"t\" (newest updatedAt 2026-01-03T00:00:00.000Z), dropped line(s) 2"])
         );
         let after = fs::read_to_string(&path).unwrap();
         assert_eq!(after.lines().count(), 1);
         assert!(after.contains(r#""status":"closed""#));
+    }
+    /// luuna-6c77: a union merge left a closed CLI-order copy and a stale
+    /// open copy with sorted keys. The fix keeps the closed one and writes it
+    /// in the CLI's key order, byte for byte what `Ticket` writes.
+    #[test]
+    fn fix_merges_copies_in_two_key_orders_into_the_cli_serialization() {
+        let t = fixture();
+        let path = t.path().join(".luuna/missions/issues.jsonl");
+        let closed = br#"{"id":"t","title":"T","status":"closed","type":"task","priority":2,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-03T00:00:00.000Z","description":"d","labels":["a"],"closeReason":"done","closedAt":"2026-01-03T00:00:00.000Z"}"#;
+        let sorted = br#"{"createdAt":"2026-01-01T00:00:00.000Z","description":"d","id":"t","labels":["a"],"priority":2,"status":"open","title":"T","type":"task","updatedAt":"2026-01-01T00:00:00.000Z"}"#;
+        let other = br#"{"zz":1,"createdAt":"c","id":"u","priority":2,"status":"open","title":"U","type":"task","updatedAt":"c"}"#;
+        let tie_a = br#"{"id":"v","title":"first","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"2026-01-01T00:00:00.000Z"}"#;
+        let tie_b = br#"{"createdAt":"c","id":"v","priority":2,"status":"open","title":"second","type":"task","updatedAt":"2026-01-01T00:00:00.000Z"}"#;
+        let lines = [closed.as_slice(), sorted, other, tie_a, tie_b];
+        fs::write(&path, lines.join(&b'\n')).unwrap();
+        let (code, payload) = run(t.path(), true);
+        assert_eq!(code, 0, "{payload}");
+        assert_eq!(
+            payload["fixed"],
+            serde_json::json!(["Deduplicated issues.jsonl: kept line 1 of \"t\" (newest updatedAt 2026-01-03T00:00:00.000Z), dropped line(s) 2; kept line 5 of \"v\" (newest updatedAt 2026-01-01T00:00:00.000Z), dropped line(s) 4"])
+        );
+        let after = fs::read(&path).unwrap();
+        let rows = after
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3);
+        assert!(std::str::from_utf8(rows[0])
+            .unwrap()
+            .contains(r#""status":"closed""#));
+        assert_eq!(rows[1], br#"{"id":"u","title":"U","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"c","zz":1}"#);
+        assert_eq!(rows[2], br#"{"id":"v","title":"second","status":"open","type":"task","priority":2,"createdAt":"c","updatedAt":"2026-01-01T00:00:00.000Z"}"#);
+        for row in [rows[0], rows[2]] {
+            let ticket = crate::model::Ticket::from_json(row).unwrap();
+            assert_eq!(
+                ticket.marshal_json().unwrap(),
+                row,
+                "same bytes as the CLI writer"
+            );
+        }
     }
     #[test]
     fn fix_deduplicates_plans_by_newest_update_and_keeps_bytes() {

@@ -13,6 +13,26 @@ use ratatui::{
 use unicode_width::UnicodeWidthChar;
 
 pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
+    app.copy_area = None;
+    draw(frame, app, theme);
+    if app.copy_requested {
+        app.copy_requested = false;
+        let text = if app.mode == Mode::Result && app.copy_area.is_some() {
+            // The response pane has its whole text, not just the scrolled window.
+            app.output
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            let area = app.copy_area.unwrap_or_else(|| frame.area());
+            crate::copy::buffer_text(frame.buffer_mut(), area)
+        };
+        app.copied = Some(text);
+    }
+}
+
+fn draw(frame: &mut Frame, app: &mut AppState, theme: Theme) {
     let mut area = frame.area();
     app.approval_visible = false;
     frame.render_widget(Block::default().style(theme.base()), area);
@@ -137,7 +157,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState, theme: Theme) {
     } else if app.mode == Mode::Form {
         " Tab next · ←→ pick · Ctrl+S submit · Ctrl+J new line · Esc cancel".to_string()
     } else if app.mode == Mode::Result {
-        " ↑↓ PgUp/PgDn scroll · Esc back/abort · q quit".to_string()
+        " ↑↓ PgUp/PgDn scroll · Y copy · Esc back/abort · q quit".to_string()
     } else {
         " ↑↓ select · Enter open · Tab context · q quit".to_string()
     };
@@ -157,6 +177,7 @@ fn render_body(frame: &mut Frame, app: &mut AppState, theme: Theme, body: Rect) 
         body
     };
     app.approval_visible = content.height > 2 && content.width > 2;
+    app.copy_area = Some(content);
     match app.mode {
         Mode::Workbench => crate::views::render::render(frame, app, content, theme),
         Mode::Catalog => render_catalog(frame, app, content, theme),
@@ -342,7 +363,7 @@ fn render_panels_chrome(frame: &mut Frame, app: &mut AppState, theme: Theme, are
     } else if app.prompt.is_some() {
         "Answer: enter | Abort: esc".into()
     } else {
-        "Select: ↑↓ | Open: enter | Back: esc | Quit: q".into()
+        "Select: ↑↓ | Open: enter | Copy: Y | Back: esc | Quit: q".into()
     };
     let version = concat!("luuna v", env!("CARGO_PKG_VERSION"));
     let width = usize::from(footer.width);

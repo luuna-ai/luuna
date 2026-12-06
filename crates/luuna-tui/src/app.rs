@@ -68,6 +68,12 @@ pub struct AppState {
     pub pending: BTreeMap<String, ClientCommand>,
     pub output: String,
     pub output_omitted: bool,
+    /// Set by the copy key; the next drawn frame captures the focused pane's text into
+    /// `copied`, which the loop then sends to the clipboard.
+    pub copy_requested: bool,
+    /// The focused content pane of the last frame (the whole screen when unset).
+    pub copy_area: Option<ratatui::layout::Rect>,
+    pub copied: Option<String>,
     pub events: VecDeque<Value>,
     pub scroll: crate::scroll::ScrollState,
     pub status: String,
@@ -117,6 +123,9 @@ impl Default for AppState {
             quit: false,
             bridge_failed: false,
             approval_visible: false,
+            copy_requested: false,
+            copy_area: None,
+            copied: None,
             guide: None,
             scope: None,
             switch_to: None,
@@ -671,6 +680,15 @@ impl AppState {
             // Every other key belongs to the pane while it has focus: nothing typed there may
             // change or submit the form, prompt or screen underneath (Ctrl+S, arrows, Enter).
             self.agent.key(key, &project);
+            return;
+        }
+        // Y copies the focused pane's text (outside text entry, where Y is typed text, and
+        // outside a yes/no question, where it answers).
+        if key.code == KeyCode::Char('Y')
+            && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+            && !self.text_entry()
+        {
+            self.copy_requested = true;
             return;
         }
         if self.mode == Mode::Guide {

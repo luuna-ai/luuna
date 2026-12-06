@@ -250,10 +250,11 @@ impl Plan {
     }
     pub fn marshal(&self) -> Result<Vec<u8>> {
         let current = self.wire()?;
-        match &self.state {
-            Some(s) => s.merge(&current, KNOWN),
-            None => Ok(current),
-        }
+        let merged = match &self.state {
+            Some(s) => s.merge(&current, KNOWN)?,
+            None => current,
+        };
+        json::canonical_object(&merged, KNOWN).map_err(encoding)
     }
     pub fn children(&self) -> &[String] {
         self.children.as_deref().unwrap_or_default()
@@ -318,6 +319,9 @@ impl Record for Plan {
     }
 }
 #[cfg(test)]
+/// Expected bytes follow the canonical record order of ADR 0104 (known keys
+/// in struct order, others sorted after them), which departs from Go's
+/// rewrites that keep a line's original key order.
 mod tests {
     use super::*;
     fn read(raw: &str) -> Plan {
@@ -335,7 +339,8 @@ mod tests {
         );
         p.name = "new".into();
         let raw = p.marshal().unwrap();
-        assert!(raw.starts_with(br#"{"id":"pl-a","revision":"keep","sections":{"n":9007199254740993},"unknown":{"n":1e400},"name":"new""#));
+        assert!(raw.starts_with(br#"{"id":"pl-a","seed":"","template":"","name":"new","status":"","revision":"keep","sections":{"n":9007199254740993},"#));
+        assert!(raw.ends_with(br#","unknown":{"n":1e400}}"#));
         assert!(!p.sections_changed().unwrap());
     }
     #[test]
@@ -379,7 +384,7 @@ mod tests {
         assert!(p
             .marshal()
             .unwrap()
-            .starts_with(br#"{"children":["a",4,null],"adoptedChildren":[],"sections":null"#));
+            .ends_with(br#","sections":null,"children":["a",4,null],"adoptedChildren":[],"createdAt":"","updatedAt":""}"#));
     }
     #[test]
     fn malformed_records_are_skipped_but_unknown_out_of_range_numbers_stay_raw() {
@@ -389,12 +394,14 @@ mod tests {
         assert!(Plan::from_line(br#"{"unknown":1e400}"#).is_some());
     }
     #[test]
-    fn repeated_keys_keep_first_position_and_last_raw_value() {
+    fn repeated_keys_keep_the_last_raw_value() {
         let p = read(r#"{"id":"old","z":1,"id":"new","sections":{"b":1,"b":2}}"#);
-        assert!(p
-            .marshal()
-            .unwrap()
-            .starts_with(br#"{"id":"new","z":1,"sections":{"b":1,"b":2}"#));
+        let raw = p.marshal().unwrap();
+        assert!(raw.starts_with(br#"{"id":"new","#));
+        assert!(raw
+            .windows(br#""sections":{"b":1,"b":2}"#.len())
+            .any(|w| w == br#""sections":{"b":1,"b":2}"#));
+        assert!(raw.ends_with(br#","z":1}"#));
     }
     #[test]
     fn removing_an_optional_field_removes_its_original_member() {
@@ -474,7 +481,10 @@ mod tests {
                 let bytes = std::fs::read(path).unwrap();
                 let p = Plan::from_line(&bytes).unwrap();
                 let output = p.marshal().unwrap();
-                assert!(output.starts_with(&bytes[..bytes.len() - 1]));
+                assert!(
+                    output.ends_with(&bytes[1..]),
+                    "the unknown member comes last"
+                );
             })
             .unwrap()
             .join()

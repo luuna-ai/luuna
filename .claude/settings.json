@@ -38,14 +38,6 @@
           }
         ],
         "matcher": ""
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "lu intent prime --hook"
-          }
-        ]
       }
     ]
   },

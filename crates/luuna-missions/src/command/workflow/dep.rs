@@ -228,7 +228,7 @@ pub(super) mod test_support {
     pub fn file_refusals(args: &[&str]) {
         let cases:[(&[u8],&str);4]=[
             (b"not json\n","Refusing to rewrite issues.jsonl: line 1 is not a ticket record the Go tool can read, and rewriting the file would drop it. Nothing was written."),
-            (b"{\"id\":\"x\"}\n{\"id\":\"x\"}\n","Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"x\", and rewriting the file would keep only the last one. Nothing was written."),
+            (b"{\"id\":\"x\"}\n{\"id\":\"x\"}\n","Refusing to rewrite issues.jsonl: lines 1 and 2 both hold the ticket \"x\", and rewriting the file would keep only the last one. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written."),
             (b"{}\n{}\n","Refusing to rewrite issues.jsonl: lines 1 and 2 both hold a record without an id, and rewriting the file would keep only the last one. Nothing was written."),
             (b"{\"id\":\"x\",\"id\":\"y\"}\n","Refusing to rewrite issues.jsonl: the record on line 1 repeats the key \"id\", and rewriting the file would keep only its last value. Nothing was written.")];
         for (bad, text) in cases {

@@ -32,4 +32,4 @@
 ║Open one, press s to add     ║║                                 ║                                                     ║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
- r refresh  m menu  ? help
+ r refresh  Y copy  m menu  ? help

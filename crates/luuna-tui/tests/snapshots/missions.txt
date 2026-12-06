@@ -32,4 +32,4 @@
 ║Open one, press s to add     ║║╚═══════════════════════════╝╚═══════════════════════════╝╚═══════════════════════════╝║
 ╚═════════════════════════════╝╚═══════════════════════════════════════════════════════════════════════════════════════╝
 Connecting to the local runtime…
- ←→ column  Enter open  p plan  g run  n new ticket  m menu  ? help
+ ←→ column  Enter open  p plan  g run  n new ticket  Y copy  m menu  ? help

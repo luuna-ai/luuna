@@ -8,8 +8,8 @@ pub(super) fn render_help(frame: &mut Frame, app: &mut AppState, area: Rect, the
         (
             "GET AROUND",
             format!(
-                "{} opens the menu. Number keys jump to a section ({} Home, {} Project, {} Tickets). ↑↓ select, Enter opens, Esc goes back. {} lists every command. {} refreshes. {} quits; the runtime keeps running.",
-                k("menu"), k("home"), k("projects"), k("missions"), k("commands"), k("refresh"), k("quit")
+                "{} opens the menu. Number keys jump to a section ({} Home, {} Project, {} Tickets). ↑↓ select, Enter opens, Esc goes back. {} lists every command. {} refreshes. {} copies the focused pane's text to the clipboard. {} quits; the runtime keeps running.",
+                k("menu"), k("home"), k("projects"), k("missions"), k("commands"), k("refresh"), k("copy"), k("quit")
             ),
         ),
         (

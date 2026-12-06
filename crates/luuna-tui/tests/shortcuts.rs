@@ -637,6 +637,7 @@ fn every_action_in_the_keymap_is_exercised_here() {
         "clear",
         "delete",
         "search",
+        "copy",
         "reload",
         "new",
         "edit",
@@ -691,4 +692,44 @@ fn a_yes_no_runtime_question_is_answered_with_y_or_n() {
         assert_eq!(reply.op, "reply");
         assert_eq!(reply.fields["value"], answer);
     }
+}
+
+#[test]
+fn copy_takes_the_focused_pane_and_never_fires_while_typing() {
+    use luuna_tui::{theme::Theme, ui};
+    use ratatui::{backend::TestBackend, Terminal};
+    let draw = |a: &mut AppState| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal
+            .draw(|f| ui::render(f, a, Theme { color: false }))
+            .unwrap();
+    };
+    // A workbench section: the section pane only, without the menu beside it or a frame.
+    let mut a = app(Screen::Home);
+    press(&mut a, "Y");
+    assert!(a.copy_requested);
+    draw(&mut a);
+    let text = a.copied.take().expect("copied text");
+    assert!(text.contains("Project: demo"), "{text}");
+    assert!(!text.contains("Repositories"), "menu leaked: {text}");
+    assert!(!text.contains('║') && !text.ends_with(' '), "{text}");
+    // A response pane: its whole text, not just the scrolled window.
+    let mut a = app(Screen::Home);
+    a.mode = Mode::Result;
+    a.output = (1..=200)
+        .map(|n| format!("line {n}  "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    press(&mut a, "Y");
+    draw(&mut a);
+    let text = a.copied.take().expect("copied text");
+    assert_eq!(text.lines().count(), 200);
+    assert!(text.starts_with("line 1\n") && text.ends_with("line 200"));
+    assert_eq!(luuna_tui::copy::status(&text), "Copied 200 lines");
+    // Typing: Y is text in search, never a copy.
+    let mut a = app(Screen::Memory);
+    press(&mut a, "/");
+    press(&mut a, "Y");
+    assert!(!a.copy_requested);
+    assert_eq!(a.workbench.query, "Y");
 }

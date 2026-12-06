@@ -81,13 +81,17 @@ pub async fn call_missions_in(store: &StoreRoot, args: &[String]) -> Result<Valu
         check_project_data_links(&root, ".luuna/missions")?;
         preflight(&root, initializing)?;
         let invocation = Invocation::new(&root, args).with_store_dir(root.join(".luuna/missions"));
+        // `ComponentError::Missions` from this call means only one thing:
+        // Missions refused the command and says why, having written nothing.
+        // Callers rely on that to release a reserved write; an error with an
+        // unknown outcome stays `Refused`.
         let outcome =
             luuna_missions::command::run(&invocation).map_err(|_| ComponentError::Refused)?;
         if outcome.stdout.len() > MAX_STDOUT || outcome.stderr.len() > MAX_STDOUT {
             return Err(ComponentError::OutputLimit);
         }
         if outcome.exit_code != 0 {
-            return Err(ComponentError::Refused);
+            return Err(refusal(&outcome.stdout));
         }
         let value: Value =
             serde_json::from_slice(&outcome.stdout).map_err(|_| ComponentError::Protocol)?;
@@ -98,6 +102,18 @@ pub async fn call_missions_in(store: &StoreRoot, args: &[String]) -> Result<Valu
     })
     .await
     .map_err(|_| ComponentError::Refused)?
+}
+
+/// A failed `--json` call carries Missions' own reason in `error`; keep it so
+/// the caller can say why (for example which command repairs the store).
+fn refusal(stdout: &[u8]) -> ComponentError {
+    serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+        .filter(|message| !message.trim().is_empty())
+        .map_or(ComponentError::Refused, |message| {
+            ComponentError::Missions(luuna_missions::Error::Command { message })
+        })
 }
 
 fn preflight(root: &Path, initializing: bool) -> Result<()> {
