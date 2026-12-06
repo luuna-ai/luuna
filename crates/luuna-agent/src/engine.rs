@@ -1,11 +1,15 @@
 //! The model engine behind the turn loop.
 //!
 //! [`AgentEngine`] takes one complete request and returns the provider's assistant message as the
-//! exact bytes it sent. Phase 1 has one engine, [`AnthropicEngine`] (the Messages API,
-//! non-streaming). Pi Durable, the Agent SDK or OpenRouter can be added behind the same trait.
+//! exact bytes it sent. [`MessagesEngine`] speaks the Messages API (non-streaming) to one of two
+//! providers ([`Provider`]): Anthropic, or OpenRouter's Anthropic-compatible endpoint (A13). Pi
+//! Durable or the Agent SDK can be added behind the same trait.
 //!
-//! Content is carried as [`RawValue`] from the journal to the request body, so content blocks
-//! (thinking blocks and their signatures included) are replayed exactly as they were received.
+//! Content is carried as [`RawValue`] from the journal to the request body. For Anthropic every
+//! content block (thinking blocks and their signatures included) is replayed exactly as it was
+//! received. For OpenRouter, thinking is never requested and any `thinking` or
+//! `redacted_thinking` block is left out of what is replayed: the models behind OpenRouter do not
+//! all return signed thinking, and an unsigned block sent back would be refused.
 
 use crate::{AgentError, Code};
 use serde::{Deserialize, Serialize};
@@ -70,7 +74,72 @@ struct AnthropicBody<'a> {
     output_config: Option<Effort<'a>>,
 }
 
+/// Assistant content block types that are never replayed to OpenRouter.
+const THINKING_BLOCKS: &[&str] = &["thinking", "redacted_thinking"];
+
 impl ModelRequest {
+    /// The request body for `provider`.
+    pub fn body(&self, provider: Provider) -> Result<Vec<u8>, AgentError> {
+        match provider {
+            Provider::Anthropic => self.anthropic_body(),
+            Provider::OpenRouter => self.openrouter_body(),
+        }
+    }
+
+    /// OpenRouter's Messages body: no `thinking` and no `output_config` (Claude-only controls,
+    /// as Daily Workspace's own OpenRouter client), and no thinking blocks in replayed assistant
+    /// messages. Every other block is written unchanged.
+    pub fn openrouter_body(&self) -> Result<Vec<u8>, AgentError> {
+        let mut messages = Vec::with_capacity(self.messages.len());
+        for message in &self.messages {
+            if message.role != "assistant" {
+                messages.push(RequestMessage {
+                    role: message.role,
+                    content: message.content.to_owned(),
+                });
+                continue;
+            }
+            let blocks: Vec<&RawValue> = serde_json::from_str(message.content.get())
+                .map_err(|_| AgentError::internal("a stored assistant message is not a list"))?;
+            let kept: Vec<&RawValue> = blocks
+                .into_iter()
+                .filter(|block| {
+                    #[derive(Deserialize)]
+                    struct Kind<'a> {
+                        #[serde(rename = "type", borrow)]
+                        kind: Option<&'a str>,
+                    }
+                    let kind = serde_json::from_str::<Kind>(block.get())
+                        .ok()
+                        .and_then(|k| k.kind);
+                    !kind.is_some_and(|k| THINKING_BLOCKS.contains(&k))
+                })
+                .collect();
+            if kept.is_empty() {
+                // A message that held only thinking says nothing to replay.
+                continue;
+            }
+            let content = serde_json::value::to_raw_value(&kept)
+                .map_err(|error| AgentError::internal(error.to_string()))?;
+            messages.push(RequestMessage {
+                role: "assistant",
+                content,
+            });
+        }
+        let body = AnthropicBody {
+            model: &self.model,
+            max_tokens: self.max_tokens,
+            system: &self.system,
+            tools: &self.tools,
+            tool_choice: (self.tools_disabled && !self.tools.is_empty())
+                .then_some(ToolChoice { kind: "none" }),
+            messages: &messages,
+            thinking: None,
+            output_config: None,
+        };
+        serde_json::to_vec(&body).map_err(|error| AgentError::internal(error.to_string()))
+    }
+
     /// The Messages API request body. Raw content is written unchanged.
     pub fn anthropic_body(&self) -> Result<Vec<u8>, AgentError> {
         let body = AnthropicBody {
@@ -180,7 +249,7 @@ pub fn parse_message(raw: &RawValue) -> Result<Parsed, AgentError> {
 /// returns the assistant message's exact bytes. Errors carry `provider_error` or
 /// `model_retry_exhausted` and never include response bodies.
 pub trait AgentEngine: Send + Sync {
-    /// The provider this engine serves (`anthropic`).
+    /// The provider this engine serves (`anthropic` or `openrouter`).
     fn provider(&self) -> &'static str;
     fn send<'a>(
         &'a self,
@@ -231,19 +300,84 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs_f64)
 }
 
-/// The Anthropic Messages API engine (non-streaming). The stored message is the response body
-/// exactly as received. A request that times out fails the turn with `provider_error` and is
-/// never retried; the runtime gives one request 30 minutes.
-pub struct AnthropicEngine {
+/// A model provider with a Messages API engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    /// Anthropic's Messages API (`x-api-key`, `anthropic-version`).
+    Anthropic,
+    /// OpenRouter's Anthropic-compatible Messages API (`Authorization: Bearer`), A13.
+    OpenRouter,
+}
+
+impl Provider {
+    /// Every provider, as profiles and `open.provider` name them.
+    pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenRouter];
+
+    /// The protocol name: `anthropic` or `openrouter`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "anthropic",
+            Provider::OpenRouter => "openrouter",
+        }
+    }
+
+    /// The provider called `name`, if there is one.
+    pub fn from_name(name: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// How messages name it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "Anthropic",
+            Provider::OpenRouter => "OpenRouter",
+        }
+    }
+
+    /// The public Messages endpoint.
+    pub fn url(self) -> &'static str {
+        match self {
+            Provider::Anthropic => ANTHROPIC_URL,
+            Provider::OpenRouter => OPENROUTER_URL,
+        }
+    }
+
+    /// The runtime environment variables that may hold its key, alias first (as for Pi).
+    pub fn key_variables(self) -> [&'static str; 2] {
+        match self {
+            Provider::Anthropic => ["LUUNA_PI_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
+            Provider::OpenRouter => ["LUUNA_PI_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"],
+        }
+    }
+
+    /// Whether `model` is shaped like this provider's ids: OpenRouter ids are `vendor/model`
+    /// slugs (a leading `~` marks an alias), Anthropic ids have no `/`.
+    pub fn accepts_model(self, model: &str) -> bool {
+        match self {
+            Provider::Anthropic => !model.contains('/'),
+            Provider::OpenRouter => model.contains('/'),
+        }
+    }
+}
+
+/// A Messages API engine (non-streaming) for one [`Provider`]. The stored message is the
+/// response body exactly as received. A request that times out fails the turn with
+/// `provider_error` and is never retried; the runtime gives one request 30 minutes.
+pub struct MessagesEngine {
+    provider: Provider,
     client: reqwest::Client,
     url: String,
     api_key: Option<String>,
     policy: RetryPolicy,
 }
 
-impl std::fmt::Debug for AnthropicEngine {
+/// The Anthropic engine is a [`MessagesEngine`] built with [`MessagesEngine::new`].
+pub type AnthropicEngine = MessagesEngine;
+
+impl std::fmt::Debug for MessagesEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AnthropicEngine")
+        f.debug_struct("MessagesEngine")
+            .field("provider", &self.provider)
             .field("url", &self.url)
             .field("api_key", &self.api_key.as_ref().map(|_| "<set>"))
             .finish()
@@ -253,6 +387,8 @@ impl std::fmt::Debug for AnthropicEngine {
 /// The public Messages API endpoint.
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// OpenRouter's Anthropic-compatible Messages endpoint.
+pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/messages";
 
 fn install_crypto_provider() {
     static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -261,10 +397,22 @@ fn install_crypto_provider() {
     });
 }
 
-impl AnthropicEngine {
-    /// `url` is the full Messages endpoint; `api_key` comes from the runtime's credential chain
-    /// (ADR 0070). A missing key fails each request with `provider_error`.
+impl MessagesEngine {
+    /// The Anthropic engine. `url` is the full Messages endpoint; `api_key` comes from the
+    /// runtime's credential chain (ADR 0070). A missing key fails each request with
+    /// `provider_error`.
     pub fn new(
+        url: &str,
+        api_key: Option<String>,
+        policy: RetryPolicy,
+        timeout: Duration,
+    ) -> Result<Self, AgentError> {
+        Self::for_provider(Provider::Anthropic, url, api_key, policy, timeout)
+    }
+
+    /// The engine for `provider` at `url`.
+    pub fn for_provider(
+        provider: Provider,
         url: &str,
         api_key: Option<String>,
         policy: RetryPolicy,
@@ -280,6 +428,7 @@ impl AnthropicEngine {
                 AgentError::internal(format!("cannot build the HTTP client: {error}"))
             })?;
         Ok(Self {
+            provider,
             client,
             url: url.to_string(),
             api_key: api_key.filter(|k| !k.trim().is_empty()),
@@ -287,23 +436,36 @@ impl AnthropicEngine {
         })
     }
 
-    /// The key from the runtime's environment: `LUUNA_PI_ANTHROPIC_API_KEY`, else
+    /// The Anthropic key from the runtime's environment: `LUUNA_PI_ANTHROPIC_API_KEY`, else
     /// `ANTHROPIC_API_KEY` (the alias wins, as for Pi).
     pub fn key_from_env() -> Option<String> {
-        ["LUUNA_PI_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"]
+        Self::provider_key_from_env(Provider::Anthropic)
+    }
+
+    /// `provider`'s key from the runtime's environment (alias first).
+    pub fn provider_key_from_env(provider: Provider) -> Option<String> {
+        provider
+            .key_variables()
             .iter()
             .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
     }
 
     async fn attempt(&self, body: &[u8]) -> Result<ModelResponse, Failure> {
-        let key = self.api_key.as_deref().ok_or(Failure::Final(
-            "no Anthropic API key is configured for the runtime (ANTHROPIC_API_KEY)".into(),
-        ))?;
-        let response = self
-            .client
-            .post(&self.url)
-            .header("x-api-key", key)
-            .header("anthropic-version", ANTHROPIC_VERSION)
+        let label = self.provider.label();
+        let key = self.api_key.as_deref().ok_or_else(|| {
+            Failure::Final(format!(
+                "no {label} API key is configured for the runtime ({})",
+                self.provider.key_variables()[1]
+            ))
+        })?;
+        let request = self.client.post(&self.url);
+        let request = match self.provider {
+            Provider::Anthropic => request
+                .header("x-api-key", key)
+                .header("anthropic-version", ANTHROPIC_VERSION),
+            Provider::OpenRouter => request.bearer_auth(key),
+        };
+        let response = request
             .header("content-type", "application/json")
             .body(body.to_vec())
             .send()
@@ -311,34 +473,34 @@ impl AnthropicEngine {
             .map_err(|error| {
                 // reqwest reports URLs and kinds, never headers or bodies.
                 if error.is_timeout() {
-                    return timed_out();
+                    return timed_out(label);
                 }
                 let kind = if error.is_connect() {
                     "could not connect"
                 } else {
                     "failed"
                 };
-                Failure::Retry(format!("the Anthropic request {kind}"), None)
+                Failure::Retry(format!("the {label} request {kind}"), None)
             })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let bytes = response.bytes().await.map_err(|error| {
             if error.is_timeout() {
-                timed_out()
+                timed_out(label)
             } else {
-                Failure::Retry("the Anthropic response was cut off".into(), None)
+                Failure::Retry(format!("the {label} response was cut off"), None)
             }
         })?;
         if (200..300).contains(&status) {
             let text = String::from_utf8(bytes.to_vec())
-                .map_err(|_| Failure::Final("the Anthropic response is not UTF-8".into()))?;
+                .map_err(|_| Failure::Final(format!("the {label} response is not UTF-8")))?;
             let raw = RawValue::from_string(text)
-                .map_err(|_| Failure::Final("the Anthropic response is not JSON".into()))?;
+                .map_err(|_| Failure::Final(format!("the {label} response is not JSON")))?;
             parse_message(&raw).map_err(|e| Failure::Final(e.message))?;
             return Ok(ModelResponse { raw });
         }
         // The body can echo request content: only the status is reported.
-        let message = format!("Anthropic answered {status}");
+        let message = format!("{label} answered {status}");
         let advice = retry_after(&headers);
         let should = headers
             .get("x-should-retry")
@@ -364,13 +526,13 @@ enum Failure {
 
 /// A timeout is final, never retried: the provider may still be generating (and billing) the
 /// answer, so a retry could pay for it again.
-fn timed_out() -> Failure {
-    Failure::Final("the Anthropic request timed out (not retried)".into())
+fn timed_out(label: &str) -> Failure {
+    Failure::Final(format!("the {label} request timed out (not retried)"))
 }
 
-impl AgentEngine for AnthropicEngine {
+impl AgentEngine for MessagesEngine {
     fn provider(&self) -> &'static str {
-        "anthropic"
+        self.provider.name()
     }
 
     fn send<'a>(
@@ -378,7 +540,7 @@ impl AgentEngine for AnthropicEngine {
         request: &'a ModelRequest,
     ) -> BoxFuture<'a, Result<ModelResponse, AgentError>> {
         Box::pin(async move {
-            let body = request.anthropic_body()?;
+            let body = request.body(self.provider)?;
             let mut retries = 0;
             loop {
                 match self.attempt(&body).await {
@@ -443,6 +605,40 @@ mod tests {
         assert!(body.contains(r#""output_config":{"effort":"high"}"#));
         assert!(!body.contains("system"));
         assert!(!body.contains("tool_choice"), "no tools, no tool_choice");
+    }
+
+    #[test]
+    fn openrouter_body_drops_thinking_and_claude_controls_only() {
+        let assistant = |text: &str| RequestMessage {
+            role: "assistant",
+            content: RawValue::from_string(text.to_string()).unwrap(),
+        };
+        let request = ModelRequest {
+            model: "deepseek/deepseek-v4-flash".into(),
+            max_tokens: 10,
+            system: String::new(),
+            tools: vec![],
+            messages: vec![
+                RequestMessage {
+                    role: "user",
+                    content: RawValue::from_string(r#"[{"type":"thinking","x":1}]"#.into())
+                        .unwrap(),
+                },
+                assistant(r#"[{"type":"redacted_thinking","data":"z"}]"#),
+                assistant(
+                    r#"[{"type":"thinking","thinking":"t","signature":"s"},{"type":"text","text":"é"}]"#,
+                ),
+            ],
+            effort: Some("high".into()),
+            thinking: Some(serde_json::json!({"type":"adaptive"})),
+            tools_disabled: false,
+        };
+        let body = String::from_utf8(request.openrouter_body().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":10,"messages":[{"role":"user","content":[{"type":"thinking","x":1}]},{"role":"assistant","content":[{"type":"text","text":"é"}]}]}"#,
+            "user content unchanged, a thinking-only message dropped, no thinking or effort"
+        );
     }
 
     #[test]

@@ -107,6 +107,7 @@ async fn a_full_conversation_over_the_socket() {
     assert_eq!(hello["type"], "hello_ok");
     assert_eq!(hello["profile"], "test-app");
     assert_eq!(hello["models"], json!(["claude-sonnet-5-5"]));
+    assert_eq!(hello["providers"], json!(["anthropic"]));
     client.send(json!({"id": "2", "type": "frobnicate"})).await;
     assert_eq!(client.reply("2").await.0["code"], "unknown_type");
     client.send_raw("not json").await;
@@ -286,6 +287,9 @@ async fn the_amendment_fields_travel_over_the_socket() {
     // A7: a tool with a `type` is refused.
     client.send(json!({"id": "x", "type": "open", "tools": [{"type": "web_search_20250305", "name": "web_search", "input_schema": {"type": "object"}}], "model": "claude-sonnet-5-5"})).await;
     assert_eq!(client.reply("x").await.0["code"], "bad_request");
+    // A13: open.provider is read; test-app allows Anthropic only.
+    client.send(json!({"id": "p", "type": "open", "tools": [], "model": "claude-sonnet-5-5", "provider": "openrouter"})).await;
+    assert_eq!(client.reply("p").await.0["code"], "bad_request");
     // A1: open.max_tool_rounds is stored.
     client.send(json!({"id": "o", "type": "open", "tools": [{"name": "search", "input_schema": {"type": "object"}}], "model": "claude-sonnet-5-5", "max_tool_rounds": 1})).await;
     let conversation = client.reply("o").await.0["conversation_id"]
