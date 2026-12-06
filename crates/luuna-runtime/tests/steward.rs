@@ -1,0 +1,516 @@
+//! The autonomy steward (ADR 0106 points 2 and 3) through the authenticated
+//! API with the synthetic Pi fixture, a local bare repository standing in for
+//! the GitHub remote and a fake GitHub REST server. After a person writes the
+//! policy and the autonomy setting, no client call adopts, scouts, approves,
+//! implements, validates or publishes: the steward and the hands-off driver
+//! do. A policy refusal hands the ticket to a person, a pause stops new work
+//! within one tick, and a restarted runtime resumes the steward.
+mod support;
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use luuna_runtime::{router, AppState, PublicationSettings, RuntimeConfig};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use support::{assert_no_merge_requests, start_fake_github, Fake};
+use tower::ServiceExt;
+
+const TOKEN: &str = "synthetic-steward-token-with-at-least-32-bytes";
+const REMOTE: &str = "https://github.com/luuna-test/fixture.git";
+
+struct Harness {
+    app: Router,
+    state: Option<AppState>,
+    root: PathBuf,
+    fake: Fake,
+    api: String,
+}
+
+fn open(root: &Path, api: &str) -> Result<AppState, String> {
+    // The steward ticks fast in tests; production ticks every 20 seconds.
+    std::env::set_var("LUUNA_STEWARD_TICK_MS", "100");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/pi-rpc/mock_pi.py")
+        .canonicalize()
+        .unwrap();
+    AppState::open(RuntimeConfig {
+        data_dir: root.to_path_buf(),
+        pi_program: python().into(),
+        pi_launcher_args: vec![script.to_string_lossy().into_owned()],
+        git_program: "git".into(),
+        provider: Some("test".into()),
+        model: Some("synthetic".into()),
+        token: TOKEN.into(),
+        max_run_seconds: 10,
+    })
+    .map(|state| {
+        state.with_publication(PublicationSettings {
+            github_api_url: api.to_owned(),
+            github_token: Some("synthetic-github-token".into()),
+            request_timeout: Duration::from_secs(1),
+            observe_timeout: Duration::from_secs(5),
+            git_timeout: Duration::from_secs(60),
+        })
+    })
+    .map_err(|error| error.to_string())
+}
+
+impl Harness {
+    async fn new() -> Self {
+        let (fake, api) = start_fake_github().await;
+        let root = std::env::temp_dir().join(format!("luuna-steward-{}", uuid::Uuid::new_v4()));
+        let state = open(&root, &api).unwrap();
+        Self {
+            app: router(state.clone()),
+            state: Some(state),
+            root,
+            fake,
+            api,
+        }
+    }
+
+    async fn restart(&mut self) {
+        let state = self.state.take().unwrap();
+        state.shutdown().await;
+        drop(state);
+        self.app = Router::new();
+        let state = loop {
+            match open(&self.root, &self.api) {
+                Ok(state) => break state,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        self.app = router(state.clone());
+        self.state = Some(state);
+    }
+
+    async fn request(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Authorization", format!("Bearer {TOKEN}"));
+        if body.is_some() {
+            request = request.header("Content-Type", "application/json");
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                request
+                    .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 32 * 1024 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+    async fn register(&self, repo: &Path, checks: Vec<Value>) {
+        clean_repository(repo);
+        let (status, view) = self
+            .request(
+                "POST",
+                "/api/v1/projects",
+                Some(json!({"id":"fixture","name":"Fixture","repositories":[{"id":"app","path":repo.to_string_lossy()}]})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{view}");
+        let manifest = json!({
+            "schema_version": "0.1", "id": "fixture", "name": "Fixture", "revision": 1,
+            "repositories": [{"id": "app", "remote": REMOTE, "default_branch": "main",
+                "profiles": ["python"], "execution": "native", "checks": checks}],
+            "relationships": [],
+            "policy": {"approval": "plan", "testing_prerequisite": true, "publish": "automatic_pr", "merge": "human",
+                "max_explorers": 1, "max_implementers": 1, "max_task_repairs": 2},
+        });
+        let (status, view) = self
+            .request(
+                "PUT",
+                "/api/v1/projects/fixture/manifest",
+                Some(json!({"expected_revision": 0, "manifest": manifest})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let (status, run) = self
+            .request(
+                "POST",
+                "/api/v1/projects/fixture/baselines",
+                Some(json!({"repository_id": "app"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        let id = run["id"].as_str().unwrap();
+        for _ in 0..1200 {
+            if self.run(id).await["state"] == "completed" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("baseline did not complete: {}", self.run(id).await);
+    }
+    /// Enable components, the standing policy, and one open Missions issue
+    /// labelled `jev`; returns the issue id.
+    async fn prepared(&self, repo: &Path, forbidden: &[&str]) -> String {
+        self.register(repo, vec![check(PASSING)]).await;
+        let (status, view) = self
+            .request("POST", "/api/v1/projects/fixture/components", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let (status, policy) = self
+            .request(
+                "PUT",
+                "/api/v1/projects/fixture/approval-policy",
+                Some(
+                    json!({"expected_revision": 0, "acknowledged_by": "Dana Developer", "policy": {
+                        "schema": "luuna-approval-policy/1",
+                        "repositories": ["app"],
+                        "allowed_paths": ["**"],
+                        "forbidden_paths": forbidden,
+                        "max_cost_usd": 5,
+                        "max_attempts": 3,
+                        "max_workers": 2,
+                        "max_repairs": 2,
+                        "forbid": ["dependencies", "lockfiles", "migrations", "ci", "secrets"],
+                        "require_passing_baseline": false,
+                        "expires_at": "2099-01-01T00:00:00Z",
+                    }}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{policy}");
+        // An unlabelled runtime ticket shows where the Missions store lives;
+        // the steward does not pick it up.
+        let (status, ticket) = self
+            .request(
+                "POST",
+                "/api/v1/projects/fixture/tickets",
+                Some(
+                    json!({"idempotency_key": "locator", "title": "Not for the steward",
+                    "intent": "Locate the store.", "acceptance_criteria": ["none"],
+                    "repository_ids": ["app"]}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ticket}");
+        let (status, source) = self
+            .request(
+                "GET",
+                &format!("/api/v1/tickets/{}/source", ticket["id"].as_str().unwrap()),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{source}");
+        let workspace = PathBuf::from(source["workspace"].as_str().unwrap());
+        let components = luuna_components::Components::discover().expect("the component toolchain");
+        let filed = components
+            .call(
+                "missions",
+                &workspace,
+                &[
+                    "create".into(),
+                    "--title=Greeting crashes at startup".into(),
+                    "--type=bug".into(),
+                    "--labels=jev".into(),
+                ],
+            )
+            .await
+            .unwrap();
+        let issue = filed["id"].as_str().unwrap().to_owned();
+        // The fixture writer reads its scenario from the acceptance criteria,
+        // which an issue carries in Luuna's ticket envelope.
+        let ticket_id = {
+            use sha2::{Digest, Sha256};
+            let digest = format!("{:x}", Sha256::digest(format!("fixture\n{issue}")));
+            format!("ticket-adopted-{}", &digest[..32])
+        };
+        let envelope = json!({"luuna_ticket_schema": 1, "ticket_id": ticket_id, "project_id": "fixture",
+            "intent": "Make src/main.py print the greeting.",
+            "acceptance_criteria": ["fixture:write_in_scope", "main prints the greeting"],
+            "repository_ids": ["app"]});
+        components
+            .call(
+                "missions",
+                &workspace,
+                &[
+                    "update".into(),
+                    issue.clone(),
+                    format!("--description={envelope}"),
+                ],
+            )
+            .await
+            .unwrap();
+        issue
+    }
+    async fn autonomy(&self, setting: Value) {
+        let (_, current) = self
+            .request("GET", "/api/v1/projects/fixture/autonomy", None)
+            .await;
+        let (status, view) = self
+            .request(
+                "PUT",
+                "/api/v1/projects/fixture/autonomy",
+                Some(
+                    json!({"expected_revision": current["revision"].as_u64().unwrap_or(0),
+                    "acknowledged_by": "Dana Developer", "setting": setting}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+    }
+    async fn project_events(&self) -> Vec<Value> {
+        let (status, page) = self
+            .request("GET", "/api/v1/projects/fixture/events?after=0", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        page.as_array()
+            .cloned()
+            .or_else(|| page["events"].as_array().cloned())
+            .unwrap_or_default()
+    }
+    async fn wait_project_event(&self, kind: &str) -> Value {
+        for _ in 0..2400 {
+            if let Some(event) = self
+                .project_events()
+                .await
+                .into_iter()
+                .find(|e| e["type"] == kind)
+            {
+                return event;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no {kind}: {:#?}", self.autonomy_events().await);
+    }
+    async fn autonomy_events(&self) -> Vec<Value> {
+        self.project_events()
+            .await
+            .into_iter()
+            .filter(|e| {
+                e["type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("autonomy."))
+            })
+            .collect()
+    }
+    async fn run(&self, id: &str) -> Value {
+        self.request("GET", &format!("/api/v1/runs/{id}"), None)
+            .await
+            .1
+    }
+    async fn ticket(&self, id: &str) -> Value {
+        self.request("GET", &format!("/api/v1/tickets/{id}"), None)
+            .await
+            .1
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if let Some(state) = &self.state {
+            state.cancel_active();
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn run_setting() -> Value {
+    json!({"schema": "luuna-autonomy/1", "enabled": true, "level": "run", "pick_up": ["jev"]})
+}
+
+struct Repo(tempfile::TempDir);
+impl Repo {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(bare_path(self.0.path()));
+    }
+}
+
+fn python() -> String {
+    if cfg!(windows) { "python" } else { "python3" }.into()
+}
+fn check(code: &str) -> Value {
+    json!({"id": "unit", "executable": python(), "args": ["-c", code], "required": true,
+        "timeout_seconds": 60, "capabilities": ["python"], "cwd": "."})
+}
+const PASSING: &str =
+    "print('running 1 tests'); print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured')";
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+fn clean_repository(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(dir.join("README.md"), "fixture\n").unwrap();
+    fs::write(dir.join("src/main.py"), "print('fixture')\n").unwrap();
+    fs::write(
+        dir.join("pyproject.toml"),
+        "[project]\nname = \"fixture\"\n",
+    )
+    .unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "initial"]);
+    git(dir, &["remote", "add", "origin", REMOTE]);
+    let bare = bare_path(dir);
+    git(dir, &["init", "-q", "--bare", "-b", "main", &bare]);
+    git(dir, &["push", "-q", &bare, "main:refs/heads/main"]);
+    git(
+        dir,
+        &["config", &format!("url.{bare}.pushInsteadOf"), REMOTE],
+    );
+}
+fn bare_path(dir: &Path) -> String {
+    dir.parent()
+        .unwrap()
+        .join(format!(
+            "{}-origin.git",
+            dir.file_name().unwrap().to_string_lossy()
+        ))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+#[tokio::test]
+async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let issue = harness.prepared(repo.path(), &["secrets/**"]).await;
+    harness.autonomy(run_setting()).await;
+    // From here on the test only reads.
+    let adopted = harness.wait_project_event("autonomy.adopted").await;
+    assert_eq!(adopted["payload"]["issue"], issue.as_str(), "{adopted}");
+    let published = harness.wait_project_event("autonomy.published").await;
+    let run = published["payload"]["run"].as_str().unwrap();
+    let (status, record) = harness
+        .request("GET", &format!("/api/v1/runs/{run}/publication"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    assert_eq!(record["publication_state"], "pr_open", "{record}");
+    assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 1);
+    assert_no_merge_requests(&harness.fake);
+    for kind in ["autonomy.scouting_started", "autonomy.approved"] {
+        let events = harness.autonomy_events().await;
+        let event = events.iter().find(|e| e["type"] == kind).unwrap();
+        assert!(event["payload"]["reason"].is_string(), "{event}");
+    }
+}
+
+#[tokio::test]
+async fn a_policy_refusal_labels_the_ticket_needs_human() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    // The scout proposes src; the policy forbids it.
+    harness.prepared(repo.path(), &["src/**"]).await;
+    harness.autonomy(run_setting()).await;
+    let event = harness.wait_project_event("autonomy.needs_human").await;
+    let failing = event["payload"]["failing"].as_array().unwrap();
+    assert!(!failing.is_empty(), "{event}");
+    assert!(failing
+        .iter()
+        .all(|f| f["rule"].is_string() && f["detail"].is_string()));
+    let ticket = harness
+        .ticket(event["payload"]["ticket"].as_str().unwrap())
+        .await;
+    assert!(
+        ticket["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "needs-human"),
+        "{ticket}"
+    );
+    assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 0);
+}
+
+#[tokio::test]
+async fn a_pause_stops_new_work_within_one_tick_and_a_restart_resumes() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.prepared(repo.path(), &["secrets/**"]).await;
+    let mut paused = run_setting();
+    paused["paused"] = json!(true);
+    harness.autonomy(paused).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        !harness
+            .autonomy_events()
+            .await
+            .iter()
+            .any(|e| e["type"] == "autonomy.adopted"),
+        "a paused setting starts nothing"
+    );
+    // Enabled, then paused at once: at most the tick in progress acts.
+    harness.autonomy(run_setting()).await;
+    harness.wait_project_event("autonomy.steward_started").await;
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/autonomy/pause",
+            Some(json!({"by": "Dana Developer", "reason": "test"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    harness.wait_project_event("autonomy.steward_stopped").await;
+    let settled = harness.autonomy_events().await.len();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        harness.autonomy_events().await.len(),
+        settled,
+        "no work after the pause"
+    );
+
+    // Resume, stop the runtime, and the new runtime's steward carries on.
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/autonomy/resume",
+            Some(json!({"by": "Dana Developer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    harness.restart().await;
+    harness.wait_project_event("autonomy.published").await;
+    let started = harness
+        .autonomy_events()
+        .await
+        .iter()
+        .filter(|e| e["type"] == "autonomy.steward_started")
+        .count();
+    assert!(started >= 2, "the restarted runtime started its steward");
+}

@@ -420,6 +420,10 @@ pub const GROUPS: &[Group] = &[
             rt("scouting-cancel", "scouting-cancel"),
             rt("policy", "approval-policy"),
             rt("set-policy", "set-approval-policy"),
+            rt("autonomy", "autonomy"),
+            rt("set-autonomy", "set-autonomy"),
+            rt("autonomy-pause", "autonomy-pause"),
+            rt("autonomy-resume", "autonomy-resume"),
         ],
     },
     Group {

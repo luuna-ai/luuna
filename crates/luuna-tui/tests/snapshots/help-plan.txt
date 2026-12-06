@@ -14,6 +14,12 @@ PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
   luuna-tui plan set-policy [project] <policy>
                                             Set or clear a project's standing approval policy,
                                             acknowledged by a named human
+  luuna-tui plan autonomy [project]         Read a project's autonomy setting
+  luuna-tui plan set-autonomy [project] <setting>
+                                            Set or clear a project's autonomy setting, acknowledged
+                                            by a named human
+  luuna-tui plan autonomy-pause [project]   Pause a project's autonomy at once, named by a human
+  luuna-tui plan autonomy-resume [project]  Resume a project's paused autonomy, named by a human
 
 luuna-tui plan <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.

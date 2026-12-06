@@ -1,0 +1,16 @@
+{
+  "schema": "luuna-autonomy/1",
+  "enabled": true,
+  "level": "propose",
+  "pick_up": ["bug", "dogfood"],
+  "max_concurrent": 1,
+  "max_new_per_day": 20,
+  "max_cycles_per_ticket": 3,
+  "failure_pause_threshold": 3,
+  "max_approved_unstarted": 2,
+  "explore_every_hours": 0,
+  "paused": false,
+  "quiet_hours": "22:00-07:00",
+  "question_digest": ["09:00", "17:00"],
+  "daily_spend_cap": 10
+}

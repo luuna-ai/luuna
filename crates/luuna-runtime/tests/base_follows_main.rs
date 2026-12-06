@@ -1,0 +1,138 @@
+//! Base follows main (ADR 0105 amendment): merging to the default branch
+//! never strands an approved plan that has not started. A plan whose approved
+//! base is an ancestor of the default branch's current base implements from
+//! that current base in its own worktree, the candidate and every later gate
+//! bind the actual base, and the pull request publishes it. A base that HEAD
+//! no longer descends from (history rewritten) still refuses with the reason.
+mod hands_off_harness;
+mod support;
+
+use axum::http::StatusCode;
+use hands_off_harness::*;
+use serde_json::json;
+use std::fs;
+use support::assert_no_merge_requests;
+
+#[tokio::test]
+async fn a_queued_plan_implements_on_the_new_base_after_a_docs_commit_and_publishes() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let approved_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    // A holds the repository writer slot, so B is approved but not started.
+    let a = harness
+        .approve_hands_off("write_hold_3", json!({"max_attempts": 2}), true)
+        .await;
+    harness.wait_for_event(&a, "attempt.started").await;
+    let b = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), true)
+        .await;
+    harness.wait_for_event(&b, "workflow.queued").await;
+    // The developer merges a docs change to main while B waits.
+    fs::create_dir_all(repo.path().join("docs")).unwrap();
+    fs::write(repo.path().join("docs/notes.md"), "merged while queued\n").unwrap();
+    git(repo.path(), &["add", "docs/notes.md"]);
+    git(
+        repo.path(),
+        &["commit", "-q", "-m", "docs: merged while queued"],
+    );
+    let new_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(new_base, approved_base);
+    let before = snapshot(repo.path());
+
+    let record = harness.published(&b).await;
+    assert_eq!(record["publication_state"], "pr_open", "{record}");
+    // The advance is recorded once, from the approved base to the new one.
+    let (_, events) = harness
+        .request("GET", &format!("/api/v1/runs/{b}/events"), None)
+        .await;
+    let advanced: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "workflow.base_advanced")
+        .collect();
+    assert_eq!(advanced.len(), 1, "{events}");
+    assert_eq!(advanced[0]["payload"]["repository_id"], "app");
+    assert_eq!(advanced[0]["payload"]["from"], approved_base.as_str());
+    assert_eq!(advanced[0]["payload"]["to"], new_base.as_str());
+    // The candidate is built on, and its evidence binds, the actual base.
+    let (status, diff) = harness
+        .request("GET", &format!("/api/v1/runs/{b}/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["base_commit"], new_base.as_str(), "{diff}");
+    let commit = diff["commit"].as_str().unwrap();
+    assert_eq!(
+        git(repo.path(), &["rev-parse", &format!("{commit}~1")]),
+        new_base
+    );
+    let (_, leases) = harness
+        .request("GET", &format!("/api/v1/runs/{b}/worktrees"), None)
+        .await;
+    assert_eq!(leases[0]["base_commit"], new_base.as_str(), "{leases}");
+    // The published branch carries the docs commit as its base.
+    let branch = record["repositories"]["app"]["branch"].as_str().unwrap();
+    let bare = bare_path(repo.path());
+    assert_eq!(
+        git(
+            repo.path(),
+            &["--git-dir", &bare, "rev-parse", &format!("{branch}~1")]
+        ),
+        new_base
+    );
+    // A, started before the merge, kept its own approved base.
+    harness.published(&a).await;
+    let (_, a_events) = harness
+        .request("GET", &format!("/api/v1/runs/{a}/events"), None)
+        .await;
+    assert!(!a_events
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type"] == "workflow.base_advanced"));
+    // The developer's checkout was never touched.
+    assert_eq!(snapshot(repo.path()), before);
+    assert_eq!(harness.pull_requests(), 2);
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn a_plan_whose_base_was_rewritten_out_of_history_still_refuses() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let approved_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    let id = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), false)
+        .await;
+    // The approved base commit itself is rewritten on main: HEAD no longer
+    // descends from it. (A local branch keeps the registered root reachable,
+    // so the repository's identity still holds and the base gate decides.)
+    git(repo.path(), &["branch", "-q", "before-rewrite"]);
+    fs::write(repo.path().join("README.md"), "rewritten\n").unwrap();
+    git(
+        repo.path(),
+        &["commit", "-q", "--amend", "-am", "rewritten history"],
+    );
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), approved_base);
+    let (status, body) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/implement"),
+            Some(json!({"provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let reason = body["error"].as_str().unwrap();
+    assert!(
+        reason.contains("does not descend from the approved base") && reason.contains("plan again"),
+        "{reason}"
+    );
+    assert_eq!(harness.run(&id).await["state"], "approved");
+    assert!(!harness
+        .events(&id)
+        .await
+        .iter()
+        .any(|e| e == "workflow.base_advanced"));
+}

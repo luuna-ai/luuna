@@ -321,6 +321,12 @@ PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
   plan set-policy [project] <policy>
                                     Set or clear a project's standing approval policy, acknowledged
                                     by a named human
+  plan autonomy [project]           Read a project's autonomy setting
+  plan set-autonomy [project] <setting>
+                                    Set or clear a project's autonomy setting, acknowledged by a
+                                    named human
+  plan autonomy-pause [project]     Pause a project's autonomy at once, named by a human
+  plan autonomy-resume [project]    Resume a project's paused autonomy, named by a human
 
 RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   run list                          List runs, newest first

@@ -90,7 +90,7 @@ async fn call_checked(
     Ok(value)
 }
 
-async fn query_issues(
+pub(crate) async fn query_issues(
     state: &AppState,
     project: &str,
     mut args: Vec<String>,
@@ -292,7 +292,7 @@ fn label_list(ticket: &Ticket) -> String {
         .join(",")
 }
 
-fn source_labels(issue: &Value) -> Vec<&str> {
+pub(crate) fn source_labels(issue: &Value) -> Vec<&str> {
     issue["labels"]
         .as_array()
         .into_iter()
@@ -885,7 +885,7 @@ pub(crate) struct AdoptIssues {
 
 /// The runtime ticket an adopted issue binds to: a stable id from the project
 /// and the issue, so adopting the same issue again finds the same ticket.
-fn adopted_ticket_id(project: &str, issue: &str) -> String {
+pub(crate) fn adopted_ticket_id(project: &str, issue: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(format!("{project}\n{issue}")));
     format!("ticket-adopted-{}", &digest[..32])
 }

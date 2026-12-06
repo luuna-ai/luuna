@@ -518,6 +518,11 @@ def run_writer(request_id, kind, scenario, prompt):
         write_file("src/main.py", "print('expensive')\n")
     elif scenario == "no_change":
         pass
+    elif scenario == "no_change_once":
+        # Changes nothing until the runtime's no-change follow-up arrives
+        # (a retried attempt), then writes in scope.
+        if "ended without changing any file" in prompt:
+            write_file("src/main.py", "print('implemented after the no-change follow-up')\n")
     elif scenario == "write_dotgit":
         # A writer with whole-repository scope repoints the worktree's gitfile
         # at the developer repository, as prompt-injected content could ask.

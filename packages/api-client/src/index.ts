@@ -1347,6 +1347,63 @@ export function approvalPolicyAcknowledgementProblem(name: string): string | nul
   return null;
 }
 
+export type AutonomyLevel = "off" | "ask" | "propose" | "run";
+
+/** A project's autonomy setting (schemas/autonomy.schema.json, ADR 0106). Omitted limits take their defaults. */
+export interface AutonomySetting {
+  schema: "luuna-autonomy/1";
+  enabled?: boolean;
+  level?: AutonomyLevel;
+  /** Ticket labels the steward picks up, or ["all"]. */
+  pick_up?: string[];
+  max_concurrent?: number;
+  max_new_per_day?: number;
+  max_cycles_per_ticket?: number;
+  failure_pause_threshold?: number;
+  max_approved_unstarted?: number;
+  explore_every_hours?: number;
+  watch?: string;
+  paused?: boolean;
+  /** "HH:MM-HH:MM" */
+  quiet_hours?: string;
+  /** "HH:MM" times */
+  question_digest?: string[];
+  models_allowed?: string[];
+  /** US dollars per day. */
+  daily_spend_cap?: number;
+}
+
+export interface AutonomyView {
+  project_id: string;
+  revision: number;
+  hash: string | null;
+  setting: AutonomySetting | null;
+  acknowledged_by: string | null;
+  updated_at: string | null;
+}
+
+export interface SetAutonomyRequest {
+  expected_revision: number;
+  /** The developer's own name; never an agent or policy identity. */
+  acknowledged_by: string;
+  /** `null` clears the setting. */
+  setting: AutonomySetting | null;
+}
+
+export interface PauseAutonomyRequest {
+  /** The developer's own name; never an agent or policy identity. */
+  by: string;
+  reason?: string;
+}
+
+/** Why a name may not change the autonomy setting, or null when the runtime would accept it. */
+export function autonomyNameProblem(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return "Type your name to change autonomy.";
+  if (/^(agent|policy):/i.test(trimmed)) return "Only a person can change autonomy; agent: and policy: identities are refused.";
+  return null;
+}
+
 export interface ApprovePlanRequest {
   plan_revision: number;
   /** The exact hash the approver saw; anything else is a stale approval. */
@@ -2453,6 +2510,30 @@ export class LuunaClient {
     const problem = approvalPolicyAcknowledgementProblem(request.acknowledged_by);
     if (problem) throw new Error(problem);
     return this.request(`/projects/${encodeURIComponent(projectId)}/approval-policy`, { method: "PUT", body: JSON.stringify({ ...request, acknowledged_by: request.acknowledged_by.trim() }), signal });
+  }
+
+  getAutonomy(projectId: string, signal?: AbortSignal): Promise<AutonomyView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/autonomy`, { signal });
+  }
+
+  /** Replaces (or with `setting: null` clears) the autonomy setting at the expected revision. */
+  setAutonomy(projectId: string, request: SetAutonomyRequest, signal?: AbortSignal): Promise<AutonomyView> {
+    const problem = autonomyNameProblem(request.acknowledged_by);
+    if (problem) throw new Error(problem);
+    return this.request(`/projects/${encodeURIComponent(projectId)}/autonomy`, { method: "PUT", body: JSON.stringify({ ...request, acknowledged_by: request.acknowledged_by.trim() }), signal });
+  }
+
+  /** Pauses the steward at once; needs no expected revision. */
+  pauseAutonomy(projectId: string, request: PauseAutonomyRequest, signal?: AbortSignal): Promise<AutonomyView> {
+    const problem = autonomyNameProblem(request.by);
+    if (problem) throw new Error(problem);
+    return this.request(`/projects/${encodeURIComponent(projectId)}/autonomy/pause`, { method: "POST", body: JSON.stringify({ ...request, by: request.by.trim() }), signal });
+  }
+
+  resumeAutonomy(projectId: string, request: PauseAutonomyRequest, signal?: AbortSignal): Promise<AutonomyView> {
+    const problem = autonomyNameProblem(request.by);
+    if (problem) throw new Error(problem);
+    return this.request(`/projects/${encodeURIComponent(projectId)}/autonomy/resume`, { method: "POST", body: JSON.stringify({ ...request, by: request.by.trim() }), signal });
   }
 
   /** Schedules the approved workflow's writer; the runtime revalidates everything before it starts. */

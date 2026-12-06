@@ -46,3 +46,14 @@ Writers ignored the preflight's instruction to format, so every luuna candidate 
 - **How.** In the Luuna-owned worktree, under the same executor supervision and recipe timeout as checks (`crates/luuna-runtime/src/formatting.rs`).
 - **Scope.** Changes a formatter makes outside the paths the writer changed are reverted to HEAD, so formatting never widens a candidate. The scope judgement that follows is unchanged.
 - **Record.** The runtime records `candidate.formatted`: commands, results, changed and reverted paths. A failing formatter is recorded and ignored; candidate validation remains the authority.
+
+## Amendment (2026-12-06): base follows main, and retry an attempt that changes nothing
+
+Merging to the default branch no longer strands approved work.
+
+- **Implementing from the current base.** At implementation, a workflow whose approved base is an ancestor of the checkout's current base implements from that current base, in its own Luuna-owned worktree. The current base is HEAD on the manifest's default branch, walked back past store-only commits ([ADR 0077](0077-store-commits-and-full-lu-reach.md)). The developer's checkout is never touched.
+- **The actual base.** The runtime records `workflow.base_advanced {repository_id, from, to}` before admitting the attempt. The workflow's actual base is the latest such target.
+- **What binds to what.** Approval still binds the exact plan hash, and the stored plan keeps its approved base. The candidate commit's parent is the actual base, so the candidate's identity binds it. The writer, the review diff, the required checks, repairs, the pre-push scan and the published commit range all use the actual base.
+- **When it refuses.** If HEAD no longer descends from the approved base (history was rewritten), or HEAD is on another branch, the runtime refuses with the reason and "plan again".
+- **Repairs and graphs.** Repairs continue on the workflow's actual base while it is an ancestor of HEAD. A resumed task graph keeps the base its completed tasks were built on.
+- **An attempt that changes nothing** counts as one failed attempt. While the plan's `max_attempts` allows, the runtime starts the next attempt at once (`attempt.retrying`, trigger `no_change_retry` or `repair_retry`). Its prompt starts with a follow-up saying no file changed and restating the acceptance criteria. Only after the budget is spent does the workflow fail.

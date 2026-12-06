@@ -67,7 +67,7 @@ const DELETE_TRIGGERS: [&str; 6] = [
 /// Every row of project `?1`, children before parents (foreign keys are on).
 /// `R` is the project's runs, `C` their candidates, `T` its tickets and `P`
 /// the plans whose payload names the project.
-const DELETES: [(&str, &str); 28] = [
+const DELETES: [(&str, &str); 29] = [
     ("publication_intents", "DELETE FROM publication_intents WHERE run_id IN (SELECT id FROM runs WHERE project_id=?1)"),
     ("publications", "DELETE FROM publications WHERE run_id IN (SELECT id FROM runs WHERE project_id=?1)"),
     ("candidate_reviews", "DELETE FROM candidate_reviews WHERE candidate_hash IN (SELECT hash FROM candidates WHERE run_id IN (SELECT id FROM runs WHERE project_id=?1))"),
@@ -92,6 +92,7 @@ const DELETES: [(&str, &str); 28] = [
     ("memory_retention", "DELETE FROM memory_retention WHERE project_id=?1"),
     ("discoveries", "DELETE FROM discoveries WHERE project_id=?1"),
     ("approval_policies", "DELETE FROM approval_policies WHERE project_id=?1"),
+    ("autonomy_settings", "DELETE FROM autonomy_settings WHERE project_id=?1"),
     ("project_events", "DELETE FROM project_events WHERE project_id=?1"),
     ("manifest_revisions", "DELETE FROM manifest_revisions WHERE project_id=?1"),
     ("repositories", "DELETE FROM repositories WHERE project_id=?1"),
