@@ -34,9 +34,26 @@ fn drivers() -> &'static Mutex<HashSet<(usize, String)>> {
     static DRIVERS: OnceLock<Mutex<HashSet<(usize, String)>>> = OnceLock::new();
     DRIVERS.get_or_init(Default::default)
 }
-fn resumed() -> &'static Mutex<HashSet<usize>> {
-    static RESUMED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+/// Stores already resumed, held weakly: a dropped store's address can be
+/// reused by the next one opened in this process, so a bare pointer would
+/// wrongly mark a reopened data directory as already resumed.
+type Resumed = Vec<std::sync::Weak<Mutex<luuna_storage::Store>>>;
+fn resumed() -> &'static Mutex<Resumed> {
+    static RESUMED: OnceLock<Mutex<Resumed>> = OnceLock::new();
     RESUMED.get_or_init(Default::default)
+}
+/// Mark this store resumed; false when it already was.
+fn first_resume(state: &AppState) -> bool {
+    let Ok(mut set) = resumed().lock() else {
+        return false;
+    };
+    set.retain(|weak| weak.strong_count() > 0);
+    let current = std::sync::Arc::downgrade(&state.store);
+    if set.iter().any(|weak| weak.ptr_eq(&current)) {
+        return false;
+    }
+    set.push(current);
+    true
 }
 fn identity(state: &AppState) -> usize {
     std::sync::Arc::as_ptr(&state.store) as usize
@@ -72,11 +89,7 @@ pub fn resume_on_start(state: &AppState) {
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
-    if !resumed()
-        .lock()
-        .map(|mut set| set.insert(identity(state)))
-        .unwrap_or(false)
-    {
+    if !first_resume(state) {
         return;
     }
     let Ok(store) = state.store.lock() else {
