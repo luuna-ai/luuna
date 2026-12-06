@@ -48,3 +48,16 @@ But a person, or a script on the developer's machine, still has to connect them.
 - Everything the loop does is an event with a reason, auditable with `lu run audit` and the project event log.
 - Merging stays human, so a wrong fix costs a closed pull request, not a broken main branch. The watch restart after merge is what closes the loop.
 - The loop is only as good as the gates it calls. The dogfood tickets of 2026-12-06 (luuna-26b9, luuna-ac47, luuna-15d2, luuna-8fca, luuna-1e92, luuna-3f04) are prerequisites for it to run unattended.
+
+## Amendment (2026-12-06): the personal manager agent, and liquid rules
+
+The owner clarified the roles.
+
+- **Each project drives itself.** The steward of points 2 and 3 is runtime code in every project. It scouts, approves under the standing policy, runs hands-off and publishes. It stops for a person only on work it has labelled `needs-human`, and that label should be rare.
+- **One manager agent oversees every project.** The owner's durable assistant (the app agent host of [ADR 0102](0102-app-agent-host.md), first used by Daily Workspace) is a manager, not a developer. It knows every registered project's state: tickets, runs, steward decisions, `needs-human` items and open pull requests. It answers the owner's questions by routing each one to the right project, run or ticket. It prompts the owner through what needs them, and it turns the owner's instructions into actions. It never writes code, and it is never the steward.
+- **No hard limits; every rule is a setting.** The policy, the autonomy setting and the manifest checks are all settings. The owner changes them by telling the manager.
+  - The manager drafts the change.
+  - The change takes effect when the owner confirms the exact diff and hash in Daily Workspace or the Luuna desktop.
+  - The confirm step is enforced by the application, not by the model. The manager's app profile may propose changes to authority (policy, autonomy, approving a refused plan) but may not apply them. It may do everything else directly: read status, explain, start a scout, pause or resume the loop.
+
+  The assistant reads untrusted text (ticket bodies, logs, pull request comments). This one boundary keeps an injected instruction from becoming the owner's decision, and it is the only boundary.

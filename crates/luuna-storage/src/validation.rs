@@ -361,7 +361,25 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let (mut next, mut status, mut reason) = if statuses.contains(&None) {
+        // Fail fast: candidate validation stops at the first failed required
+        // check, so the checks after it have no result. They were not run,
+        // which is never a pass; the failure is the verdict and names them.
+        let not_run: Vec<String> = required
+            .iter()
+            .zip(&statuses)
+            .filter(|(_, status)| status.is_none())
+            .map(|(recipe, _)| format!("{}/{}", recipe.repository_id, recipe.id))
+            .collect();
+        let failed_fast = statuses.contains(&Some(CheckStatus::Failed)) && !not_run.is_empty();
+        let failed_reason = if failed_fast {
+            format!(
+                "{failed_reason}; not run after the first failure: {}",
+                not_run.join(", ")
+            )
+        } else {
+            failed_reason
+        };
+        let (mut next, mut status, mut reason) = if statuses.contains(&None) && !failed_fast {
             (
                 RunState::Failed,
                 CandidateStatus::Failed,

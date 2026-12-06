@@ -18,3 +18,13 @@ After approval a developer still had to call implement, validate and publish by 
 
 - There are no manual calls between a hands-off approval and an open pull request. `crates/luuna-runtime/tests/hands_off.rs` covers three cases with the fixture Pi: zero-touch publication with a queued second workflow, resuming after a restart mid-validation, and repair after the base moved.
 - The approve-time warning when no baseline exists (part of luuna-503b) is not done. A hands-off workflow records the baseline refusal as its stop reason.
+
+## Amendment (2026-12-06): repairs first, and fail fast
+
+On 2026-12-06 the luuna project livelocked. The single writer slot was handed out first-come, so a candidate that needed a repair found it taken by a new plan, paused, and never finished.
+
+- **Writer slot priority.** A repair of an existing candidate (automatic, CI or manual) is served before any first implementation.
+- **A busy slot means waiting, not pausing.** An automatic repair whose repository writer slot is busy waits. It records `workflow.queued` once and never pauses.
+- **Repairs hold back new work.** While a project's waiting repairs are at or above the WIP cap, no new first implementation of that project starts. The cap is `LUUNA_REPAIR_WIP_CAP`: default 1, and 0 disables it. It moves into project settings with ticket e0251778.
+- **Candidate validation fails fast.** Required checks run cheapest first, by their last baseline duration, or else by a static order with full workspace suites last. Validation stops at the first failed check. Checks after it are recorded as not run (`candidate.checks_skipped`), never as passed. Baselines still run every check.
+- **The writer runs a preflight.** Before it finishes an attempt, the writer receives a preflight section listing the manifest's cheap required checks for what it touched (`crates/luuna-runtime/src/preflight.rs`): formatters, contracts and the touched crates' tests. It must run them and fix every failure. Validation stays the authority.

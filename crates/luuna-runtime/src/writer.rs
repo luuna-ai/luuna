@@ -1647,12 +1647,26 @@ async fn schedule_writer(
                 plan.budgets.max_attempts
             )));
         }
+        if repair_hash.is_none() {
+            repairs_first(&state, &store, &plan.project_id, &run.id)?;
+        }
         if store
             .active_worktree_leases()
             .map_err(internal)?
             .iter()
             .any(|l| l.project_id == plan.project_id && l.repository_id == task.repository_id)
         {
+            if let Some(hash) = &repair_hash {
+                // The repair is recorded as waiting, so no new first
+                // implementation takes the slot ahead of it (repairs first).
+                note_waiting_repair(
+                    &state,
+                    &run.id,
+                    &plan.project_id,
+                    hash,
+                    inline_cancel.is_none(),
+                );
+            }
             return Err(conflict(format!(
                 "repository {} already has an active writer; one writer per repository",
                 task.repository_id
@@ -2142,6 +2156,10 @@ fn clip_text(text: &str, max_bytes: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+/// An automatic repair whose repository writer slot is held by other work
+/// waits for it (recording `workflow.queued` once) instead of stopping: while
+/// it waits, no new first implementation of the project may start, so the
+/// slot comes to the repair next (repairs run before first implementations).
 pub(crate) async fn automatic_repair(
     state: AppState,
     id: String,
@@ -2150,20 +2168,148 @@ pub(crate) async fn automatic_repair(
     model: Option<String>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), ApiError> {
-    schedule_writer(
-        state,
-        id,
-        Implement {
-            task_id: None,
-            provider,
-            model,
-        },
-        Some(hash),
-        Some(cancel),
-        None,
-    )
-    .await
-    .map(|_| ())
+    let mut queued = false;
+    let result = loop {
+        let result = schedule_writer(
+            state.clone(),
+            id.clone(),
+            Implement {
+                task_id: None,
+                provider: provider.clone(),
+                model: model.clone(),
+            },
+            Some(hash.clone()),
+            Some(cancel.clone()),
+            None,
+        )
+        .await
+        .map(|_| ());
+        match result {
+            Err(error) if slot_busy(&error) && !*cancel.borrow() && !state.shutting_down() => {
+                if !queued {
+                    queued = true;
+                    if let Ok(mut store) = state.store.lock() {
+                        let _ = store.append_event(
+                            &id,
+                            "workflow.queued",
+                            json!({"reason": error.1, "candidate_hash": hash, "waiting_for": "repository writer slot; this repair runs before any new first implementation"}),
+                        );
+                    }
+                }
+                tokio::time::sleep(REPAIR_WAIT_TICK).await;
+            }
+            other => break other,
+        }
+    };
+    forget_waiting_repair(&state, &id);
+    result
+}
+
+const REPAIR_WAIT_TICK: Duration = Duration::from_millis(200);
+/// How long a manual or CI repair refused for a busy slot keeps holding new
+/// first implementations back without being retried.
+const REQUESTED_REPAIR_HOLD: Duration = Duration::from_secs(600);
+/// Environment setting: how many repairs waiting for a project's writer slot
+/// hold back every new first implementation of that project (default 1;
+/// 0 turns the hold off).
+pub(crate) const REPAIR_WIP_CAP_VAR: &str = "LUUNA_REPAIR_WIP_CAP";
+
+fn slot_busy(error: &ApiError) -> bool {
+    error.0 == StatusCode::CONFLICT && error.1.contains("one writer per repository")
+}
+
+struct WaitingRepair {
+    project_id: String,
+    candidate_hash: String,
+    /// None for an automatic repair, which is removed when it ends.
+    expires: Option<std::time::Instant>,
+}
+
+type WaitingRepairs = std::sync::Mutex<BTreeMap<(usize, String), WaitingRepair>>;
+fn waiting_repairs() -> &'static WaitingRepairs {
+    static WAITING: std::sync::OnceLock<WaitingRepairs> = std::sync::OnceLock::new();
+    WAITING.get_or_init(Default::default)
+}
+
+fn store_identity(state: &AppState) -> usize {
+    std::sync::Arc::as_ptr(&state.store) as usize
+}
+
+fn note_waiting_repair(
+    state: &AppState,
+    run_id: &str,
+    project_id: &str,
+    hash: &str,
+    requested: bool,
+) {
+    if let Ok(mut waiting) = waiting_repairs().lock() {
+        waiting.insert(
+            (store_identity(state), run_id.to_owned()),
+            WaitingRepair {
+                project_id: project_id.to_owned(),
+                candidate_hash: hash.to_owned(),
+                expires: requested.then(|| std::time::Instant::now() + REQUESTED_REPAIR_HOLD),
+            },
+        );
+    }
+}
+
+fn forget_waiting_repair(state: &AppState, run_id: &str) {
+    if let Ok(mut waiting) = waiting_repairs().lock() {
+        waiting.remove(&(store_identity(state), run_id.to_owned()));
+    }
+}
+
+/// The WIP cap from [`REPAIR_WIP_CAP_VAR`].
+pub(crate) fn repair_wip_cap() -> usize {
+    std::env::var(REPAIR_WIP_CAP_VAR)
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(1)
+}
+
+/// Refuses a first implementation while repairs of the project's existing
+/// candidates wait for a writer slot (at or above the WIP cap). The refusal
+/// names the writer slot, so a hands-off driver queues and waits for it.
+pub(crate) fn repairs_first(
+    state: &AppState,
+    store: &luuna_storage::Store,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), ApiError> {
+    let cap = repair_wip_cap();
+    if cap == 0 {
+        return Ok(());
+    }
+    let identity = store_identity(state);
+    let now = std::time::Instant::now();
+    let Ok(mut waiting) = waiting_repairs().lock() else {
+        return Ok(());
+    };
+    // A requested repair's hold lapses; one whose candidate moved on is spent.
+    waiting.retain(|(owner, waiting_run), repair| {
+        *owner != identity
+            || (repair.expires.is_none_or(|at| at > now)
+                && store
+                    .current_candidate(waiting_run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.candidate.hash == repair.candidate_hash))
+    });
+    let held: Vec<&String> = waiting
+        .iter()
+        .filter(|((owner, waiting_run), repair)| {
+            *owner == identity && repair.project_id == project_id && waiting_run != run_id
+        })
+        .map(|((_, waiting_run), _)| waiting_run)
+        .collect();
+    if held.len() >= cap {
+        return Err(conflict(format!(
+            "project {project_id} has {} candidate repair(s) waiting for a writer slot (WIP cap {cap}, {REPAIR_WIP_CAP_VAR}); repairs run before new first implementations, so this one waits; one writer per repository",
+            held.len()
+        )));
+    }
+    Ok(())
 }
 
 /// Every Pi event is persisted, with long strings truncated: the worktree and
@@ -2864,6 +3010,17 @@ fn writer_system_prompt(job: &WriterJob, worktree: &FsPath) -> String {
     if let Some(role) = job.task.role().filter(|role| role.is_advisory()) {
         return advisory_system_prompt(job, worktree, role);
     }
+    let role_contract = format!(
+        "{}{}",
+        testing_setup_section(job)
+            .map(|section| format!("{section}\n"))
+            .unwrap_or_default(),
+        crate::preflight::preflight_section(
+            &job.plan.required_checks,
+            &job.task.repository_id,
+            &job.task.paths
+        )
+    );
     let base = job
         .plan
         .base_commits
@@ -2904,9 +3061,7 @@ fn writer_system_prompt(job: &WriterJob, worktree: &FsPath) -> String {
         paths = job.task.paths.join(", "),
         operations = operations.join(", "),
         criteria = job.task.acceptance_criteria.join(" | "),
-        role_contract = testing_setup_section(job)
-            .map(|section| format!("{section}\n"))
-            .unwrap_or_default(),
+        role_contract = role_contract,
         dependencies = job
             .graph
             .as_ref()
