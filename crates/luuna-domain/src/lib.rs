@@ -5,11 +5,13 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+mod approval_policy;
 mod baseline;
 mod project;
 mod store_mode;
 mod validation;
 mod writer;
+pub use approval_policy::*;
 pub use baseline::*;
 pub use project::*;
 pub use store_mode::*;
@@ -1040,6 +1042,19 @@ pub struct Approval {
     pub approved_by: String,
     pub approved_at: String,
     pub permissions: Permissions,
+    /// `policy` when a standing approval policy recorded it (ADR 0103);
+    /// absent on a person's approval, so earlier records read unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_kind: Option<ApproverKind>,
+    /// The project whose policy approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
+    /// The exact policy hash the plan was judged against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+    /// Every rule's result for this exact plan revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<PolicyRuleResult>,
 }
 
 impl Approval {
@@ -1483,6 +1498,10 @@ mod tests {
             approved_by: "human".into(),
             approved_at: "2026-10-16T00:00:00Z".into(),
             permissions: plan.permissions.clone(),
+            approver_kind: None,
+            policy_id: None,
+            policy_hash: None,
+            rules: Vec::new(),
         }
     }
     #[test]

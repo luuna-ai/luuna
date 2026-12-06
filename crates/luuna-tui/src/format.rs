@@ -1698,6 +1698,101 @@ fn format_exploration(view: &J) -> String {
     lines.join("\n")
 }
 
+/// Each policy rule on its own line, or nothing when there are none.
+fn policy_rules(rules: &J) -> String {
+    let J::Arr(rules) = rules else {
+        return String::new();
+    };
+    rules
+        .iter()
+        .map(|rule| {
+            format!(
+                "\n  {} {}: {}",
+                if o(rule, "passed").truthy() {
+                    "pass"
+                } else {
+                    "FAIL"
+                },
+                s(o(rule, "rule")),
+                or(o(rule, "detail"), "")
+            )
+        })
+        .collect()
+}
+
+/// A scouting run (ADR 0103): state, scouts, the proposed plan and any policy approval.
+fn format_scouting(v: &J) -> String {
+    let mut lines = vec![format!(
+        "Scouting {} for ticket {}: {}",
+        s(o(v, "id")),
+        s(o(v, "ticket_id")),
+        s(o(v, "state"))
+    )];
+    if let J::Arr(scouts) = o(v, "scouts") {
+        for scout in scouts {
+            lines.push(format!(
+                "  {}  {}{}",
+                s(o(scout, "area")),
+                s(o(scout, "state")),
+                if o(scout, "result_hash").truthy() {
+                    format!("  {}", s(o(scout, "result_hash")))
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    let usage = o(v, "usage");
+    if !usage.nullish() {
+        lines.push(format!(
+            "usage: ${} · {} tokens",
+            or(o(usage, "cost_usd"), "0"),
+            or(o(usage, "tokens"), "0")
+        ));
+    }
+    if o(v, "plan_id").truthy() {
+        lines.push(format!(
+            "proposed plan: {} ({})",
+            s(o(v, "plan_id")),
+            or(o(v, "plan_hash"), "?")
+        ));
+    }
+    let approval = o(v, "approval");
+    if approval.truthy() {
+        lines.push(
+            format!(
+                "approved by {} (policy {}, hash {}); hands-off enabled",
+                s(o(approval, "approved_by")),
+                s(o(approval, "policy_id")),
+                s(o(approval, "policy_hash"))
+            ) + &policy_rules(o(approval, "rules")),
+        );
+    } else if o(v, "state").as_str() == Some("settled") && o(v, "plan_id").truthy() {
+        lines.push("not approved by policy; review and approve the plan yourself.".into());
+    }
+    if o(v, "error").truthy() {
+        lines.push(format!("error: {}", s(o(v, "error"))));
+    }
+    lines.join("\n")
+}
+
+/// A project's approval policy view: its revision and hash, then the policy document.
+fn format_approval_policy(v: &J) -> String {
+    let policy = o(v, "policy");
+    if policy.nullish() {
+        return format!(
+            "No approval policy (revision {}).",
+            or(o(v, "revision"), "0")
+        );
+    }
+    format!(
+        "Approval policy r{} {}\n{}",
+        s(o(v, "revision")),
+        or(o(v, "hash"), ""),
+        policy.stringify_pretty().unwrap_or_default()
+    )
+}
+
 /// Renders one command result for a terminal; `id` is the catalog id; `colour` paints the tones.
 pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
     if value.nullish() {
@@ -1909,6 +2004,24 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
                 run_line(f(v, "run")?, colour)?
             )
         }
+        "plans.approve_by_policy" => {
+            let approval = f(v, "approval")?;
+            let mut text = format!(
+                "Approved plan {} r{} by {} (policy {}, hash {})",
+                sid(f(approval, "plan_id")?),
+                s(f(approval, "plan_revision")?),
+                s(f(approval, "approved_by")?),
+                or(o(approval, "policy_hash"), "?"),
+                s(f(approval, "plan_hash")?)
+            );
+            text.push_str(&policy_rules(o(approval, "rules")));
+            if !o(v, "run").nullish() {
+                text.push_str(&format!("\nworkflow run: {}", run_line(f(v, "run")?, colour)?));
+            }
+            text
+        }
+        "scouting.start" | "scouting.show" | "scouting.cancel" => format_scouting(v),
+        "approval_policy.show" | "approval_policy.set" => format_approval_policy(v),
         "runs.stream" => format!("Followed {}: {} event(s), last sequence {}, run {}.", sid(f(v, "run_id")?), s(f(v, "events_followed")?), s(f(v, "last_sequence")?), s(f(v, "state")?)),
         "runs.candidate" => format_candidate(v, colour)?,
         "runs.diff" => {

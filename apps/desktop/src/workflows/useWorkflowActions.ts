@@ -121,6 +121,25 @@ export function useWorkflowActions({ client, projectId, repositoryId, settings, 
     reconcile: (ticket) => guarded("Ticket reconciliation", async (signal) => { await client!.reconcileTicket(ticket.id, ticket.revision, signal); }),
     plan,
     approve,
+    // The project's standing policy decides; a refusal names the rules that failed (ADR 0103).
+    approveByPolicy: (plan) => guarded("Approval by policy", async (signal) => { if (client) await client.approvePlanByPolicy(plan.id, signal); }),
+    scouting: {
+      start: async (ticket) => {
+        if (!client) throw new Error("Connect to the runtime to scout a plan.");
+        const run = await client.startScouting(ticket.id, { key: `scout-${ticket.id}-r${ticket.revision}-${Date.now().toString(36)}`, ...model() });
+        return run;
+      },
+      show: async (id) => {
+        if (!client) throw new Error("Connect to the runtime to show scouting.");
+        const run = await client.getScouting(id);
+        if (run.state === "settled") { reload(); onChanged(); }
+        return run;
+      },
+      cancel: async (id) => {
+        if (!client) throw new Error("Connect to the runtime to cancel scouting.");
+        return client.cancelScouting(id);
+      },
+    },
     update: (ticket, request) => guarded("Ticket edit", async (signal) => { if (client) await client.updateTicket(ticket.id, request, signal); }),
     // At the revision shown; the reason only when one was typed (ADR 0082).
     close: (ticket, reason) => guarded("Ticket closing", async (signal) => { if (client) await client.closeTicket(ticket.id, { expected_revision: ticket.revision, ...(reason ? { reason } : {}) }, signal); }),

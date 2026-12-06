@@ -1259,6 +1259,90 @@ export interface Approval {
   approved_by: string;
   approved_at: string;
   permissions: { repositories: Record<string, string[]>; operations: Operation[] };
+  /** Who approved: a developer, or a standing approval policy (ADR 0103). */
+  approver_kind?: "human" | "policy";
+  /** The exact policy that approved, when `approver_kind` is "policy". */
+  policy_hash?: string;
+  /** Each policy rule's outcome, when a policy approved. */
+  rules?: PolicyRuleResult[];
+}
+
+export interface PolicyRuleResult {
+  rule: string;
+  passed: boolean;
+  detail: string;
+}
+
+export type ScoutingState = "queued" | "running" | "settled" | "failed" | "cancelled" | "conflict";
+
+/** A ticket-scoped scouting run that proposes the next plan revision (ADR 0103). */
+export interface ScoutingRun {
+  id: string;
+  ticket_id: string;
+  project_id: string;
+  ticket_revision: number;
+  state: ScoutingState;
+  scouts: { area: string; state: string; result_hash?: string }[];
+  plan_id?: string;
+  plan_hash?: string;
+  /** Present when the project's standing approval policy approved the proposed plan. */
+  approval?: { approved_by: string; policy_id: string; policy_hash: string; rules: PolicyRuleResult[] };
+  error?: string;
+  usage: { cost_usd: number; tokens: number };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StartScoutingRequest {
+  /** Idempotency key: the same key returns the same scouting run. */
+  key: string;
+  /** Scouts to run, 1 to 4 (default 3). */
+  scouts?: number;
+  /** Cost cap in US dollars, at most 15. */
+  cost_usd?: number;
+  timeout_seconds?: number;
+  provider?: string;
+  model?: string;
+}
+
+export type ApprovalPolicyForbid = "dependencies" | "lockfiles" | "migrations" | "ci" | "secrets";
+
+/** A project's standing approval policy (schemas/approval-policy.schema.json). */
+export interface ApprovalPolicy {
+  schema: "luuna-approval-policy/1";
+  repositories: string[];
+  allowed_paths: string[];
+  forbidden_paths: string[];
+  max_cost_usd: number;
+  max_attempts: number;
+  max_workers: number;
+  max_repairs: number;
+  forbid: ApprovalPolicyForbid[];
+  require_passing_baseline: boolean;
+  /** RFC 3339; the policy approves nothing after this instant. */
+  expires_at: string;
+}
+
+export interface ApprovalPolicyView {
+  revision: number;
+  hash?: string;
+  policy: ApprovalPolicy | null;
+}
+
+export interface SetApprovalPolicyRequest {
+  expected_revision: number;
+  /** The developer's own name, typed to acknowledge the policy; never an agent or policy identity. */
+  acknowledged_by: string;
+  /** `null` removes the policy. */
+  policy: ApprovalPolicy | null;
+}
+
+/** Why an acknowledgement name is refused, or null when the runtime would accept it. */
+export function approvalPolicyAcknowledgementProblem(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return "Type your name to acknowledge the approval policy.";
+  if (/^(agent|policy):/i.test(trimmed)) return "Only a person can acknowledge an approval policy; agent: and policy: identities are refused.";
+  return null;
 }
 
 export interface ApprovePlanRequest {
@@ -2318,6 +2402,38 @@ export class LuunaClient {
   approvePlan(id: string, request: ApprovePlanRequest, signal?: AbortSignal): Promise<PlanApproved> {
     if (!request.plan_hash.startsWith("sha256:")) throw new Error("Approve the plan by its exact hash.");
     return this.request(`/plans/${encodeURIComponent(id)}/approvals`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+
+  /** Asks the project's standing approval policy to approve this plan; the result is an ordinary approval by "policy:<hash>" or a refusal naming the failed rules. */
+  approvePlanByPolicy(planId: string, signal?: AbortSignal): Promise<PlanApproved> {
+    return this.request(`/plans/${encodeURIComponent(planId)}/approvals/policy`, { method: "POST", body: "{}", signal });
+  }
+
+  /** Starts (or, for the same key, returns) a scouting run that proposes the ticket's next plan revision. */
+  startScouting(ticketId: string, request: StartScoutingRequest, signal?: AbortSignal): Promise<ScoutingRun> {
+    if (!validIdempotencyKey(request.key)) throw new Error("An idempotency key is 1 to 128 visible ASCII characters.");
+    if (request.scouts !== undefined && (!Number.isInteger(request.scouts) || request.scouts < 1 || request.scouts > 4)) throw new Error("Scouting runs 1 to 4 scouts.");
+    if (request.cost_usd !== undefined && !(request.cost_usd >= 0 && request.cost_usd <= 15)) throw new Error("A scouting cost cap is at most 15 US dollars.");
+    return this.request(`/tickets/${encodeURIComponent(ticketId)}/scouting`, { method: "POST", body: JSON.stringify(request), signal });
+  }
+
+  getScouting(id: string, signal?: AbortSignal): Promise<ScoutingRun> {
+    return this.request(`/scouting/${encodeURIComponent(id)}`, { signal });
+  }
+
+  cancelScouting(id: string, signal?: AbortSignal): Promise<ScoutingRun> {
+    return this.request(`/scouting/${encodeURIComponent(id)}/cancel`, { method: "POST", signal });
+  }
+
+  getApprovalPolicy(projectId: string, signal?: AbortSignal): Promise<ApprovalPolicyView> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/approval-policy`, { signal });
+  }
+
+  /** Replaces (or with `policy: null` removes) the standing approval policy at the expected revision. */
+  setApprovalPolicy(projectId: string, request: SetApprovalPolicyRequest, signal?: AbortSignal): Promise<ApprovalPolicyView> {
+    const problem = approvalPolicyAcknowledgementProblem(request.acknowledged_by);
+    if (problem) throw new Error(problem);
+    return this.request(`/projects/${encodeURIComponent(projectId)}/approval-policy`, { method: "PUT", body: JSON.stringify({ ...request, acknowledged_by: request.acknowledged_by.trim() }), signal });
   }
 
   /** Schedules the approved workflow's writer; the runtime revalidates everything before it starts. */

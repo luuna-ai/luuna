@@ -1,6 +1,6 @@
 # ADR 0103: A scout swarm proposes a ticket's plan; a standing approval is a hashed human policy
 
-Date: 2026-12-06. Status: accepted (the owner accepted it on 2026-12-06; not yet implemented). Takes up runtime ticket `978b30c0` (Missions `luuna-ac3a`). Builds on exploration ([ADR 0088](0088-lu-explore.md)), the advisory roles `repository_lead` and `project_orchestrator` with `derived_from`, hash-bound plan approval, bounded repair and publication. Keeps "the developer controls merging; no automatic merge in v1".
+Date: 2026-12-06. Status: accepted (the owner accepted it on 2026-12-06); implemented 2026-12-06 (`scout_session.rs`, `approval_policy.rs`). The plan revision's own provenance field is not added yet (luuna-f642); provenance is the plan's idempotency key `scouting:<id>` and the `scouting.plan_proposed` event. Takes up runtime ticket `978b30c0` (Missions `luuna-ac3a`). Builds on exploration ([ADR 0088](0088-lu-explore.md)), the advisory roles `repository_lead` and `project_orchestrator` with `derived_from`, hash-bound plan approval, bounded repair and publication. Keeps "the developer controls merging; no automatic merge in v1".
 
 ## Context
 

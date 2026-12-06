@@ -17,7 +17,7 @@ use std::{
 
 /// The column that names the owner of each row: every fixture id of project
 /// `p` starts with `p`.
-const OWNERS: [(&str, &str); 27] = [
+const OWNERS: [(&str, &str); 28] = [
     ("approvals", "id"),
     ("attempts", "id"),
     ("baselines", "id"),
@@ -35,6 +35,7 @@ const OWNERS: [(&str, &str); 27] = [
     ("plan_requests", "ticket_id"),
     ("plan_revisions", "id"),
     ("project_events", "project_id"),
+    ("approval_policies", "project_id"),
     ("projects", "id"),
     ("publication_intents", "key"),
     ("publications", "run_id"),
@@ -85,6 +86,7 @@ INSERT INTO component_projects(project_id,state,updated_at) VALUES ('{p}','enabl
 INSERT INTO component_operations(project_id,operation_key,kind,request_hash,record_id,created_at) VALUES ('{p}','key','memory.create','rh','record','2026-12-01T00:00:00.000Z');
 INSERT INTO component_memories(id,project_id,scope,source_id,domain,created_at) VALUES ('{p}-memory','{p}','project','source','domain','2026-12-01T00:00:00.000Z');
 INSERT INTO memory_retention(project_id,policy,updated_at) VALUES ('{p}','{}','2026-12-01T00:00:00.000Z');
+INSERT INTO approval_policies(project_id,revision,hash,payload,created_at) VALUES ('{p}',1,NULL,'{}','2026-12-01T00:00:00.000Z');
 "#;
 
 fn observation(path: &Path) -> RepositoryObservation {

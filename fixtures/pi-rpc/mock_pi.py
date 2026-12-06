@@ -327,6 +327,53 @@ def run_explorer(request_id, kind, message):
     send({"type": "agent_settled", "aborted": False})
 
 
+def run_scout(request_id, kind, message):
+    """Read-only scout fixture (ADR 0103). The working directory holds one
+    folder per ticket repository; the scenario of each area comes from the
+    first `<repository>/scout-fixture.json` (area to scenario, `*` for every
+    other area; default `scout_valid`), which the test commits."""
+    payload = json.loads(message)
+    area = payload.get("area", "")
+    repositories = [r.get("repository_id", "") for r in payload.get("repositories", [])]
+    scenarios = {}
+    for repository in repositories:
+        path = os.path.join(repository, "scout-fixture.json")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                scenarios = json.load(handle)
+            break
+    scenario = scenarios.get(area, scenarios.get("*", "scout_valid"))
+    send({"type": "response", "id": request_id, "command": kind,
+          "success": True, "data": {"disposition": "started"}})
+    send({"type": "agent_start"})
+    repository = repositories[0] if repositories else "app"
+    send({"type": "tool_execution_start", "toolCallId": "scout-read", "toolName": "read",
+          "args": {"path": repository + "/src/main.py"}})
+    send({"type": "tool_execution_end", "toolCallId": "scout-read", "toolName": "read",
+          "result": {"content": [{"type": "text", "text": "fixture-file-contents"}]}, "isError": False})
+    if scenario.startswith("scout_hold_"):
+        time.sleep(float(scenario[len("scout_hold_"):]))
+    spent = usage(5.0 if scenario == "scout_expensive" else 0.0005)
+    result = {"schema": "luuna-scout-result/1", "area": area,
+              "summary": f"synthetic {area} scouting of {repository}",
+              "evidence": [{"kind": "file", "ref": repository + "/src/main.py:1"},
+                           {"kind": "atlas", "ref": "mx-000000"}],
+              "proposal": {"paths": [repository + "/src"],
+                           "criteria": ["src/main.py still runs"],
+                           "risks": ["the greeting changes"],
+                           "checks": ["unit"]}}
+    if area == "tests-checks":
+        result["proposal"]["paths"].append(repository + "/tests")
+    text = "Scout result:\n" + json.dumps(result)
+    if scenario == "scout_invalid":
+        text = "The ticket looks fine."
+    output = {"role": "assistant", "stopReason": "stop", "usage": spent,
+              "content": [{"type": "text", "text": text}]}
+    send({"type": "message_end", "message": output})
+    send({"type": "agent_end", "messages": [output], "willRetry": False})
+    send({"type": "agent_settled", "aborted": False})
+
+
 def run_writer(request_id, kind, scenario, prompt):
     """Synthetic writer behaviour inside the cwd the runtime assigned."""
     if scenario == "component_context":
@@ -543,6 +590,8 @@ for line in sys.stdin:
         run_reviewer(request_id, kind, command.get("message", "{}"))
     elif kind == "prompt" and "luuna explorer session" in (flag("--system-prompt") or "").lower():
         run_explorer(request_id, kind, command.get("message", "{}"))
+    elif kind == "prompt" and "luuna scout session" in (flag("--system-prompt") or "").lower():
+        run_scout(request_id, kind, command.get("message", "{}"))
     elif kind == "prompt" and writer_scenario() is not None:
         run_writer(request_id, kind, writer_scenario(), command.get("message", ""))
     elif kind == "prompt":

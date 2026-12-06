@@ -8,6 +8,8 @@ import { EMPTY_CHECK_ROW, setupChecksFromRows, stateText } from "./model";
 import type { CheckRow } from "./model";
 import type { RunSnapshot } from "./read";
 import { PlanReview } from "./PlanReview";
+import { ScoutPanel } from "./Scouting";
+import type { ScoutingActions } from "./Scouting";
 import { TicketEditor } from "./TicketEditor";
 import { TicketStatusControl } from "./TicketStatus";
 import { SetupChecksEditor } from "./SetupChecksEditor";
@@ -25,6 +27,10 @@ export interface TicketActions {
   /** Pre-fills the next plan's tasks from an advisory task's proposal, each deriving from it (ADR 0023). */
   derive?: (task: TaskRecord) => void;
   approve: (plan: PlanRevision) => void;
+  /** Asks the project's standing approval policy to approve this plan (ADR 0103). */
+  approveByPolicy?: (plan: PlanRevision) => void;
+  /** Scouting proposes the ticket's next plan revision (ADR 0103). */
+  scouting?: ScoutingActions;
   /** With `taskId`, resumes that failed, blocked or interrupted task of a settled graph under the original approval. */
   implement: (run: RunRecord, taskId?: string) => void;
   cancel: (run: RunRecord) => void;
@@ -110,7 +116,8 @@ export function TicketCard({ ticket, source, revisions, snapshots, diffs, attemp
     {supersedes && latest && <Checkbox className="plan-supersede" label={`Plan r${latest.revision + 1} anyway: ${supersedes}`} checked={acknowledged === supersedes} disabled={offline} onChange={(event) => setAcknowledged(event.target.checked ? supersedes : "")} />}
     {writerActive && latest && <Alert tone="active" announce="status" className="writer-status">The runtime is running the scoped writer for plan r{latest.revision}. Closing this view does not cancel the workflow.</Alert>}
     <TicketUsage ticket={ticket} />
-    {latest && <PlanReview key={latest.hash} plan={latest} canApprove={run?.state === "plan_ready" && !reconcile} busy={busy} onApprove={() => actions.approve(latest)} />}
+    {actions.scouting && <ScoutPanel ticket={ticket} actions={actions.scouting} disabled={offline || writerActive} />}
+    {latest && <PlanReview key={latest.hash} plan={latest} canApprove={run?.state === "plan_ready" && !reconcile} busy={busy} onApprove={() => actions.approve(latest)} onApproveByPolicy={actions.approveByPolicy ? () => actions.approveByPolicy?.(latest) : undefined} />}
     {latest && <PlanMeta plan={latest} earlier={revisions.slice(0, -1)} />}
     {run && reason && <ReasonNote tone={runTone[run.state]} reason={reason} next={step} />}
     {run && <RunEvidence run={run} plan={latest} snapshot={snapshot} attempts={attempts[run.id]} tasks={tasks[run.id]} busy={busy} connected={connected} blocked={blocker !== ""} reconcile={reconcile} actions={actions} />}

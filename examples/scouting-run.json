@@ -1,0 +1,48 @@
+{
+  "id": "scouting-example",
+  "ticket_id": "ticket-example",
+  "project_id": "project-example",
+  "ticket_revision": 2,
+  "state": "settled",
+  "scouts": [
+    {
+      "area": "runtime",
+      "state": "finished",
+      "result_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "area": "tests",
+      "state": "finished",
+      "result_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "area": "docs",
+      "state": "failed"
+    }
+  ],
+  "plan_id": "plan-example",
+  "plan_hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "approval": {
+    "approved_by": "policy:444444444444",
+    "policy_id": "policy-example",
+    "policy_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+    "rules": [
+      {
+        "rule": "allowed_paths",
+        "passed": true,
+        "detail": "all writer paths match src/**"
+      },
+      {
+        "rule": "max_cost_usd",
+        "passed": true,
+        "detail": "4.00 <= 5.00"
+      }
+    ]
+  },
+  "usage": {
+    "cost_usd": 0.42,
+    "tokens": 51234
+  },
+  "created_at": "2026-12-06T12:00:00Z",
+  "updated_at": "2026-12-06T12:04:00Z"
+}

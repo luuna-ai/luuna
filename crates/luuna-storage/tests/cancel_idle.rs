@@ -15,6 +15,10 @@ fn approval(plan: &PlanRevision) -> Approval {
         approved_by: "human".into(),
         approved_at: "2026-10-16T00:00:00Z".into(),
         permissions: plan.permissions.clone(),
+        approver_kind: None,
+        policy_id: None,
+        policy_hash: None,
+        rules: Vec::new(),
     }
 }
 fn plan_ready(store: &mut Store, id: &str) -> RunRecord {

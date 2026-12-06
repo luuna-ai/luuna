@@ -778,6 +778,65 @@ pub(crate) async fn probe_fingerprint(
     Executor::combine_fingerprints(&parts)
 }
 
+/// Whether the checkout a baseline runs in is still the commit it started at:
+/// HEAD unmoved, no tracked change outside `.luuna/` and the same repository
+/// identity. `Err` names what changed; `Ok` carries untracked paths, which a
+/// check's own build output and reports create and which do not change the
+/// recorded commit or tree. The checkout is only read (luuna-3cad).
+async fn changed_checkout(
+    state: &AppState,
+    job: &BaselineJob,
+    root: &std::path::Path,
+    head: &str,
+) -> Result<Option<DirtyState>, String> {
+    const RERUN: &str = "start the baseline again once nothing edits the checkout; while it has changes outside .luuna/, the baseline runs in a temporary Luuna-owned worktree instead";
+    let after =
+        state.git.inspect(root).await.map_err(|error| {
+            format!("repository could not be re-inspected after a check: {error}")
+        })?;
+    // HEAD must still be where the checks started. That is the recorded
+    // commit, or a descendant of it by store commits only (ADR 0077
+    // amendment); any move while checks ran fails.
+    if after.head_commit != head {
+        return Err(format!(
+            "HEAD moved from {head} to {} while checks ran; {RERUN}",
+            after.head_commit
+        ));
+    }
+    // `.luuna/` changes made while checks ran leave the code as it was
+    // (ADR 0079).
+    let code = if after.dirty.is_clean() {
+        after.dirty.clone()
+    } else {
+        state.git.code_changes(root).await.map_err(|error| {
+            format!("repository could not be re-inspected after a check: {error}")
+        })?
+    };
+    if code.staged + code.unstaged + code.conflicted > 0 {
+        return Err(format!(
+            "tracked files were modified while checks ran: {} staged, {} unstaged and {} conflicted paths ({}); {RERUN}",
+            code.staged,
+            code.unstaged,
+            code.conflicted,
+            named_paths(&code)
+        ));
+    }
+    if let Err(error) = job
+        .registration
+        .observation
+        .identity
+        .matches(&after.identity)
+    {
+        return Err(crate::projects::identity_changed(
+            &job.manifest.manifest.id,
+            &job.registration.repository_id,
+            error,
+        )
+        .1);
+    }
+    Ok((code.untracked > 0).then_some(code))
+}
+
 async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Receiver<bool>) {
     let run_id = job.run_id.clone();
     let fail = |state: &AppState, reason: String, baseline_status: Option<BaselineStatus>| {
@@ -1069,6 +1128,8 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
 
     let mut results: Vec<CheckResult> = Vec::new();
     let mut cancelled = false;
+    let mut checkout_drift: Option<String> = None;
+    let mut checkout_untracked: Option<DirtyState> = None;
     for recipe in &job.recipes {
         if *cancel.borrow() {
             cancelled = true;
@@ -1167,6 +1228,18 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             cancelled = true;
             break;
         }
+        // A checkout baseline re-inspects the checkout after every recipe:
+        // an edit or a moved HEAD while checks ran means the rest would test
+        // code that is not the recorded commit, so none of them runs.
+        if worktree.is_none() {
+            match changed_checkout(&state, &job, &root, &head).await {
+                Ok(untracked) => checkout_untracked = untracked,
+                Err(reason) => {
+                    checkout_drift = Some(reason);
+                    break;
+                }
+            }
+        }
     }
     let required_results: Vec<CheckResult> = results
         .iter()
@@ -1190,69 +1263,20 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
         if drift.is_some() {
             status = BaselineStatus::Failed;
         }
+    } else if checkout_drift.is_some() {
+        // The checkout changed while checks ran in it: whatever the checks
+        // reported, they did not test the recorded commit (luuna-3cad).
+        drift = checkout_drift;
+        status = BaselineStatus::Failed;
     } else if status == BaselineStatus::Passed {
-        match state.git.inspect(&root).await {
-            Ok(after) => {
-                // `.luuna/` changes made while checks ran leave the code as
-                // it was (ADR 0079); a moved HEAD never does.
-                let code = if after.dirty.is_clean() {
-                    Ok(after.dirty.clone())
-                } else {
-                    state.git.code_changes(&root).await
-                };
-                // HEAD must still be where the checks started. That is the
-                // recorded commit, or a descendant of it by store commits
-                // only (ADR 0077 amendment); any move while checks ran fails.
-                if after.head_commit != head {
-                    drift = Some(format!(
-                        "HEAD moved from {head} to {} while checks ran",
-                        after.head_commit
-                    ));
-                } else if let Err(error) = &code {
-                    drift = Some(format!(
-                        "repository could not be re-inspected after the checks: {error}"
-                    ));
-                } else if let Some(dirty) = code
-                    .as_ref()
-                    .ok()
-                    .filter(|d| d.staged + d.unstaged + d.conflicted > 0)
-                {
-                    drift = Some(format!(
-                        "tracked files were modified while checks ran: {} staged, {} unstaged and {} conflicted paths",
-                        dirty.staged, dirty.unstaged, dirty.conflicted
-                    ));
-                } else if let Err(error) = job
-                    .registration
-                    .observation
-                    .identity
-                    .matches(&after.identity)
-                {
-                    drift = Some(
-                        crate::projects::identity_changed(
-                            &job.manifest.manifest.id,
-                            &job.registration.repository_id,
-                            error,
-                        )
-                        .1,
-                    );
-                } else if after.dirty.untracked > 0 {
-                    // Build caches and reports are untracked by definition and do not
-                    // change the recorded commit or tree; they are recorded, not judged.
-                    let _ = state.event(
-                        &job.run_id,
-                        "checkout.untracked",
-                        json!({"untracked": after.dirty.untracked, "paths": after.dirty.paths, "truncated": after.dirty.truncated}),
-                    );
-                }
-            }
-            Err(error) => {
-                drift = Some(format!(
-                    "repository could not be re-inspected after the checks: {error}"
-                ));
-            }
-        }
-        if drift.is_some() {
-            status = BaselineStatus::Failed;
+        if let Some(untracked) = checkout_untracked {
+            // Build caches and reports are untracked by definition and do not
+            // change the recorded commit or tree; they are recorded, not judged.
+            let _ = state.event(
+                &job.run_id,
+                "checkout.untracked",
+                json!({"untracked": untracked.untracked, "paths": untracked.paths, "truncated": untracked.truncated}),
+            );
         }
     }
     let drifted = drift.is_some();

@@ -414,6 +414,12 @@ pub const GROUPS: &[Group] = &[
             rt("list", "plans"),
             rt("show", "show-plan"),
             rt("approve", "approve"),
+            rt("approve-policy", "approve-policy"),
+            rt("scout", "scout"),
+            rt("scouting", "scouting"),
+            rt("scouting-cancel", "scouting-cancel"),
+            rt("policy", "approval-policy"),
+            rt("set-policy", "set-approval-policy"),
         ],
     },
     Group {

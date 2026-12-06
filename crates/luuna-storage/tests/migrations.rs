@@ -151,6 +151,10 @@ fn approval(plan: &PlanRevision) -> Approval {
         approved_by: "human".into(),
         approved_at: "2026-10-17T00:00:00Z".into(),
         permissions: plan.permissions.clone(),
+        approver_kind: None,
+        policy_id: None,
+        policy_hash: None,
+        rules: Vec::new(),
     }
 }
 fn check_result(id: &str, run_id: &str, candidate_hash: &str, commit: &str) -> CheckResult {

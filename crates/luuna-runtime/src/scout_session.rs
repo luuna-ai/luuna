@@ -1,0 +1,1085 @@
+//! Ticket-scoped scouting (ADR 0103). `POST /api/v1/tickets/{id}/scouting`
+//! starts a run (`metadata.kind = "scouting"`) of up to four sandboxed,
+//! read-only Pi scouts, each on one slice of the ticket, through the
+//! explorer machinery of `explore_session` (`run_read_only`): the same scope
+//! guard, OS sandbox, per-session token bound, run-wide cost budget and
+//! accounting. Scouts read one Luuna-owned detached worktree per ticket
+//! repository at the observed HEAD, with every `.luuna/` entry but the
+//! allowed stores removed, and the ticket as assignment data. Each final
+//! message is checked against `luuna-scout-result/1` (`scout_schema`).
+//!
+//! When the scouts settle, the runtime opens the ticket's next plan revision
+//! through the ordinary plan-create handler (`writer::create_plan`), keyed by
+//! the run so a retry never opens a second one, and refuses with `conflict`
+//! when the ticket revision moved. The plan is then offered to the project's
+//! standing approval policy; nothing here approves anything itself.
+//!
+//! The file under `scouting/` is the authority for the run; SQLite holds
+//! its run record and events. A run the runtime no longer owns (a restart)
+//! fails closed as interrupted when it is next read.
+use crate::{
+    explore::now,
+    explore_schema::Usage,
+    explore_session::{run_read_only, ReadOnlySession, Stop},
+    internal, recover,
+    scout_schema::{
+        self as schema, Budgets, Document, ScoutRecord, AREAS, DEFAULT_COST_USD_MICROS,
+        DEFAULT_SCOUTS, DEFAULT_TIMEOUT_SECONDS, MAX_COST_USD_MICROS, MAX_SCOUTS,
+        MAX_TIMEOUT_SECONDS, MAX_TOKENS_PER_SCOUT,
+    },
+    ApiError, AppState,
+};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use luuna_domain::{Operation, RunState};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{atomic::AtomicU64, Arc},
+};
+use tokio::{sync::watch, task::JoinSet};
+
+fn unprocessable(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+}
+fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::CONFLICT, message.into())
+}
+fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "scouting run not found".into())
+}
+fn ticket_not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "ticket not found".into())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartScouting {
+    /// Repeating a start with the same key returns the run it made.
+    pub key: String,
+    pub scouts: Option<u32>,
+    pub cost_usd: Option<f64>,
+    pub timeout_seconds: Option<u64>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && !id.starts_with('.')
+}
+
+fn folder(state: &AppState) -> PathBuf {
+    state.config.data_dir.join("scouting")
+}
+
+/// Write the run's file under the store lock, replacing it atomically.
+fn save(state: &AppState, document: &mut Document) -> Result<(), String> {
+    document.updated_at = now();
+    let bytes = serde_json::to_vec_pretty(&*document).map_err(|e| e.to_string())?;
+    let _store = state.store.lock().map_err(|e| e.to_string())?;
+    let directory = folder(state);
+    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let path = directory.join(format!("{}.json", document.id));
+    let temporary = directory.join(format!(".{}.json.tmp", document.id));
+    std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&temporary, &path).map_err(|e| e.to_string())
+}
+
+fn persist(state: &AppState, document: &mut Document) {
+    if let Err(error) = save(state, document) {
+        eprintln!(
+            "luuna-runtime: cannot record scouting run {}: {error}",
+            document.id
+        );
+    }
+}
+
+fn load(state: &AppState, id: &str) -> Result<Option<Document>, ApiError> {
+    if !valid_id(id) {
+        return Ok(None);
+    }
+    let _store = state.store.lock().map_err(internal)?;
+    match std::fs::read(folder(state).join(format!("{id}.json"))) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(internal),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(internal(error)),
+    }
+}
+
+/// Every recorded scouting run.
+fn all(state: &AppState) -> Result<Vec<Document>, ApiError> {
+    let _store = state.store.lock().map_err(internal)?;
+    let entries = match std::fs::read_dir(folder(state)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(internal(error)),
+    };
+    let mut documents = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !name.ends_with(".json") {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(entry.path()) {
+            if let Ok(document) = serde_json::from_slice::<Document>(&bytes) {
+                documents.push(document);
+            }
+        }
+    }
+    Ok(documents)
+}
+
+fn owned(state: &AppState, id: &str) -> bool {
+    recover(&state.active).contains_key(id)
+}
+
+/// The run as clients see it. A run whose worker the runtime no longer owns
+/// (it stopped, crashed or restarted mid-run) fails closed as interrupted.
+fn current(state: &AppState, mut document: Document) -> Document {
+    if !document.terminal() && !owned(state, &document.id) {
+        for scout in &mut document.scouts {
+            if matches!(scout.state.as_str(), "pending" | "running") {
+                scout.state = "interrupted".into();
+            }
+        }
+        document.state = "failed".into();
+        document.error =
+            Some("interrupted: the runtime stopped while the scouting run was in progress".into());
+        persist(state, &mut document);
+        let _ = state.event(
+            &document.id,
+            "scouting.failed",
+            json!({"scouting_id": document.id, "reason": document.error}),
+        );
+    }
+    document
+}
+
+fn request_hash(budgets: &Budgets, provider: &Option<String>, model: &Option<String>) -> String {
+    luuna_domain::hash_value(&json!({
+        "scouts": budgets.scouts,
+        "cost_usd_micros": budgets.cost_usd_micros,
+        "timeout_seconds": budgets.timeout_seconds,
+        "provider": provider,
+        "model": model,
+    }))
+    .unwrap_or_default()
+}
+
+/// Remove the scouting worktrees an unowned run left behind.
+async fn remove_worktrees(
+    state: &AppState,
+    document: &Document,
+    roots: &BTreeMap<String, PathBuf>,
+) {
+    let base = state.config.data_dir.join("worktrees").join(&document.id);
+    for repository in &document.repositories {
+        let (Some(repository_id), Some(path)) = (
+            repository["repository_id"].as_str(),
+            repository["worktree"].as_str(),
+        ) else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        if !path.starts_with(&base) || !path.exists() {
+            continue;
+        }
+        if let Some(root) = roots.get(repository_id) {
+            let _ = state.git.remove_worktree(root, &path).await;
+        }
+    }
+    if base.exists() {
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// `POST /api/v1/tickets/{id}/scouting`: start a scouting run. Every
+/// refusal happens before any state changes.
+pub async fn start(
+    State(state): State<AppState>,
+    Path(ticket_id): Path<String>,
+    Json(request): Json<StartScouting>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !valid_id(&ticket_id) {
+        return Err(ticket_not_found());
+    }
+    if request.key.is_empty()
+        || request.key.len() > 128
+        || !request.key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(unprocessable(
+            "key must be 1 to 128 visible ASCII characters",
+        ));
+    }
+    let scouts = request.scouts.unwrap_or(DEFAULT_SCOUTS);
+    if !(1..=MAX_SCOUTS).contains(&scouts) {
+        return Err(unprocessable(format!(
+            "scouts must be between 1 and {MAX_SCOUTS}"
+        )));
+    }
+    let cost_usd_micros = match request.cost_usd {
+        None => DEFAULT_COST_USD_MICROS,
+        Some(cost)
+            if cost.is_finite() && cost > 0.0 && cost <= MAX_COST_USD_MICROS as f64 / 1e6 =>
+        {
+            ((cost * 1_000_000.0).round() as u64).max(1)
+        }
+        Some(_) => {
+            return Err(unprocessable(format!(
+                "cost_usd must be above 0 and at most {}",
+                MAX_COST_USD_MICROS / 1_000_000
+            )))
+        }
+    };
+    let timeout_seconds = request.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout_seconds) {
+        return Err(unprocessable(format!(
+            "timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}"
+        )));
+    }
+    let budgets = Budgets {
+        scouts,
+        cost_usd_micros,
+        timeout_seconds,
+        max_tokens: MAX_TOKENS_PER_SCOUT,
+    };
+    let provider = request
+        .provider
+        .clone()
+        .or_else(|| state.config.provider.clone())
+        .filter(|s| !s.is_empty());
+    let model = request
+        .model
+        .clone()
+        .or_else(|| state.config.model.clone())
+        .filter(|s| !s.is_empty());
+    if provider.is_none()
+        || model.is_none()
+        || provider.as_ref().is_some_and(|s| s.len() > 128)
+        || model.as_ref().is_some_and(|s| s.len() > 256)
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "an explicit provider and model are required".into(),
+        ));
+    }
+    let hash = request_hash(&budgets, &provider, &model);
+    let ticket = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_ticket(&ticket_id)
+        .map_err(internal)?
+        .ok_or_else(ticket_not_found)?;
+    let documents = all(&state)?;
+    if let Some(existing) = documents
+        .iter()
+        .find(|d| d.ticket_id == ticket_id && d.key == request.key)
+    {
+        if existing.request_hash != hash {
+            return Err(conflict(
+                "this key already started a scouting run with a different request",
+            ));
+        }
+        let document = current(&state, existing.clone());
+        return Ok((StatusCode::OK, Json(document.view())));
+    }
+    let (registrations, manifest) = {
+        let store = state.store.lock().map_err(internal)?;
+        (
+            store.repositories(&ticket.project_id).map_err(internal)?,
+            store
+                .current_manifest(&ticket.project_id)
+                .map_err(internal)?,
+        )
+    };
+    if manifest.is_none() {
+        return Err(unprocessable("confirm a manifest before scouting a plan"));
+    }
+    let all_roots: BTreeMap<String, PathBuf> = registrations
+        .iter()
+        .map(|r| (r.repository_id.clone(), PathBuf::from(&r.local_path)))
+        .collect();
+    let mut repositories = Vec::new();
+    let mut roots = BTreeMap::new();
+    for repository_id in &ticket.repository_ids {
+        let registration = registrations
+            .iter()
+            .find(|r| &r.repository_id == repository_id)
+            .ok_or_else(|| {
+                unprocessable(format!(
+                    "repository {repository_id} of the ticket is not registered"
+                ))
+            })?;
+        let root = PathBuf::from(&registration.local_path);
+        let observation = state
+            .git
+            .inspect(&root)
+            .await
+            .map_err(|error| unprocessable(format!("repository {repository_id}: {error}")))?;
+        registration
+            .observation
+            .identity
+            .matches(&observation.identity)
+            .map_err(|error| {
+                crate::projects::identity_changed(&ticket.project_id, repository_id, error)
+            })?;
+        repositories.push(json!({
+            "repository_id": repository_id,
+            "head_commit": observation.head_commit,
+        }));
+        roots.insert(repository_id.clone(), root);
+    }
+    if repositories.is_empty() {
+        return Err(unprocessable("the ticket names no repository"));
+    }
+    for document in &documents {
+        if document.ticket_id == ticket_id && owned(&state, &document.id) {
+            return Err(conflict(format!(
+                "scouting run {} of this ticket is still running; wait for it or cancel it",
+                document.id
+            )));
+        }
+    }
+    for document in documents.iter().filter(|d| !owned(&state, &d.id)) {
+        remove_worktrees(&state, document, &all_roots).await;
+    }
+    let id = format!("scouting-{}", uuid::Uuid::new_v4());
+    let created = now();
+    let mut document = Document {
+        id: id.clone(),
+        ticket_id: ticket.id.clone(),
+        project_id: ticket.project_id.clone(),
+        ticket_revision: ticket.revision,
+        state: "queued".into(),
+        scouts: AREAS
+            .iter()
+            .take(scouts as usize)
+            .map(|(area, _)| ScoutRecord::new(area))
+            .collect(),
+        plan_id: None,
+        plan_revision: None,
+        plan_hash: None,
+        provenance: None,
+        approval: None,
+        error: None,
+        usage: Usage::default(),
+        created_at: created.clone(),
+        updated_at: created,
+        key: request.key.clone(),
+        request_hash: hash,
+        budgets,
+        provider: provider.clone(),
+        model: model.clone(),
+        repositories,
+    };
+    let (sender, receiver) = watch::channel(false);
+    {
+        // The run, its file and its worker are registered together under the
+        // active map's lock, so a concurrent start of this ticket sees it.
+        let mut active = state.active.lock().map_err(internal)?;
+        if let Some(other) = all(&state)?.iter().find(|d| {
+            d.ticket_id == ticket_id && (active.contains_key(&d.id) || d.key == request.key)
+        }) {
+            return Err(conflict(format!(
+                "scouting run {} of this ticket was started concurrently",
+                other.id
+            )));
+        }
+        if active.len() >= 4 {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "four runs are already active".into(),
+            ));
+        }
+        state
+            .store
+            .lock()
+            .map_err(internal)?
+            .create_run(
+                &id,
+                &ticket.project_id,
+                json!({
+                    "kind": "scouting",
+                    "ticket_id": ticket.id,
+                    "ticket_revision": ticket.revision,
+                    "provider": provider,
+                    "model": model,
+                    "scouts": scouts,
+                }),
+            )
+            .map_err(internal)?;
+        if let Err(error) = save(&state, &mut document) {
+            let _ = state.finish(
+                &id,
+                RunState::Failed,
+                json!({"reason": "cannot record the scouting file"}),
+            );
+            return Err(internal(error));
+        }
+        active.insert(id.clone(), sender);
+    }
+    let _ = state.event(
+        &id,
+        "scouting.started",
+        json!({
+            "scouting_id": id,
+            "ticket_id": ticket.id,
+            "ticket_revision": ticket.revision,
+            "areas": document.scouts.iter().map(|s| s.area.clone()).collect::<Vec<_>>(),
+            "budgets": document.budgets,
+        }),
+    );
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.record_project_event(
+            &ticket.project_id,
+            "scouting.started",
+            json!({"scouting_id": id, "ticket_id": ticket.id}),
+        );
+    }
+    let body = document.view();
+    state.spawn_supervised(
+        id.clone(),
+        worker(state.clone(), document, ticket, roots, receiver),
+    );
+    Ok((StatusCode::ACCEPTED, Json(body)))
+}
+
+/// `GET /api/v1/scouting/{id}`.
+pub async fn show(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let document = load(&state, &id)?.ok_or_else(not_found)?;
+    Ok(Json(current(&state, document).view()))
+}
+
+/// `POST /api/v1/scouting/{id}/cancel`: stop the scouts; a settled run
+/// answers with its state, as a repeated cancel of a run does.
+pub async fn cancel(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let document = load(&state, &id)?.ok_or_else(not_found)?;
+    if recover(&state.active)
+        .get(&id)
+        .is_some_and(|sender| sender.send(true).is_ok())
+    {
+        return Ok((StatusCode::ACCEPTED, Json(document.view())));
+    }
+    let document = load(&state, &id)?.ok_or_else(not_found)?;
+    Ok((StatusCode::OK, Json(current(&state, document).view())))
+}
+
+fn sum_usage(document: &mut Document) {
+    let mut total = Usage::default();
+    for scout in &document.scouts {
+        total.elapsed_seconds = total
+            .elapsed_seconds
+            .saturating_add(scout.usage.elapsed_seconds);
+        total.cost_usd_micros = total
+            .cost_usd_micros
+            .saturating_add(scout.usage.cost_usd_micros);
+        total.tokens = total.tokens.saturating_add(scout.usage.tokens);
+        total.cost_unreported |= scout.usage.cost_unreported;
+    }
+    document.usage = total;
+}
+
+/// Settle the run: the file first, then the run record and events.
+fn settle(state: &AppState, document: &mut Document, outcome: &str, error: Option<String>) {
+    sum_usage(document);
+    document.state = outcome.into();
+    document.error = error.clone();
+    persist(state, document);
+    let (run_state, event) = match outcome {
+        "settled" => (RunState::Completed, "scouting.settled"),
+        "cancelled" => (state.stop_run_state(), "scouting.failed"),
+        _ => (RunState::Failed, "scouting.failed"),
+    };
+    let payload = json!({
+        "scouting_id": document.id,
+        "state": document.state,
+        "reason": error,
+        "plan_id": document.plan_id,
+        "plan_hash": document.plan_hash,
+        "approval": document.approval,
+        "usage": document.usage,
+    });
+    let _ = state.event(&document.id, event, payload.clone());
+    let _ = state.finish(&document.id, run_state, payload.clone());
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.record_project_event(&document.project_id, event, payload);
+    }
+}
+
+fn scout_finished(state: &AppState, id: &str, scout: &ScoutRecord) {
+    let _ = state.event(
+        id,
+        "scouting.scout_finished",
+        json!({
+            "scouting_id": id,
+            "area": scout.area,
+            "state": scout.state,
+            "reason": scout.reason,
+            "budget": scout.budget,
+            "result_hash": scout.result_hash,
+            "usage": scout.usage,
+        }),
+    );
+}
+
+/// Remove every `.luuna/` entry of a scouting worktree that is not an allowed
+/// store, so imported history is never in reach of a scout.
+fn prune_stores(worktree: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(worktree.join(".luuna")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if schema::ALLOWED_STORES.contains(&name.as_str()) {
+            continue;
+        }
+        let path = entry.path();
+        let _ = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+    }
+}
+
+struct ScoutJob {
+    index: usize,
+    id: String,
+    project_id: String,
+    area: String,
+    root: PathBuf,
+    message: String,
+    provider: Option<String>,
+    model: Option<String>,
+    budgets: Budgets,
+    repositories: Vec<String>,
+}
+
+async fn scout(
+    state: AppState,
+    job: ScoutJob,
+    cancel: watch::Receiver<bool>,
+    spend: Arc<AtomicU64>,
+    secrets: Arc<Vec<String>>,
+) -> (usize, ScoutRecord) {
+    let started = std::time::Instant::now();
+    let mut record = ScoutRecord::new(&job.area);
+    let agent_id = record.id();
+    let session_dir = crate::agent_sandbox::real_dir(
+        &state
+            .config
+            .data_dir
+            .join("scouting-sessions")
+            .join(&job.id)
+            .join(&agent_id)
+            .join("pi"),
+    );
+    let end = run_read_only(
+        &state,
+        ReadOnlySession {
+            run_id: &job.id,
+            agent: "scout",
+            agent_id: &agent_id,
+            run_noun: "scouting run",
+            project_id: &job.project_id,
+            cwd: job.root.clone(),
+            session_dir,
+            system_prompt: schema::system_prompt(&job.id, &job.area),
+            message: job.message.clone(),
+            provider: job.provider.clone(),
+            model: job.model.clone(),
+            timeout_seconds: job.budgets.timeout_seconds,
+            max_tokens: job.budgets.max_tokens,
+            cost_budget: job.budgets.cost_usd_micros,
+            started_fields: json!({"area": job.area}),
+        },
+        cancel,
+        &spend,
+    )
+    .await;
+    record.usage = end.usage;
+    record.usage.elapsed_seconds = crate::writer::charged_seconds(started.elapsed());
+    match end.result {
+        Err(Stop::Cancelled(reason)) => {
+            record.state = if state.shutting_down() {
+                "interrupted"
+            } else {
+                "cancelled"
+            }
+            .into();
+            record.reason = Some(reason);
+        }
+        Err(Stop::Budget(budget, reason)) => {
+            record.state = "budget_exceeded".into();
+            record.budget = Some(budget.into());
+            record.reason = Some(reason);
+        }
+        Err(Stop::Failed(reason)) => {
+            record.state = "failed".into();
+            record.reason = Some(reason);
+        }
+        Ok(text) if text.len() > schema::MAX_FINAL_MESSAGE_BYTES => {
+            record.state = "invalid".into();
+            record.reason = Some(format!(
+                "the final message is larger than {} KiB",
+                schema::MAX_FINAL_MESSAGE_BYTES / 1024
+            ));
+        }
+        Ok(text) => {
+            let assignment = schema::Assignment {
+                area: &job.area,
+                root: &job.root,
+                repositories: &job.repositories,
+                known_secrets: &secrets,
+            };
+            match schema::parse_result(&text, &assignment) {
+                Ok(result) => {
+                    record.state = "valid".into();
+                    record.result_hash = Some(result.hash());
+                    record.result = Some(result);
+                }
+                Err(reason) => {
+                    record.state = "invalid".into();
+                    record.reason = Some(reason);
+                }
+            }
+        }
+    }
+    scout_finished(&state, &job.id, &record);
+    (job.index, record)
+}
+
+pub(crate) async fn worker(
+    state: AppState,
+    mut document: Document,
+    ticket: luuna_domain::Ticket,
+    roots: BTreeMap<String, PathBuf>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let id = document.id.clone();
+    let stopped_state = |state: &AppState| {
+        if state.shutting_down() {
+            "failed"
+        } else {
+            "cancelled"
+        }
+    };
+    if *cancel.borrow() {
+        let outcome = stopped_state(&state);
+        for scout in &mut document.scouts {
+            scout.state = "cancelled".into();
+        }
+        settle(
+            &state,
+            &mut document,
+            outcome,
+            Some(state.stop_reason("cancelled before startup")),
+        );
+        return;
+    }
+    let running = state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())
+        .and_then(|mut store| {
+            let run = store
+                .get_run(&id)
+                .map_err(|e| e.to_string())?
+                .ok_or("run missing")?;
+            store
+                .transition_run(
+                    &id,
+                    run.revision,
+                    RunState::Running,
+                    "run.running",
+                    json!({}),
+                )
+                .map_err(|e| e.to_string())
+        });
+    if running.is_err() {
+        settle(
+            &state,
+            &mut document,
+            "failed",
+            Some("cannot persist the scouting run's start".into()),
+        );
+        return;
+    }
+    document.state = "running".into();
+    persist(&state, &mut document);
+    // One worktree per ticket repository under one root, its path recorded
+    // before Git creates it so a crash leaves it findable.
+    let base = state.config.data_dir.join("worktrees").join(&id);
+    let mut failure: Option<String> = None;
+    let mut stopped = false;
+    for index in 0..document.repositories.len() {
+        let repository_id = document.repositories[index]["repository_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let head = document.repositories[index]["head_commit"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let path = base.join(&repository_id);
+        document.repositories[index]["worktree"] = json!(path.to_string_lossy());
+        persist(&state, &mut document);
+        let Some(root) = roots.get(&repository_id) else {
+            failure = Some(format!(
+                "repository {repository_id} has no registered checkout"
+            ));
+            break;
+        };
+        let created = tokio::select! {
+            biased;
+            _ = cancel.changed() => { stopped = true; break; }
+            created = state.git.add_detached_worktree(root, &path, &head) => created,
+        };
+        match created {
+            Ok(()) => {
+                prune_stores(&path);
+                let _ = state.event(
+                    &id,
+                    "worktree.created",
+                    json!({"repository_id": repository_id, "base_commit": head}),
+                );
+            }
+            Err(error) => {
+                failure = Some(format!(
+                    "cannot create the scouting worktree of {repository_id}: {error}"
+                ));
+                break;
+            }
+        }
+    }
+    let repository_ids: Vec<String> = document
+        .repositories
+        .iter()
+        .filter_map(|r| r["repository_id"].as_str().map(str::to_owned))
+        .collect();
+    if stopped || failure.is_some() {
+        for scout in &mut document.scouts {
+            scout.state = if stopped { "cancelled" } else { "skipped" }.into();
+        }
+        remove_worktrees(&state, &document, &roots).await;
+        if stopped {
+            let outcome = stopped_state(&state);
+            settle(
+                &state,
+                &mut document,
+                outcome,
+                Some(state.stop_reason("the scouting run was cancelled")),
+            );
+        } else {
+            settle(&state, &mut document, "failed", failure);
+        }
+        return;
+    }
+    let root = crate::agent_sandbox::real_dir(&base);
+    let secrets = Arc::new(crate::writer::known_secrets(&state));
+    let spend = Arc::new(AtomicU64::new(0));
+    let runtime = tokio::runtime::Handle::current();
+    let mut set: JoinSet<(usize, ScoutRecord)> = JoinSet::new();
+    for (index, record) in document.scouts.iter_mut().enumerate() {
+        record.state = "running".into();
+        let job = ScoutJob {
+            index,
+            id: id.clone(),
+            project_id: document.project_id.clone(),
+            area: record.area.clone(),
+            root: root.clone(),
+            message: schema::assignment_message(&id, &record.area, &ticket, &document.repositories),
+            provider: document.provider.clone(),
+            model: document.model.clone(),
+            budgets: document.budgets.clone(),
+            repositories: repository_ids.clone(),
+        };
+        let (task_state, task_cancel, task_spend, task_secrets, handle) = (
+            state.clone(),
+            cancel.clone(),
+            spend.clone(),
+            secrets.clone(),
+            runtime.clone(),
+        );
+        // Scouts write SQLite events, so each runs on the bounded blocking
+        // pool as explorers do (ADR 0015).
+        set.spawn_blocking(move || {
+            handle.block_on(scout(
+                task_state,
+                job,
+                task_cancel,
+                task_spend,
+                task_secrets,
+            ))
+        });
+    }
+    persist(&state, &mut document);
+    while let Some(joined) = set.join_next().await {
+        if let Ok((index, record)) = joined {
+            document.scouts[index] = record;
+        }
+        persist(&state, &mut document);
+    }
+    for scout in &mut document.scouts {
+        if scout.state == "running" {
+            scout.state = "failed".into();
+            scout.reason = Some("internal error: the scout stopped unexpectedly".into());
+        }
+    }
+    remove_worktrees(&state, &document, &roots).await;
+    let _ = std::fs::remove_dir_all(state.config.data_dir.join("scouting-sessions").join(&id));
+    if *cancel.borrow() {
+        let outcome = stopped_state(&state);
+        settle(
+            &state,
+            &mut document,
+            outcome,
+            Some(state.stop_reason("abort requested; scouts stopped, worktrees removed")),
+        );
+        return;
+    }
+    if let Some(over) = document
+        .scouts
+        .iter()
+        .find(|s| s.state == "budget_exceeded")
+    {
+        let reason = format!(
+            "budget exceeded: scout {} stopped ({}); no plan was proposed",
+            over.area,
+            over.reason.clone().unwrap_or_default()
+        );
+        settle(&state, &mut document, "failed", Some(reason));
+        return;
+    }
+    let valid: Vec<&schema::ScoutResult> = document
+        .scouts
+        .iter()
+        .filter_map(|s| s.result.as_ref())
+        .collect();
+    if valid.is_empty() {
+        let summary = document
+            .scouts
+            .iter()
+            .map(|s| format!("{} {}", s.area, s.state))
+            .collect::<Vec<_>>()
+            .join(", ");
+        settle(
+            &state,
+            &mut document,
+            "failed",
+            Some(format!("no scout returned a valid result ({summary})")),
+        );
+        return;
+    }
+    propose(&state, &mut document, &ticket).await;
+}
+
+/// The plan request the scouts' valid results propose: one implementer task
+/// per ticket repository a scout named a path in, the union of those paths,
+/// the ticket's criteria then the proposed ones, the run's budgets and three
+/// attempts. `None` when no scout named a path.
+fn plan_request(
+    document: &Document,
+    ticket: &luuna_domain::Ticket,
+) -> Option<crate::writer::CreatePlan> {
+    let repositories: Vec<String> = ticket.repository_ids.clone();
+    let mut paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut criteria: Vec<String> = ticket.acceptance_criteria.clone();
+    for result in document.scouts.iter().filter_map(|s| s.result.as_ref()) {
+        for path in &result.proposal.paths {
+            if let Some((repository, relative)) = schema::split_path(path, &repositories) {
+                paths
+                    .entry(repository.to_owned())
+                    .or_default()
+                    .insert(relative.to_owned());
+            }
+        }
+        for criterion in &result.proposal.criteria {
+            if !criteria.contains(criterion) && criteria.len() < schema::MAX_PLAN_CRITERIA {
+                criteria.push(criterion.clone());
+            }
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    let single = paths.len() == 1;
+    let tasks: Vec<crate::writer::PlanTaskRequest> = paths
+        .into_iter()
+        .map(|(repository_id, paths)| {
+            // A repository named whole (`.`) covers every narrower path.
+            let paths: Vec<String> = if paths.contains(".") {
+                vec![".".into()]
+            } else {
+                paths.into_iter().collect()
+            };
+            crate::writer::PlanTaskRequest {
+                id: if single {
+                    "implement".into()
+                } else {
+                    format!("implement-{repository_id}")
+                },
+                repository_id,
+                paths,
+                operations: vec![Operation::Read, Operation::Write],
+                acceptance_criteria: criteria.clone(),
+                depends_on: Vec::new(),
+                role: luuna_domain::TaskRole::Implementer.as_str().into(),
+                derived_from_task: None,
+            }
+        })
+        .collect();
+    let workers = tasks.len() as u32;
+    let (task, tasks) = if single {
+        (tasks.into_iter().next(), Vec::new())
+    } else {
+        (None, tasks)
+    };
+    Some(crate::writer::CreatePlan {
+        task,
+        tasks,
+        permissions: BTreeMap::new(),
+        dependency_overrides: Vec::new(),
+        budgets: crate::writer::BudgetRequest {
+            max_workers: workers,
+            max_attempts: 3,
+            timeout_seconds: document.budgets.timeout_seconds,
+            cost_usd_micros: document.budgets.cost_usd_micros,
+        },
+        component_context: None,
+        idempotency_key: Some(format!("scouting:{}", document.id)),
+        checks: Vec::new(),
+    })
+}
+
+/// Open the ticket's next plan revision from the valid results, refusing
+/// with `conflict` if the ticket moved, then offer it to the standing policy.
+async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domain::Ticket) {
+    let moved = |state: &AppState, document: &Document| -> Option<u64> {
+        let revision = state
+            .store
+            .lock()
+            .ok()?
+            .get_ticket(&document.ticket_id)
+            .ok()??
+            .revision;
+        (revision != document.ticket_revision).then_some(revision)
+    };
+    if let Some(revision) = moved(state, document) {
+        let reason = format!(
+            "conflict: ticket {} moved from revision {} to {revision} while scouting; scout it again",
+            document.ticket_id, document.ticket_revision
+        );
+        settle(state, document, "conflict", Some(reason));
+        return;
+    }
+    let Some(request) = plan_request(document, ticket) else {
+        settle(
+            state,
+            document,
+            "failed",
+            Some("no scout proposed a path in the ticket's repositories".into()),
+        );
+        return;
+    };
+    let opened = crate::writer::create_plan(
+        State(state.clone()),
+        Path(document.ticket_id.clone()),
+        Json(request),
+    )
+    .await;
+    let plan = match opened {
+        Ok((_, Json(opened))) => opened.plan,
+        Err(ApiError(status, message)) => {
+            let outcome = if status == StatusCode::CONFLICT && moved(state, document).is_some() {
+                "conflict"
+            } else {
+                "failed"
+            };
+            settle(
+                state,
+                document,
+                outcome,
+                Some(format!("the plan revision was refused: {message}")),
+            );
+            return;
+        }
+    };
+    let result_hashes: Vec<String> = document
+        .scouts
+        .iter()
+        .filter_map(|s| s.result_hash.clone())
+        .collect();
+    let provenance = json!({"scouting_id": document.id, "result_hashes": result_hashes});
+    document.plan_id = Some(plan.id.clone());
+    document.plan_revision = Some(plan.revision);
+    document.plan_hash = Some(plan.hash.clone());
+    document.provenance = Some(provenance.clone());
+    persist(state, document);
+    let proposed = json!({
+        "scouting_id": document.id,
+        "ticket_id": document.ticket_id,
+        "plan_id": plan.id,
+        "plan_revision": plan.revision,
+        "plan_hash": plan.hash,
+        "provenance": provenance,
+    });
+    let _ = state.event(&document.id, "scouting.plan_proposed", proposed.clone());
+    if let Ok(mut store) = state.store.lock() {
+        let _ =
+            store.record_project_event(&document.project_id, "scouting.plan_proposed", proposed);
+    }
+    if plan.ticket_revision != document.ticket_revision {
+        let reason = format!(
+            "conflict: the plan revision binds ticket revision {}, not the scouted {}",
+            plan.ticket_revision, document.ticket_revision
+        );
+        settle(state, document, "conflict", Some(reason));
+        return;
+    }
+    document.approval = try_approve(state, document, &plan.id).await;
+    settle(state, document, "settled", None);
+}
+
+/// Offer the plan to the project's standing approval policy
+/// (`approval_policy::try_approve`, which also enables hands-off when it
+/// approves). The run records the approval only when the policy granted it;
+/// a missed rule leaves the plan for a person.
+async fn try_approve(state: &AppState, document: &Document, plan_id: &str) -> Option<Value> {
+    // Hands-off drives the plan with the provider and model this run used.
+    let settings = crate::writer::autopilot::HandsOff {
+        provider: document.provider.clone(),
+        model: document.model.clone(),
+    };
+    let outcome = match crate::approval_policy::try_approve_with(state, plan_id, settings).await {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => return None,
+        Err(ApiError(_, message)) => {
+            eprintln!("luuna-runtime: approval policy not evaluated for {plan_id}: {message}");
+            return None;
+        }
+    };
+    let approved_by = outcome.approved_by.clone().filter(|_| outcome.approved)?;
+    Some(json!({
+        "approved_by": approved_by,
+        "policy_id": outcome.policy_id,
+        "policy_hash": outcome.policy_hash,
+        "rules": outcome.rules,
+    }))
+}

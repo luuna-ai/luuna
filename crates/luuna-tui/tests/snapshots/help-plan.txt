@@ -1,9 +1,20 @@
 PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
 
-  luuna-tui plan create <ticket>  Record the next immutable plan revision
-  luuna-tui plan list <ticket>    List a ticket's plan revisions
-  luuna-tui plan show <plan>      Show one plan revision with its hash
-  luuna-tui plan approve <plan>   Approve exactly one plan revision by its full hash
+  luuna-tui plan create <ticket>            Record the next immutable plan revision
+  luuna-tui plan list <ticket>              List a ticket's plan revisions
+  luuna-tui plan show <plan>                Show one plan revision with its hash
+  luuna-tui plan approve <plan>             Approve exactly one plan revision by its full hash
+  luuna-tui plan approve-policy <plan>      Approve a plan revision under the project's standing
+                                            approval policy, or record why it does not qualify
+  luuna-tui plan scout <ticket>             Start a ticket-scoped scouting run that proposes the
+                                            next plan revision
+  luuna-tui plan scouting <scouting>        Read one scouting run
+  luuna-tui plan scouting-cancel <scouting> Cancel a scouting run
+  luuna-tui plan policy [project]           Read a project's standing approval policy
+  luuna-tui plan set-policy [project] <policy>
+                                            Set or clear a project's standing approval policy,
+                                            acknowledged by a named human
 
 luuna-tui plan <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.
+[project] defaults to the project of the current folder.

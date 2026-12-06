@@ -311,6 +311,16 @@ PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
   plan list <ticket>                List a ticket's plan revisions
   plan show <plan>                  Show one plan revision with its hash
   plan approve <plan>               Approve exactly one plan revision by its full hash
+  plan approve-policy <plan>        Approve a plan revision under the project's standing approval
+                                    policy, or record why it does not qualify
+  plan scout <ticket>               Start a ticket-scoped scouting run that proposes the next plan
+                                    revision
+  plan scouting <scouting>          Read one scouting run
+  plan scouting-cancel <scouting>   Cancel a scouting run
+  plan policy [project]             Read a project's standing approval policy
+  plan set-policy [project] <policy>
+                                    Set or clear a project's standing approval policy, acknowledged
+                                    by a named human
 
 RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   run list                          List runs, newest first

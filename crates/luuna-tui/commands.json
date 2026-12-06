@@ -943,6 +943,57 @@
       "confirm": "Delete every project and process memory record older than the retention policy allows? Each deletion is reconciled through the adapter and recorded; user memory is never touched."
     },
     {
+      "id": "approval_policy.show",
+      "name": "approval-policy",
+      "action": "Approval policy inspection",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "approval_policy.set",
+      "name": "set-approval-policy",
+      "action": "Approval policy",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "policy",
+          "description": "path of the luuna-approval-policy/1 JSON document, or - for standard input; the JSON null removes the policy",
+          "prompt": "Approval policy file path"
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "your own name, typed to acknowledge the policy (required; agent: and policy: identities are refused)",
+          "prompt": "Type your name to acknowledge this approval policy"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "-"
+        ],
+        "flags": {
+          "as": "Ada"
+        }
+      }
+    },
+    {
       "id": "memory.starter",
       "name": "memory-starter",
       "action": "Starter memory",
@@ -1949,6 +2000,109 @@
         "flags": {
           "acknowledge-hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
+      }
+    },
+    {
+      "id": "plans.approve_by_policy",
+      "name": "approve-policy",
+      "action": "Approval by policy",
+      "context": "plan",
+      "args": [
+        {
+          "name": "plan",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "plan-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "scouting.start",
+      "name": "scout",
+      "action": "Scouting",
+      "context": "ticket",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "scouts": {
+          "description": "scouts to run, 1 to 4 (default 3)"
+        },
+        "cost-usd": {
+          "description": "cost cap of the whole scouting run in US dollars, at most 15"
+        },
+        "timeout": {
+          "description": "seconds the scouting run may take"
+        },
+        "provider": {
+          "description": "provider override"
+        },
+        "model": {
+          "description": "model override"
+        },
+        "key": {
+          "description": "idempotency key (random when omitted; the same key returns the same scouting run)"
+        },
+        "follow": {
+          "boolean": true,
+          "description": "poll the scouting run until it settles, then print the proposed plan and any policy approval"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "scouts": "2"
+        }
+      }
+    },
+    {
+      "id": "scouting.show",
+      "name": "scouting",
+      "action": "Scouting inspection",
+      "context": "ticket",
+      "args": [
+        {
+          "name": "scouting",
+          "description": "scouting run id",
+          "prompt": "Scouting run id"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "sc-1"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "scouting.cancel",
+      "name": "scouting-cancel",
+      "action": "Scouting cancellation",
+      "context": "ticket",
+      "args": [
+        {
+          "name": "scouting",
+          "description": "scouting run id",
+          "prompt": "Scouting run id"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "sc-1"
+        ],
+        "flags": {}
       }
     },
     {

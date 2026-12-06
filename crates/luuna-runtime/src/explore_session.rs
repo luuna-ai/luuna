@@ -478,6 +478,7 @@ pub(crate) async fn worker(state: AppState, job: Job, mut cancel: watch::Receive
 fn record_tool(
     state: &AppState,
     exploration_id: &str,
+    agent: &str,
     explorer_id: &str,
     record: &luuna_engine_pi::Record,
     recorded: &mut usize,
@@ -496,7 +497,7 @@ fn record_tool(
         })
     };
     let mut payload = json!({
-        "explorer_id": explorer_id,
+        format!("{agent}_id"): explorer_id,
         "tool_call_id": field(&record.raw["toolCallId"], 128),
         "tool": field(&record.raw["toolName"], 64),
     });
@@ -508,7 +509,7 @@ fn record_tool(
     if *recorded == MAX_TOOL_EVENTS {
         payload["later_calls_not_recorded"] = json!(true);
     }
-    let _ = state.event(exploration_id, "explorer.tool_call", payload);
+    let _ = state.event(exploration_id, &format!("{agent}.tool_call"), payload);
 }
 
 /// Keep an explorer output the runtime rejected as a private run artifact
@@ -550,6 +551,50 @@ fn keep_rejected(
     })
 }
 
+/// How a read-only session ended before its output is judged.
+pub(crate) enum Stop {
+    /// Cancelled, or interrupted by shutdown; the reason is stop-worded.
+    Cancelled(String),
+    /// A budget was spent: its name and the reason.
+    Budget(&'static str, String),
+    Failed(String),
+}
+
+/// One sandboxed, read-only Pi session's fixed inputs (ADR 0088; reused by
+/// scouting, ADR 0103). Events are named `<agent>.started` and
+/// `<agent>.tool_call` and carry `<agent>_id`.
+pub(crate) struct ReadOnlySession<'a> {
+    pub(crate) run_id: &'a str,
+    /// `explorer` or `scout`.
+    pub(crate) agent: &'static str,
+    pub(crate) agent_id: &'a str,
+    /// What the shared cost budget belongs to, for reasons: "exploration".
+    pub(crate) run_noun: &'static str,
+    pub(crate) project_id: &'a str,
+    /// The real path the agent reads, which is its scope root and cwd.
+    pub(crate) cwd: PathBuf,
+    pub(crate) session_dir: PathBuf,
+    pub(crate) system_prompt: String,
+    pub(crate) message: String,
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) timeout_seconds: u64,
+    pub(crate) max_tokens: u64,
+    /// The run's cost budget, shared through `spend`.
+    pub(crate) cost_budget: u64,
+    /// Fields added to the `<agent>.started` event.
+    pub(crate) started_fields: Value,
+}
+
+/// What a read-only session produced: the final assistant text or why it
+/// stopped, and its accounting (elapsed time is the caller's).
+pub(crate) struct SessionEnd {
+    pub(crate) result: Result<String, Stop>,
+    pub(crate) usage: Usage,
+    pub(crate) tools: Vec<String>,
+    pub(crate) sandbox: Option<Value>,
+}
+
 enum Ended {
     Settled(String),
     Failed(String),
@@ -557,103 +602,76 @@ enum Ended {
     Cancelled,
 }
 
-/// Run one explorer to its outcome. A deadline covering guard installation,
-/// Pi's start and the session bounds it; tokens are bounded per explorer
-/// and cost across the exploration.
-async fn explore(
+/// Run one read-only Pi session to its end. A deadline covering guard
+/// installation, Pi's start and the session bounds it; tokens are bounded
+/// per session and cost across the run through `spend`. The child is
+/// stopped and reaped before this returns.
+pub(crate) async fn run_read_only(
     state: &AppState,
-    job: Explorer,
+    job: ReadOnlySession<'_>,
     mut cancel: watch::Receiver<bool>,
     spend: &AtomicU64,
-    secrets: &[String],
-) -> Outcome {
-    let started = std::time::Instant::now();
-    let mut record = job.record.clone();
-    let id = job.exploration_id.as_str();
-    let finish = |mut record: ExplorerRecord,
-                  outcome: &str,
-                  reason: Option<String>,
-                  result: Option<schema::ExplorerResult>| {
-        record.outcome = outcome.into();
-        record.reason = reason;
-        record.usage.elapsed_seconds = crate::writer::charged_seconds(started.elapsed());
-        record.finished_at = Some(now());
-        finished_event(state, id, &record);
-        Outcome {
-            index: job.index,
-            record,
-            result,
-        }
+) -> SessionEnd {
+    let agent = job.agent;
+    let id = job.run_id;
+    let mut end = SessionEnd {
+        result: Err(Stop::Failed(String::new())),
+        usage: Usage::default(),
+        tools: Vec::new(),
+        sandbox: None,
     };
-    if *cancel.borrow() {
-        let outcome = stopped_outcome(state);
-        return finish(
-            record,
-            outcome,
-            Some(state.stop_reason("cancelled before startup")),
-            None,
-        );
-    }
+    let stop = |end: SessionEnd, stop: Stop| SessionEnd {
+        result: Err(stop),
+        ..end
+    };
     let deadline = crate::deadline_after(Duration::from_secs(job.timeout_seconds));
-    let session_dir = crate::agent_sandbox::real_dir(
-        &state
-            .config
-            .data_dir
-            .join("explorations")
-            .join(id)
-            .join(&record.id)
-            .join("pi"),
-    );
-    let worktree = crate::agent_sandbox::real_path(&job.worktree);
     let installed = tokio::select! {
         biased;
         _ = cancel.changed() => {
-            let outcome = stopped_outcome(state);
-            return finish(record, outcome, Some(state.stop_reason("cancelled while installing the scope guard")), None);
+            return stop(end, Stop::Cancelled(state.stop_reason("cancelled while installing the scope guard")));
         }
-        installed = crate::writer::install_guard_by(session_dir.clone(), deadline) => installed,
+        installed = crate::writer::install_guard_by(job.session_dir.clone(), deadline) => installed,
     };
     let guard = match installed {
         Ok(Some(path)) => path,
         Ok(None) => {
-            record.budget = Some("timeout_seconds".into());
-            return finish(
-                record,
-                "budget_exceeded",
-                Some(format!(
-                    "budget exceeded: timeout_seconds {} elapsed while installing the scope guard",
-                    job.timeout_seconds
-                )),
-                None,
+            return stop(
+                end,
+                Stop::Budget(
+                    "timeout_seconds",
+                    format!(
+                        "budget exceeded: timeout_seconds {} elapsed while installing the scope guard",
+                        job.timeout_seconds
+                    ),
+                ),
             );
         }
         Err(error) => {
-            return finish(
-                record,
-                "failed",
-                Some(format!("cannot install scope guard: {error}")),
-                None,
+            return stop(
+                end,
+                Stop::Failed(format!("cannot install scope guard: {error}")),
             );
         }
     };
+    let worktree = job.cwd.clone();
     let scope = json!({"root": worktree.to_string_lossy(), "paths": ["."], "operations": ["read"]});
     let (sandbox, sandbox_status) =
-        crate::agent_sandbox::for_session(state, &job.project_id, &worktree, &session_dir, &[]);
+        crate::agent_sandbox::for_session(state, job.project_id, &worktree, &job.session_dir, &[]);
     let mut recorded = sandbox_status.clone();
-    recorded["agent"] = json!("explorer");
-    recorded["explorer_id"] = json!(record.id);
+    recorded["agent"] = json!(agent);
+    recorded[format!("{agent}_id")] = json!(job.agent_id);
     let _ = state.event(id, "agent.sandbox", recorded);
-    record.sandbox = Some(sandbox_status.clone());
+    end.sandbox = Some(sandbox_status.clone());
     let config = PiConfig {
         sandbox,
         program: state.config.pi_program.clone(),
         launcher_args: state.config.pi_launcher_args.clone(),
         cwd: worktree.clone(),
-        config_dir: session_dir.clone(),
+        config_dir: job.session_dir.clone(),
         provider: job.provider.clone(),
         model: job.model.clone(),
         profile: SessionProfile::Reviewer(ReviewerProfile {
-            system_prompt: schema::system_prompt(id, &record.repository_id, &record.area),
+            system_prompt: job.system_prompt.clone(),
             extensions: vec![guard.clone()],
             environment: vec![("LUUNA_SCOPE_JSON".into(), scope.to_string())],
         }),
@@ -661,59 +679,46 @@ async fn explore(
     let spawned = tokio::select! {
         biased;
         _ = cancel.changed() => {
-            let outcome = stopped_outcome(state);
-            return finish(record, outcome, Some(state.stop_reason("cancelled during explorer startup")), None);
+            return stop(end, Stop::Cancelled(state.stop_reason(&format!("cancelled during {agent} startup"))));
         }
         _ = tokio::time::sleep_until(deadline) => {
-            record.budget = Some("timeout_seconds".into());
-            return finish(record, "budget_exceeded", Some(format!("budget exceeded: timeout_seconds {} elapsed during explorer startup", job.timeout_seconds)), None);
+            return stop(end, Stop::Budget("timeout_seconds", format!("budget exceeded: timeout_seconds {} elapsed during {agent} startup", job.timeout_seconds)));
         }
         spawned = PiProcess::spawn(&config) => spawned,
     };
     let mut process = match spawned {
         Ok(process) => process,
         Err(error) => {
-            return finish(
-                record,
-                "failed",
-                Some(format!("cannot start Pi: {error}")),
-                None,
-            );
+            return stop(end, Stop::Failed(format!("cannot start Pi: {error}")));
         }
     };
-    record.tools = process.tools().declared.clone();
-    let _ = state.event(
-        id,
-        "explorer.started",
-        json!({
-            "explorer_id": record.id,
-            "repository_id": record.repository_id,
-            "area": record.area,
-            "pid": process.pid(),
-            "process_group": crate::pi_process_group(&process),
-            "pi_version": process.version(),
-            "tools": process.tools().declared,
-            "omitted_tools": process.tools().omitted_json(),
-            "scope": scope,
-            "sandbox": sandbox_status,
-            "provider": job.provider,
-            "model": job.model,
-            "provider_credentials": crate::doctor::provider_keys().configured,
-        }),
-    );
-    let message = schema::assignment_message(
-        id,
-        &record.id,
-        &record.repository_id,
-        &record.area,
-        &job.head_commit,
-        &job.known_checks,
-    );
+    end.tools = process.tools().declared.clone();
+    let mut started = json!({
+        format!("{agent}_id"): job.agent_id,
+        "pid": process.pid(),
+        "process_group": crate::pi_process_group(&process),
+        "pi_version": process.version(),
+        "tools": process.tools().declared,
+        "omitted_tools": process.tools().omitted_json(),
+        "scope": scope,
+        "sandbox": sandbox_status,
+        "provider": job.provider,
+        "model": job.model,
+        "provider_credentials": crate::doctor::provider_keys().configured,
+    });
+    if let (Some(fields), Some(object)) = (job.started_fields.as_object(), started.as_object_mut())
+    {
+        for (key, value) in fields {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    let _ = state.event(id, &format!("{agent}.started"), started);
+    let message = job.message.clone();
     // Whether model work may have spent more than Pi reported (as for
     // writers): set when the prompt is sent, cleared by an explicit rejection
     // or when the session settles.
     let in_flight = AtomicBool::new(false);
-    // This explorer's reported cost, already added to the shared spend.
+    // This session's reported cost, already added to the shared spend.
     let charged = AtomicU64::new(0);
     let tokens = AtomicU64::new(0);
     let unreported = AtomicBool::new(false);
@@ -748,7 +753,7 @@ async fn explore(
                 .next()
                 .await
                 .map_err(|e| Ended::Failed(e.to_string()))?;
-            record_tool(state, id, &record.id, &record_in, &mut tool_events);
+            record_tool(state, id, agent, job.agent_id, &record_in, &mut tool_events);
             if record_in.kind == "extension_error" {
                 in_flight.store(false, Ordering::Relaxed);
                 return Err(Ended::Failed(
@@ -764,10 +769,10 @@ async fn explore(
                 let _ = state.event(
                     id,
                     luuna_storage::COST_UNREPORTED_EVENT,
-                    json!({"source": "explorer", "explorer_id": record.id, "reason": crate::writer::COST_UNREPORTED_REASON}),
+                    json!({"source": agent, format!("{agent}_id"): job.agent_id, "reason": crate::writer::COST_UNREPORTED_REASON}),
                 );
             }
-            // Every record is checked; the first breach stops the explorer.
+            // Every record is checked; the first breach stops the session.
             if tokens.load(Ordering::SeqCst) > job.max_tokens {
                 return Err(Ended::Budget("max_tokens"));
             }
@@ -779,17 +784,17 @@ async fn explore(
                     || record_in.raw["data"]["disposition"] == "handled"
                 {
                     in_flight.store(false, Ordering::Relaxed);
-                    return Err(Ended::Failed(
-                        "explorer prompt rejected or handled without model work".into(),
-                    ));
+                    return Err(Ended::Failed(format!(
+                        "{agent} prompt rejected or handled without model work"
+                    )));
                 }
                 accepted = true;
             }
             if record_in.kind == "extension_ui_request" {
                 in_flight.store(false, Ordering::Relaxed);
-                return Err(Ended::Failed(
-                    "explorer requested interactive input; refused".into(),
-                ));
+                return Err(Ended::Failed(format!(
+                    "{agent} requested interactive input; refused"
+                )));
             }
             if record_in.kind == "message_end" && record_in.raw["message"]["role"] == "assistant" {
                 failure = record_in.model_error();
@@ -805,15 +810,15 @@ async fn explore(
             if record_in.kind == "agent_settled" {
                 in_flight.store(false, Ordering::Relaxed);
                 if !accepted || record_in.raw["aborted"] == true {
-                    return Err(Ended::Failed(
-                        "explorer settled without accepted successful work".into(),
-                    ));
+                    return Err(Ended::Failed(format!(
+                        "{agent} settled without accepted successful work"
+                    )));
                 }
                 if let Some(error) = failure {
                     return Err(Ended::Failed(error));
                 }
                 return output
-                    .ok_or_else(|| Ended::Failed("explorer returned no final message".into()));
+                    .ok_or_else(|| Ended::Failed(format!("{agent} returned no final message")));
             }
         }
     };
@@ -829,66 +834,151 @@ async fn explore(
     // The child is stopped and reaped before any verdict is recorded.
     let stopped = process.stop().await;
     let mut cost = charged.load(Ordering::SeqCst);
-    // Unreported spend is reserved as for writers: this explorer is charged
-    // the rest of the exploration's cost budget, so later explorers are
-    // skipped rather than spend what the provider may already have billed.
+    // Unreported spend is reserved as for writers: this session is charged
+    // the rest of the run's cost budget, so later sessions are skipped
+    // rather than spend what the provider may already have billed.
     let reserve = !matches!(ended, Ended::Settled(_)) && in_flight.load(Ordering::Relaxed);
     if reserve {
         let before = spend.fetch_max(job.cost_budget, Ordering::SeqCst);
         cost = cost.saturating_add(job.cost_budget.saturating_sub(before));
     }
-    record.usage = Usage {
+    end.usage = Usage {
         elapsed_seconds: 0,
         cost_usd_micros: cost,
         tokens: tokens.load(Ordering::SeqCst),
         cost_unreported: unreported.load(Ordering::SeqCst),
     };
     let reserve_note = if reserve {
-        "; Pi stopped before reporting its final usage, so the rest of the exploration's cost budget is reserved"
+        format!(
+            "; Pi stopped before reporting its final usage, so the rest of the {}'s cost budget is reserved",
+            job.run_noun
+        )
     } else {
-        ""
+        String::new()
     };
     if let Err(error) = stopped {
-        return finish(
-            record,
-            "failed",
-            Some(format!("process cleanup failed: {error}{reserve_note}")),
-            None,
+        return stop(
+            end,
+            Stop::Failed(format!("process cleanup failed: {error}{reserve_note}")),
         );
     }
-    let text = match ended {
-        Ended::Cancelled => {
-            let outcome = stopped_outcome(state);
-            return finish(
-                record,
-                outcome,
-                Some(state.stop_reason(&format!("abort requested; Pi reaped{reserve_note}"))),
-                None,
-            );
-        }
+    end.result = match ended {
+        Ended::Cancelled => Err(Stop::Cancelled(
+            state.stop_reason(&format!("abort requested; Pi reaped{reserve_note}")),
+        )),
         Ended::Budget(budget) => {
             let limit = match budget {
                 "max_tokens" => job.max_tokens,
                 "cost_usd_micros" => job.cost_budget,
                 _ => job.timeout_seconds,
             };
+            Err(Stop::Budget(
+                budget,
+                format!("budget exceeded: {budget} {limit}{reserve_note}"),
+            ))
+        }
+        Ended::Failed(reason) => Err(Stop::Failed(format!("{reason}{reserve_note}"))),
+        Ended::Settled(text) => Ok(text),
+    };
+    end
+}
+
+/// Run one explorer to its outcome through [`run_read_only`].
+async fn explore(
+    state: &AppState,
+    job: Explorer,
+    cancel: watch::Receiver<bool>,
+    spend: &AtomicU64,
+    secrets: &[String],
+) -> Outcome {
+    let started = std::time::Instant::now();
+    let mut record = job.record.clone();
+    let id = job.exploration_id.as_str();
+    let finish = |mut record: ExplorerRecord,
+                  outcome: &str,
+                  reason: Option<String>,
+                  result: Option<schema::ExplorerResult>| {
+        record.outcome = outcome.into();
+        record.reason = reason;
+        record.usage.elapsed_seconds = crate::writer::charged_seconds(started.elapsed());
+        record.finished_at = Some(now());
+        finished_event(state, id, &record);
+        Outcome {
+            index: job.index,
+            record,
+            result,
+        }
+    };
+    if *cancel.borrow() {
+        let outcome = stopped_outcome(state);
+        return finish(
+            record,
+            outcome,
+            Some(state.stop_reason("cancelled before startup")),
+            None,
+        );
+    }
+    let session_dir = crate::agent_sandbox::real_dir(
+        &state
+            .config
+            .data_dir
+            .join("explorations")
+            .join(id)
+            .join(&record.id)
+            .join("pi"),
+    );
+    let worktree = crate::agent_sandbox::real_path(&job.worktree);
+    let message = schema::assignment_message(
+        id,
+        &record.id,
+        &record.repository_id,
+        &record.area,
+        &job.head_commit,
+        &job.known_checks,
+    );
+    let end = run_read_only(
+        state,
+        ReadOnlySession {
+            run_id: id,
+            agent: "explorer",
+            agent_id: &record.id,
+            run_noun: "exploration",
+            project_id: &job.project_id,
+            cwd: worktree.clone(),
+            session_dir,
+            system_prompt: schema::system_prompt(id, &record.repository_id, &record.area),
+            message,
+            provider: job.provider.clone(),
+            model: job.model.clone(),
+            timeout_seconds: job.timeout_seconds,
+            max_tokens: job.max_tokens,
+            cost_budget: job.cost_budget,
+            started_fields: json!({"repository_id": record.repository_id, "area": record.area}),
+        },
+        cancel,
+        spend,
+    )
+    .await;
+    if end.sandbox.is_some() {
+        record.sandbox = end.sandbox;
+    }
+    if !end.tools.is_empty() {
+        record.tools = end.tools;
+    }
+    record.usage = end.usage;
+    let text = match end.result {
+        Ok(text) => text,
+        Err(Stop::Cancelled(reason)) => {
+            let outcome = stopped_outcome(state);
+            return finish(record, outcome, Some(reason), None);
+        }
+        Err(Stop::Budget(budget, reason)) => {
             record.budget = Some(budget.into());
-            return finish(
-                record,
-                "budget_exceeded",
-                Some(format!("budget exceeded: {budget} {limit}{reserve_note}")),
-                None,
-            );
+            return finish(record, "budget_exceeded", Some(reason), None);
         }
-        Ended::Failed(reason) => {
-            return finish(
-                record,
-                "failed",
-                Some(format!("{reason}{reserve_note}")),
-                None,
-            );
+        Err(Stop::Failed(reason)) => {
+            return finish(record, "failed", Some(reason), None);
         }
-        Ended::Settled(text) => text,
     };
     // The final message is untrusted data: validated in full or dropped.
     let rejected = |record: ExplorerRecord, reason: String, output: &str| {
