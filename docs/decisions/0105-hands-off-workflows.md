@@ -28,3 +28,21 @@ On 2026-12-06 the luuna project livelocked. The single writer slot was handed ou
 - **Repairs hold back new work.** While a project's waiting repairs are at or above the WIP cap, no new first implementation of that project starts. The cap is `LUUNA_REPAIR_WIP_CAP`: default 1, and 0 disables it. It moves into project settings with ticket e0251778.
 - **Candidate validation fails fast.** Required checks run cheapest first, by their last baseline duration, or else by a static order with full workspace suites last. Validation stops at the first failed check. Checks after it are recorded as not run (`candidate.checks_skipped`), never as passed. Baselines still run every check.
 - **The writer runs a preflight.** Before it finishes an attempt, the writer receives a preflight section listing the manifest's cheap required checks for what it touched (`crates/luuna-runtime/src/preflight.rs`): formatters, contracts and the touched crates' tests. It must run them and fix every failure. Validation stays the authority.
+
+## Amendment (2026-12-06): runtime-run formatters
+
+Writers ignored the preflight's instruction to format, so every luuna candidate failed `cargo fmt --check` and used up its repairs on formatting alone.
+
+- **When.** After a writer attempt settles, for an implementation or a repair, and before its candidate is judged.
+- **What runs.** The runtime runs the write mode of each required check recipe of that repository that is a recognised formatter in check mode:
+  - `cargo fmt … --check`
+  - `rustfmt --check`
+  - `prettier --check`
+  - `black --check`
+  - `ruff format --check`
+  - `gofmt -l`
+
+  No other recipe is ever run.
+- **How.** In the Luuna-owned worktree, under the same executor supervision and recipe timeout as checks (`crates/luuna-runtime/src/formatting.rs`).
+- **Scope.** Changes a formatter makes outside the paths the writer changed are reverted to HEAD, so formatting never widens a candidate. The scope judgement that follows is unchanged.
+- **Record.** The runtime records `candidate.formatted`: commands, results, changed and reverted paths. A failing formatter is recorded and ignored; candidate validation remains the authority.

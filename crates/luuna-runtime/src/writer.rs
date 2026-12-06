@@ -42,6 +42,10 @@ use tokio::sync::watch;
 #[path = "autopilot.rs"]
 pub(crate) mod autopilot;
 
+/// Runtime-run formatters before candidate judgement; the file sits beside this one.
+#[path = "formatting.rs"]
+pub(crate) mod formatting;
+
 /// Longest string kept inside a persisted Pi event; tool arguments and results
 /// beyond this are truncated in the durable stream (the worktree is the record).
 const MAX_EVENT_STRING: usize = 4096;
@@ -3748,6 +3752,7 @@ pub(crate) async fn writer_worker(
         commit: commit.cloned(),
         extra: None,
     };
+    let format_cancel = cancel.clone();
     let judge = async {
         // The writer could reach the worktree's `.git` file: before any Git
         // command trusts it, the worktree must still be bound to the registered
@@ -3757,6 +3762,31 @@ pub(crate) async fn writer_worker(
                 format!("scope violation: the worktree's repository metadata changed during the session ({error}); no candidate recorded, worktree preserved for inspection"),
                 None,
             ));
+        }
+        // The runtime runs the write mode of the repository's formatter
+        // checks before judging, so a writer's unformatted code never costs a
+        // repair (ADR 0105 amendment); validation still decides.
+        if advisory_role.is_none() {
+            let checks = formatter_checks(&state, &job);
+            let environment = job
+                .graph
+                .as_ref()
+                .map(GraphContext::environment)
+                .unwrap_or_default();
+            if let Some(payload) = formatting::format_worktree(
+                &state,
+                &job.run_id,
+                &worktree,
+                &checks,
+                environment,
+                format_cancel,
+            )
+            .await
+            {
+                let mut payload = payload;
+                payload["lease_id"] = json!(lease_id);
+                let _ = state.event(&job.run_id, "candidate.formatted", payload);
+            }
         }
         // Judge what actually changed, as the repository reports it.
         let changes = state.git.changed_paths(&worktree).await.map_err(|error| {
@@ -4170,6 +4200,44 @@ pub(crate) async fn writer_worker(
         return TaskOutcome::Failed(format!("cannot persist candidate: {error}"));
     }
     TaskOutcome::Completed { commit, tree }
+}
+
+/// The required check recipes of the task's repository that the runtime may
+/// run in write mode before judging a candidate: the plan's proposed recipes
+/// for a testing-setup plan, otherwise the confirmed manifest's.
+fn formatter_checks(state: &AppState, job: &WriterJob) -> Vec<ManifestCheck> {
+    let repository_id = &job.task.repository_id;
+    if job.plan.purpose == TicketPurpose::TestingSetup {
+        return job
+            .plan
+            .required_checks
+            .iter()
+            .filter(|c| c.required && &c.repository_id == repository_id)
+            .map(CheckRecipe::to_manifest_check)
+            .collect();
+    }
+    let Ok(store) = state.store.lock() else {
+        return Vec::new();
+    };
+    store
+        .current_manifest(&job.plan.project_id)
+        .ok()
+        .flatten()
+        .and_then(|manifest| {
+            manifest
+                .manifest
+                .repositories
+                .into_iter()
+                .find(|r| &r.id == repository_id)
+        })
+        .map(|repository| {
+            repository
+                .checks
+                .into_iter()
+                .filter(|c| c.required)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
