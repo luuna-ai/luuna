@@ -822,6 +822,38 @@ fn static_cost(recipe: &CheckRecipe) -> u64 {
     }
 }
 
+/// A dependency-preparation recipe (`npm ci`, `pnpm install`, `pip install -r`,
+/// `cargo fetch`, …). Every other check may need what it installs, so
+/// preparation always runs first, in manifest order, whatever it costs.
+fn is_preparation(recipe: &CheckRecipe) -> bool {
+    let id = recipe.id.to_lowercase();
+    if ["install", "setup", "prepare", "deps", "bootstrap"]
+        .iter()
+        .any(|word| id.contains(word))
+        || id == "npm-ci"
+    {
+        return true;
+    }
+    let exe = std::path::Path::new(&recipe.executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&recipe.executable)
+        .to_lowercase();
+    let first = recipe.args.first().map(|arg| arg.to_lowercase());
+    let first = first.as_deref();
+    match exe.as_str() {
+        "npm" | "pnpm" | "yarn" | "bun" => matches!(first, Some("ci" | "install" | "i")),
+        "pip" | "pip3" | "uv" | "poetry" | "pipenv" => recipe
+            .args
+            .iter()
+            .any(|arg| arg == "install" || arg == "sync"),
+        "bundle" => matches!(first, Some("install")),
+        "cargo" => matches!(first, Some("fetch")),
+        "go" => recipe.args.iter().any(|arg| arg == "download"),
+        _ => false,
+    }
+}
+
 fn seconds_between(started: Option<&str>, finished: Option<&str>) -> Option<u64> {
     let started = chrono::DateTime::parse_from_rfc3339(started?).ok()?;
     let finished = chrono::DateTime::parse_from_rfc3339(finished?).ok()?;
@@ -864,7 +896,15 @@ fn cheapest_first<'a>(
             .copied()
             .unwrap_or(fallback)
     };
-    recipes.sort_by_key(|recipe| cost(recipe));
+    // Stable sort: preparation recipes first in manifest order, then the
+    // rest cheapest first.
+    recipes.sort_by_key(|recipe| {
+        if is_preparation(recipe) {
+            (0, 0)
+        } else {
+            (1, cost(recipe))
+        }
+    });
     recipes
 }
 
@@ -1704,4 +1744,65 @@ fn keep_rejected_review(
         artifact,
         format!("sha256:{}", luuna_executor::sha256_hex(output.as_bytes())),
     ))
+}
+
+#[cfg(test)]
+mod preparation_order_tests {
+    use super::{is_preparation, static_cost};
+    use luuna_domain::CheckRecipe;
+
+    fn recipe(id: &str, exe: &str, args: &[&str]) -> CheckRecipe {
+        CheckRecipe {
+            id: id.into(),
+            repository_id: "app".into(),
+            executable: exe.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: ".".into(),
+            timeout_seconds: 600,
+            required: true,
+            capabilities: vec![],
+            execution_profile: "native".into(),
+        }
+    }
+
+    #[test]
+    fn dependency_preparation_is_recognised() {
+        assert!(is_preparation(&recipe(
+            "npm-ci",
+            "npm",
+            &["ci", "--ignore-scripts"]
+        )));
+        assert!(is_preparation(&recipe("deps", "npm", &["install"])));
+        assert!(is_preparation(&recipe(
+            "x",
+            "/usr/bin/pip3",
+            &["install", "-r", "r.txt"]
+        )));
+        assert!(is_preparation(&recipe("x", "cargo", &["fetch"])));
+        assert!(!is_preparation(&recipe("npm-test", "npm", &["test"])));
+        assert!(!is_preparation(&recipe(
+            "contracts",
+            "npm",
+            &["run", "test:contracts"]
+        )));
+    }
+
+    #[test]
+    fn preparation_sorts_before_a_cheaper_check() {
+        // The pi-luuna-extension regression (2026-12-06): npm-test measured
+        // cheaper than npm-install and ran first, blocked on a missing module.
+        let install = recipe("npm-install", "npm", &["install"]);
+        let test = recipe("npm-test", "npm", &["test"]);
+        let fmt = recipe("cargo-fmt", "cargo", &["fmt", "--all", "--", "--check"]);
+        let mut recipes = [&test, &fmt, &install];
+        recipes.sort_by_key(|r| {
+            if is_preparation(r) {
+                (0, 0)
+            } else {
+                (1, static_cost(r))
+            }
+        });
+        let ids: Vec<&str> = recipes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["npm-install", "cargo-fmt", "npm-test"]);
+    }
 }
