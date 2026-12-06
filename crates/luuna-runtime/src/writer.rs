@@ -38,6 +38,10 @@ use std::{
 };
 use tokio::sync::watch;
 
+/// Hands-off workflows (ADR 0105); the file sits beside this one.
+#[path = "autopilot.rs"]
+pub(crate) mod autopilot;
+
 /// Longest string kept inside a persisted Pi event; tool arguments and results
 /// beyond this are truncated in the durable stream (the worktree is the record).
 const MAX_EVENT_STRING: usize = 4096;
@@ -314,6 +318,10 @@ pub struct ApprovePlan {
     /// The exact hash the approver saw; anything else is a stale approval.
     pub plan_hash: String,
     pub approved_by: String,
+    /// Drive the approved plan hands-off (implement, validate and review,
+    /// bounded automatic repair, publication per the manifest policy).
+    #[serde(default)]
+    pub hands_off: Option<crate::writer::autopilot::HandsOff>,
 }
 
 #[derive(Serialize)]
@@ -1085,6 +1093,10 @@ pub async fn approve_plan(
             }
             other => storage_error(other),
         })?;
+    drop(store);
+    if let Some(settings) = &request.hands_off {
+        crate::writer::autopilot::enable(&state, &run.id, settings, &approval.approved_by);
+    }
     Ok((StatusCode::CREATED, Json(PlanApproved { approval, run })))
 }
 
@@ -1578,7 +1590,17 @@ async fn schedule_writer(
         .get(&task.repository_id)
         .cloned()
         .unwrap_or_default();
-    if !crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await {
+    // A repair continues an existing candidate in its own Luuna-owned worktree
+    // on the approved base, which the developer's later commits never touch:
+    // while the planned base is still an ancestor of HEAD (history was not
+    // rewritten), the repair proceeds on the approved base and the published
+    // pull request shows any conflict to the developer, who merges (ADR 0105).
+    let at_base =
+        crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await;
+    let repairable = repair_hash.is_some()
+        && !at_base
+        && base_is_ancestor(&state, &root, &base, &observation.head_commit).await;
+    if !at_base && !repairable {
         return Err(conflict(format!(
             "repository HEAD {} is no longer the planned base {}; re-confirm the manifest and re-plan",
             observation.head_commit, base
@@ -1747,6 +1769,27 @@ async fn schedule_writer(
         let _ = writer_worker(worker_state, job, rx).await;
     });
     Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+/// Whether `base` is an ancestor of `head` in the developer's checkout.
+/// Read-only; any failure answers no.
+async fn base_is_ancestor(state: &AppState, root: &FsPath, base: &str, head: &str) -> bool {
+    if base.is_empty() || head.is_empty() {
+        return false;
+    }
+    let run = tokio::process::Command::new(&state.config.git_program)
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", base, head])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    matches!(
+        tokio::time::timeout(Duration::from_secs(30), run).await,
+        Ok(Ok(status)) if status.success()
+    )
 }
 
 /// The repair writer's feedback: the previous candidate's reason, check records,

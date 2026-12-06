@@ -1,0 +1,397 @@
+//! Hands-off workflows: an approval may ask the runtime to drive the approved
+//! plan through implementation, candidate validation and independent review,
+//! the plan's bounded automatic repair and, when the manifest policy says
+//! `publish: automatic_pr`, publication. The driver only calls the same route
+//! handlers a client calls, so every gate (approval, baseline, candidate
+//! identity, validation, review, pre-push policy, idempotent publication
+//! intents) applies unchanged; merge stays the developer's.
+//!
+//! The choice is durable as a `workflow.hands_off` run event, so a restarted
+//! runtime resumes it ([`resume_on_start`]): an approved workflow is
+//! implemented, a pending or interrupted candidate is validated again in a new
+//! generation, and a reviewed candidate is published under its stable
+//! idempotency key. An approved workflow whose repository writer slot is busy
+//! waits for it (`workflow.queued`) instead of being refused.
+use crate::{candidates::CandidateRequest, writer::Implement, AppState};
+use axum::{extract::Path, extract::State, http::StatusCode, Json};
+use luuna_domain::{CandidateStatus, RunState};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+
+pub(crate) const HANDS_OFF_EVENT: &str = "workflow.hands_off";
+const QUEUED_EVENT: &str = "workflow.queued";
+const STOPPED_EVENT: &str = "workflow.hands_off_stopped";
+const RESUMED_EVENT: &str = "workflow.hands_off_resumed";
+const TICK: Duration = Duration::from_millis(200);
+
+/// Drivers in this process, by store identity and run, so one runtime never
+/// drives a workflow twice and a reopened data directory resumes afresh.
+fn drivers() -> &'static Mutex<HashSet<(usize, String)>> {
+    static DRIVERS: OnceLock<Mutex<HashSet<(usize, String)>>> = OnceLock::new();
+    DRIVERS.get_or_init(Default::default)
+}
+fn resumed() -> &'static Mutex<HashSet<usize>> {
+    static RESUMED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    RESUMED.get_or_init(Default::default)
+}
+fn identity(state: &AppState) -> usize {
+    std::sync::Arc::as_ptr(&state.store) as usize
+}
+
+/// The provider and model the approval named for every session it drives.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandsOff {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Record the choice on the run and start its driver.
+pub(crate) fn enable(state: &AppState, run_id: &str, settings: &HandsOff, approved_by: &str) {
+    let recorded = state.store.lock().ok().and_then(|mut store| {
+        store
+            .append_event(
+                run_id,
+                HANDS_OFF_EVENT,
+                json!({"provider": settings.provider, "model": settings.model, "approved_by": approved_by, "publish": "per manifest policy"}),
+            )
+            .ok()
+    });
+    if recorded.is_some() {
+        spawn(state, run_id.to_owned(), settings.clone());
+    }
+}
+
+/// Resume every hands-off workflow a previous runtime left unfinished. Called
+/// once per opened runtime; a no-op outside a Tokio runtime.
+pub fn resume_on_start(state: &AppState) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    if !resumed()
+        .lock()
+        .map(|mut set| set.insert(identity(state)))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let Ok(store) = state.store.lock() else {
+        return;
+    };
+    let Ok(runs) = store.runs() else {
+        return;
+    };
+    let mut pending = Vec::new();
+    for run in runs {
+        if run.metadata["kind"] != "workflow"
+            || !matches!(
+                run.state,
+                RunState::Approved
+                    | RunState::Validating
+                    | RunState::Interrupted
+                    | RunState::Reviewed
+            )
+        {
+            continue;
+        }
+        let Some(settings) = settings_of(&store, &run.id) else {
+            continue;
+        };
+        pending.push((run.id, settings));
+    }
+    drop(store);
+    for (run_id, settings) in pending {
+        if let Ok(mut store) = state.store.lock() {
+            let _ = store.append_event(
+                &run_id,
+                RESUMED_EVENT,
+                json!({"reason": "runtime restarted; the hands-off workflow continues"}),
+            );
+        }
+        spawn(state, run_id, settings);
+    }
+}
+
+fn settings_of(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff> {
+    let events = store.events_after(run_id, 0).ok()?;
+    let mut settings = None;
+    for event in events {
+        match event.event_type.as_str() {
+            HANDS_OFF_EVENT => {
+                settings = serde_json::from_value::<HandsOffEvent>(event.payload)
+                    .ok()
+                    .map(|e| HandsOff {
+                        provider: e.provider,
+                        model: e.model,
+                    })
+            }
+            STOPPED_EVENT => settings = None,
+            _ => {}
+        }
+    }
+    settings
+}
+
+#[derive(serde::Deserialize)]
+struct HandsOffEvent {
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+fn spawn(state: &AppState, run_id: String, settings: HandsOff) {
+    let key = (identity(state), run_id.clone());
+    if !drivers()
+        .lock()
+        .map(|mut set| set.insert(key.clone()))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut driver = Driver {
+            state,
+            run_id,
+            settings,
+            queued: false,
+        };
+        driver.drive().await;
+        // The AppState clone drops here, before the driver slot is freed.
+        drop(driver);
+        if let Ok(mut set) = drivers().lock() {
+            set.remove(&key);
+        }
+    });
+}
+
+struct Driver {
+    state: AppState,
+    run_id: String,
+    settings: HandsOff,
+    queued: bool,
+}
+
+enum Step {
+    Wait,
+    Stop(Option<String>),
+}
+
+impl Driver {
+    async fn drive(&mut self) {
+        loop {
+            if self.state.shutting_down() {
+                return;
+            }
+            match self.step().await {
+                Step::Wait => tokio::time::sleep(TICK).await,
+                Step::Stop(None) => return,
+                Step::Stop(Some(reason)) => {
+                    self.event(STOPPED_EVENT, json!({"reason": reason}));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn event(&self, kind: &str, payload: Value) {
+        if let Ok(mut store) = self.state.store.lock() {
+            let _ = store.append_event(&self.run_id, kind, payload);
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.state
+            .active
+            .lock()
+            .map(|active| active.contains_key(&self.run_id))
+            .unwrap_or(true)
+    }
+
+    async fn step(&mut self) -> Step {
+        let observed = (|| {
+            let store = self.state.store.lock().ok()?;
+            let run = store.get_run(&self.run_id).ok()??;
+            let candidate = store.current_candidate(&self.run_id).ok()?;
+            let manifest = store.current_manifest(&run.project_id).ok()?;
+            Some((run, candidate, manifest))
+        })();
+        let Some((run, candidate, manifest)) = observed else {
+            return Step::Stop(Some("the workflow record cannot be read".into()));
+        };
+        if self.active() {
+            return Step::Wait;
+        }
+        match run.state {
+            RunState::Approved => self.implement().await,
+            RunState::Implementing | RunState::Reviewing => Step::Wait,
+            RunState::Validating | RunState::Interrupted => match candidate {
+                Some(evidence)
+                    if matches!(
+                        (run.state, evidence.status),
+                        (RunState::Validating, CandidateStatus::Pending)
+                            | (RunState::Interrupted, CandidateStatus::Interrupted)
+                    ) =>
+                {
+                    self.validate(evidence.candidate.hash).await
+                }
+                Some(_) if run.state == RunState::Validating => Step::Wait,
+                _ => Step::Stop(Some(format!(
+                    "workflow is {}; no candidate can be validated, so the next plan revision is required",
+                    words(run.state)
+                ))),
+            },
+            RunState::Reviewed => {
+                let Some(evidence) = candidate.filter(|e| e.status == CandidateStatus::Reviewed)
+                else {
+                    return Step::Stop(Some("reviewed workflow has no reviewed candidate".into()));
+                };
+                let policy = manifest.map(|m| m.manifest.policy.publish.clone());
+                if policy.as_deref() != Some("automatic_pr") {
+                    return Step::Stop(Some(format!(
+                        "manifest policy publish is {}; publish the reviewed candidate yourself",
+                        policy.unwrap_or_else(|| "missing".into())
+                    )));
+                }
+                self.publish(evidence.candidate.hash).await
+            }
+            other => Step::Stop(Some(format!(
+                "workflow is {}; inspect its evidence, then repair or re-plan",
+                words(other)
+            ))),
+        }
+    }
+
+    async fn implement(&mut self) -> Step {
+        let request = Implement {
+            task_id: None,
+            provider: self.settings.provider.clone(),
+            model: self.settings.model.clone(),
+        };
+        match crate::writer::implement(
+            State(self.state.clone()),
+            Path(self.run_id.clone()),
+            Some(Json(request)),
+        )
+        .await
+        {
+            Ok(_) => Step::Wait,
+            Err(error) => {
+                if busy(error.status, &error.error) {
+                    if !self.queued {
+                        self.queued = true;
+                        self.event(QUEUED_EVENT, json!({"reason": error.error}));
+                    }
+                    Step::Wait
+                } else {
+                    Step::Stop(Some(format!("implementation refused: {}", error.error)))
+                }
+            }
+        }
+    }
+
+    async fn validate(&mut self, hash: String) -> Step {
+        let request = CandidateRequest {
+            candidate_hash: hash,
+            auto_repair: true,
+            provider: self.settings.provider.clone(),
+            model: self.settings.model.clone(),
+        };
+        match crate::candidates::validate(
+            State(self.state.clone()),
+            Path(self.run_id.clone()),
+            Json(request),
+        )
+        .await
+        {
+            Ok(_) => Step::Wait,
+            Err(error) if busy(error.0, &error.1) => Step::Wait,
+            Err(error) => Step::Stop(Some(format!("validation refused: {}", error.1))),
+        }
+    }
+
+    async fn publish(&mut self, hash: String) -> Step {
+        // A stable key: a restart, or a client that published first under it,
+        // replays the one publication instead of duplicating it.
+        let short: String = hash
+            .strip_prefix("sha256:")
+            .unwrap_or(&hash)
+            .chars()
+            .take(32)
+            .collect();
+        let request = crate::publication::PublishRequest {
+            expected_hash: hash.clone(),
+            idempotency_key: format!("hands-off-{short}"),
+        };
+        let existing = self
+            .state
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.get_publication(&self.run_id, &hash).ok().flatten());
+        if let Some(existing) = existing {
+            if existing.idempotency_key != request.idempotency_key {
+                // Someone published this candidate already; nothing is left to drive.
+                return Step::Stop(None);
+            }
+        }
+        match crate::publication::publish(
+            State(self.state.clone()),
+            Path(self.run_id.clone()),
+            Json(request),
+        )
+        .await
+        {
+            Ok(_) => Step::Stop(None),
+            Err(error) if busy(error.0, &error.1) => Step::Wait,
+            Err(error) => Step::Stop(Some(format!("publication refused: {}", error.1))),
+        }
+    }
+}
+
+/// A refusal that only means "not now": the run or its repository writer slot
+/// is held by other work, or the runtime's four active runs are in use.
+fn busy(status: StatusCode, reason: &str) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::CONFLICT
+            && (reason.contains("one writer per repository")
+                || reason.contains("already has an active writer")
+                || reason.contains("already has active work")
+                || reason.contains("has active work")
+                || reason.contains("already active")))
+}
+
+fn words(state: RunState) -> String {
+    serde_json::to_string(&state)
+        .unwrap_or_default()
+        .trim_matches('"')
+        .replace('_', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_slot_refusals_are_waited_out() {
+        assert!(busy(
+            StatusCode::CONFLICT,
+            "repository app already has an active writer; one writer per repository"
+        ));
+        assert!(busy(
+            StatusCode::TOO_MANY_REQUESTS,
+            "four runs are already active"
+        ));
+        assert!(!busy(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "implementation refused: no baseline recorded"
+        ));
+        assert!(!busy(
+            StatusCode::CONFLICT,
+            "repository HEAD a is no longer the planned base b; re-confirm the manifest and re-plan"
+        ));
+    }
+}

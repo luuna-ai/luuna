@@ -66,6 +66,7 @@ TICKETS
   tickets source <ticket>           Show a ticket's source identity and reconciliation state
   tickets reconcile <ticket>        Reconcile a ticket edited outside Luuna
   tickets reconcile-all [project]   Reconcile every ticket of a project edited outside Luuna
+  tickets adopt [project] <issue>   Adopt existing Missions issues as runtime tickets
   tickets query                     List issues with filters: status, type, label, priority,
                                     assignee
   tickets new-issue                 Create an issue directly in the store (agents; lu tickets create

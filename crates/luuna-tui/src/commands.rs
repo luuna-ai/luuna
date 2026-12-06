@@ -1836,6 +1836,17 @@ pub async fn run(
                 .post(&format!("/projects/{}/tickets/reconcile", e(0)), None, s)
                 .await
         }
+        "tickets.adopt" => {
+            let issue = js_trim(&input.args[1]);
+            let body = if issue == "all" {
+                obj![("all", J::Bool(true))]
+            } else {
+                obj![("issue_id", J::str(issue))]
+            };
+            client
+                .post(&format!("/projects/{}/tickets/adopt", e(0)), Some(&body), s)
+                .await
+        }
         "tickets.update" => {
             let title = input.flag("title").map(|v| js_trim(&v.text()));
             let intent = input.flag("intent").map(|v| js_trim(&v.text()));
@@ -1945,11 +1956,14 @@ pub async fn run(
             if !acknowledged.starts_with("sha256:") {
                 return Err(Failure::error("Approve the plan by its exact hash."));
             }
-            let body = obj![
+            let mut body = obj![
                 ("plan_revision", plan.get("revision").clone()),
                 ("plan_hash", acknowledged),
                 ("approved_by", approver)
             ];
+            if input.truthy("hands-off") {
+                body.set("hands_off", crate::js::J::obj());
+            }
             client
                 .post(
                     &format!(
@@ -2815,7 +2829,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 96);
+        assert_eq!(table.commands.len(), 97);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

@@ -8,6 +8,7 @@ tickets (also ticket)
   tickets source           -> runtime ticket-source
   tickets reconcile        -> runtime reconcile-ticket
   tickets reconcile-all    -> runtime reconcile-tickets
+  tickets adopt            -> runtime adopt-issue
   tickets query            -> missions list
   tickets new-issue        -> missions create
   tickets show-issue       -> missions show

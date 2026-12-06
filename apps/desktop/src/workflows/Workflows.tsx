@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { ComponentContext, LuunaClient, PlanRevision, TaskRecord, TestingPrerequisite } from "@luuna/api-client";
+import type { AdoptIssuesRequest, ComponentContext, LuunaClient, PlanRevision, TaskRecord, TestingPrerequisite } from "@luuna/api-client";
 import { retryIdentity } from "../ProjectComponents";
-import { Alert, Button, EmptyState, Inline, ListGroup, Section } from "@luuna/ui";
+import { Alert, Button, EmptyState, Inline, ListGroup, Section, TextField } from "@luuna/ui";
 import { advisoryTasksForTicket, rowsFromProposal, setupTicketDraft, ticketTextSizes, tooLong, triageFields } from "./model";
 import { DEFAULT_RUN_SETTINGS, emptyTicketForm, usePatchState } from "./settings";
 import { useTicketDetail, useWorkflowData } from "./useWorkflowData";
@@ -40,6 +40,7 @@ const SCOPE_TAIL = "You approve the exact plan; Luuna implements it in its own w
 export function Workflows({ client, projectId, repositoryId, repositoryIds = [repositoryId], prerequisites = [], manifestConfirmed, connectionEpoch = 0, componentContext, componentsEnabled = false, componentEpoch = 0, focusTicket = null, onChanged }: Props) {
   const data = useWorkflowData(client, projectId, connectionEpoch, componentEpoch);
   const [settings, updateSettings] = usePatchState(DEFAULT_RUN_SETTINGS);
+  const [adoptIssue, setAdoptIssue] = useState("");
   const [form, updateForm] = usePatchState(emptyTicketForm(repositoryId));
   const ticketDelivery = useRef<{ content: string; key: string } | null>(null);
   const work = useWorkflowActions({
@@ -127,6 +128,23 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
       data.reload();
     });
   }
+  /** Adopts one Missions issue, or every open one, as runtime tickets; a repeat adoption returns the same ticket. */
+  function adopt(request: AdoptIssuesRequest) {
+    work.guarded("Issue adoption", async (signal) => {
+      if (!client) return;
+      const result = await client.adoptIssues(projectId, request, signal);
+      if (signal.aborted) return;
+      setAdoptIssue("");
+      const adopted = `${result.adopted.length} issue(s) adopted${result.adopted.length ? `: ${result.adopted.map((ticket) => ticket.id).join(", ")}` : ""}`;
+      if (result.failed.length > 0) work.setError(`${adopted}; ${result.failed.length} could not be: ${result.failed.map((failure) => `${failure.issue_id}: ${failure.reason}`).join("; ")}`);
+      data.reload();
+    });
+  }
+  const adoptControls = componentsEnabled && <Inline wrap gap={2} className="workflow-adopt">
+    <TextField label="Missions issue id" value={adoptIssue} onChange={(event) => setAdoptIssue(event.target.value)} />
+    <Button disabled={!client || work.busy || !adoptIssue.trim()} data-capability="tickets.adopt" onClick={() => adopt({ issue_id: adoptIssue.trim() })}>Adopt issue</Button>
+    <Button variant="text" disabled={!client || work.busy} data-capability="tickets.adopt" onClick={() => adopt({ all: true })}>Adopt all open</Button>
+  </Inline>;
   const accessory = componentsEnabled
     ? <Inline gap={2}><Button variant="text" disabled={!client || work.busy} data-capability="tickets.reconcile.all" onClick={reconcileAll}>Reconcile all tickets</Button>{refresh}</Inline>
     : refresh;
@@ -143,6 +161,7 @@ export function Workflows({ client, projectId, repositoryId, repositoryIds = [re
         snapshots={data.snapshots} diffs={work.inspections.diffs} attempts={work.inspections.attempts} publications={work.inspections.publications}
         tasks={work.inspections.tasks} logs={work.inspections.logs} busy={work.busy} connected={client !== null} actions={actions} repositoryIds={repositoryIds} />
     </ListGroup>}
+    {adoptControls}
     <TicketForm form={form} update={updateForm} sizes={sizes} tooLong={blocked} disabled={!client || work.busy || !manifestConfirmed} manifestConfirmed={manifestConfirmed} repositoryIds={repositoryIds} scoped={scoped} onCreate={createTicket} />
     <RunSettings settings={settings} update={updateSettings} repositoryId={repositoryId} repositoryIds={repositoryIds} error={work.error} advisoryTasks={detail ? advisoryTasksForTicket((data.tickets.plans[detail.id] ?? []).map((plan) => plan.id), data.runs, work.inspections.tasks) : []} />
   </Section>;

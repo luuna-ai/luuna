@@ -1770,6 +1770,32 @@
       }
     },
     {
+      "id": "tickets.adopt",
+      "name": "adopt-issue",
+      "action": "Adopt a Missions issue",
+      "context": "project",
+      "detail": "Binds a runtime ticket to an existing open Missions issue (from lu tickets new-issue) instead of creating a duplicate: the ticket takes the issue's title, description as intent, type, priority and labels, and the issue gains the ticket's marker. Adopting the same issue again returns the same ticket; a closed issue or one another ticket holds is refused. The issue all adopts every open issue no ticket holds yet.",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "issue",
+          "description": "The Missions issue id, or all for every open issue",
+          "prompt": "Missions issue id (or all)"
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough",
+          "walkthrough-a8e3"
+        ],
+        "flags": {}
+      }
+    },
+    {
       "id": "plans.create",
       "name": "plan",
       "action": "Planning",
@@ -1910,6 +1936,10 @@
         },
         "approved-by": {
           "description": "the approver's name (default developer)"
+        },
+        "hands-off": {
+          "boolean": true,
+          "description": "drive the approved plan hands-off: implement, validate, review, bounded repair and publication per the manifest policy"
         }
       },
       "example": {

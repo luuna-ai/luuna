@@ -1402,6 +1402,33 @@ fn format_reconciled_tickets(summary: &J) -> R<String> {
     Ok(lines.join("\n"))
 }
 
+fn format_adopted_issues(summary: &J) -> R<String> {
+    let adopted = f(summary, "adopted")?;
+    let failed = f(summary, "failed")?;
+    let mut lines = vec![format!(
+        "{}: {} issue(s) adopted, {} failed",
+        s(f(summary, "project_id")?),
+        s(&len(adopted)?),
+        s(&len(failed)?)
+    )];
+    for ticket in iterate(adopted)? {
+        lines.push(format!(
+            "  {}  {}  {}",
+            sid(f(&ticket, "id")?),
+            s(f(&ticket, "status")?).replace('_', " "),
+            s(f(&ticket, "title")?)
+        ));
+    }
+    for row in iterate(failed)? {
+        lines.push(format!(
+            "  {}  failed: {}",
+            s(f(&row, "issue_id")?),
+            s(f(&row, "reason")?)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn format_discovery(discovery: &J) -> R<String> {
     let repositories = f(discovery, "repositories")?;
     let mut checks = Vec::new();
@@ -1785,6 +1812,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "intent.sprouts.reject" => format!("{}  {}  {}", s(f(v, "id")?), s(f(v, "status")?), s(f(v, "decidedBy")?)),
         "tickets.create" | "tickets.show" | "tickets.reconcile" | "tickets.update" | "tickets.close" | "tickets.reopen" => format_ticket(v)?,
         "tickets.reconcile.all" => format_reconciled_tickets(v)?,
+        "tickets.adopt" => format_adopted_issues(v)?,
         "memory.update" => format!("{}  {}  {}\n  {}\n  provenance: {}", s(f(v, "id")?), s(f(v, "scope")?), s(f(v, "hash")?), s(f(v, "content")?), s(f(v, "provenance")?)),
         "memory.user.export" => {
             let memory = f(v, "memory")?;

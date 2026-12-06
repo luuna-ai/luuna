@@ -38,5 +38,6 @@ export function RunSettings({ settings, update, repositoryId, repositoryIds, err
     </InlineFields>
     <Hint className="workflow-models-note">Applies to the next writer, validation/reviewer or repair action. Every independent review uses a fresh session.</Hint>
     <Checkbox className="workflow-auto-repair" label="Repair automatically within approved budgets" checked={settings.autoRepair} onChange={(event) => update({ autoRepair: event.target.checked })} />
+    <Checkbox className="workflow-hands-off" label="Hands-off: after approval, the runtime runs the plan through implementation, validation and review" checked={settings.handsOff} onChange={(event) => update({ handsOff: event.target.checked })} />
   </Stack></Surface>;
 }
