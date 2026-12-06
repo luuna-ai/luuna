@@ -287,6 +287,9 @@ fn prepare(state: &AppState, id: &str, expected_hash: &str) -> Result<Prepared, 
         )),
         other => internal(other),
     })?;
+    // The pre-push scan and the published range start at the base the
+    // candidate was actually built on (ADR 0105 amendment, base follows main).
+    let plan = crate::writer::effective_plan(&store, id, plan);
     let active_leases = store.active_worktree_leases().map_err(internal)?;
     let leases = store.worktree_leases(id).map_err(internal)?;
     let registrations = store.repositories(&run.project_id).map_err(internal)?;

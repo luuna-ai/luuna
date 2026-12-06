@@ -652,6 +652,18 @@ fn acknowledgement_problem(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Why a name cannot change a project's autonomy (the same rule as the api-client's).
+fn autonomy_name_problem(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty() {
+        Some("Type your name with --as to change autonomy.")
+    } else if lower.starts_with("agent:") || lower.starts_with("policy:") {
+        Some("Only a person can change autonomy; agent: and policy: identities are refused.")
+    } else {
+        None
+    }
+}
+
 /// Reads a document argument: a file path, or `-` for standard input.
 async fn document(io: &dyn Io, source: &str) -> Result<String, Failure> {
     if source == "-" {
@@ -2165,6 +2177,59 @@ pub async fn run(
                 )
                 .await
         }
+        "autonomy.show" => client.get(&format!("/projects/{}/autonomy", e(0)), s).await,
+        "autonomy.set" | "autonomy.pause" | "autonomy.resume" => {
+            let mut name = input.text_if("as").map(|t| js_trim(&t)).unwrap_or_default();
+            if name.is_empty() && io.interactive() {
+                name = js_trim(
+                    &io.prompt("Type your name to change this project's autonomy".into())
+                        .await?,
+                );
+            }
+            if let Some(problem) = autonomy_name_problem(&name) {
+                return Err(refusal(problem));
+            }
+            if bytes(&name) > LIMIT_APPROVER {
+                return Err(refusal(format!(
+                    "The name is {} bytes; the runtime accepts at most {LIMIT_APPROVER} (UTF-8).",
+                    bytes(&name)
+                )));
+            }
+            let path = format!("/projects/{}/autonomy", e(0));
+            if command.id != "autonomy.set" {
+                let verb = if command.id == "autonomy.pause" {
+                    "pause"
+                } else {
+                    "resume"
+                };
+                let mut body = obj![("by", name)];
+                if let Some(reason) = input.text_if("reason").map(|t| js_trim(&t)) {
+                    if !reason.is_empty() {
+                        body.set("reason", J::str(reason));
+                    }
+                }
+                return client.post(&format!("{path}/{verb}"), Some(&body), s).await;
+            }
+            let setting = match document(io, &a(1))
+                .await
+                .ok()
+                .and_then(|text| js::parse(&text).ok())
+            {
+                Some(value) if value.is_obj() || matches!(value, J::Null) => value,
+                _ => {
+                    return Err(refusal(
+                        "The autonomy setting is not a JSON object (or null to clear it).",
+                    ))
+                }
+            };
+            let current = client.get(&path, s).await?;
+            let body = obj![
+                ("expected_revision", field(&current, "revision")?.clone()),
+                ("acknowledged_by", name),
+                ("setting", setting)
+            ];
+            client.request("PUT", &path, Some(&body), s).await
+        }
         "runs.cancel" => {
             client
                 .post(&format!("/runs/{}/cancel", e(0)), None, s)
@@ -2968,7 +3033,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 103);
+        assert_eq!(table.commands.len(), 107);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

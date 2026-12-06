@@ -9,7 +9,7 @@ const read = path => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
 const compiled = new Map();
-const starterPairs = [['project', 'project'], ['result', 'check-result'], ['event', 'event'], ['scout-result', 'scout-result'], ['approval-policy', 'approval-policy'], ['scouting-run', 'scouting-run'], ['approval', 'approval']];
+const starterPairs = [['project', 'project'], ['result', 'check-result'], ['event', 'event'], ['scout-result', 'scout-result'], ['approval-policy', 'approval-policy'], ['scouting-run', 'scouting-run'], ['approval', 'approval'], ['autonomy', 'autonomy']];
 let checks = 0;
 for (const [schema, fixture] of starterPairs) {
   const definition = read(`schemas/${schema}.schema.json`);

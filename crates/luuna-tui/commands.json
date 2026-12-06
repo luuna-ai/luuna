@@ -994,6 +994,115 @@
       }
     },
     {
+      "id": "autonomy.show",
+      "name": "autonomy",
+      "action": "Autonomy setting inspection",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {},
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {}
+      }
+    },
+    {
+      "id": "autonomy.set",
+      "name": "set-autonomy",
+      "action": "Autonomy setting",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        },
+        {
+          "name": "setting",
+          "description": "path of the luuna-autonomy/1 JSON document, or - for standard input; the JSON null clears the setting",
+          "prompt": "Autonomy setting file path"
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "your own name (required; agent: and policy: identities are refused)",
+          "prompt": "Type your name to change this project's autonomy"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough",
+          "-"
+        ],
+        "flags": {
+          "as": "Ada"
+        }
+      }
+    },
+    {
+      "id": "autonomy.pause",
+      "name": "autonomy-pause",
+      "action": "Pause autonomy",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "your own name (required; agent: and policy: identities are refused)",
+          "prompt": "Type your name to change this project's autonomy"
+        },
+        "reason": {
+          "description": "why autonomy is paused"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {
+          "as": "Ada"
+        }
+      }
+    },
+    {
+      "id": "autonomy.resume",
+      "name": "autonomy-resume",
+      "action": "Resume autonomy",
+      "context": "project",
+      "args": [
+        {
+          "name": "project",
+          "context": true
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "your own name (required; agent: and policy: identities are refused)",
+          "prompt": "Type your name to change this project's autonomy"
+        },
+        "reason": {
+          "description": "why autonomy resumes"
+        }
+      },
+      "example": {
+        "args": [
+          "walkthrough"
+        ],
+        "flags": {
+          "as": "Ada"
+        }
+      }
+    },
+    {
       "id": "memory.starter",
       "name": "memory-starter",
       "action": "Starter memory",

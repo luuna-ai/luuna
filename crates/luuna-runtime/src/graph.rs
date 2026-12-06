@@ -79,6 +79,7 @@ pub(crate) async fn implement_graph(
             )
             .map_err(internal)?
             .ok_or_else(|| unprocessable("the workflow's plan revision is missing"))?;
+        let plan = crate::writer::effective_plan(&store, &run.id, plan);
         if let Some(task_id) = &request.task_id {
             if !plan.tasks.iter().any(|t| &t.id == task_id) {
                 return Err(unprocessable("task is not part of the plan"));
@@ -206,9 +207,15 @@ pub(crate) async fn implement_graph(
             "an explicit provider and model are required".into(),
         ));
     }
-    // Every task repository must still be at its planned base, with its
-    // registered identity; each repository's required recipes fingerprint
-    // the host separately, as its baseline did.
+    // Every task repository keeps its registered identity. A first run of the
+    // graph starts each repository from the default branch's current base
+    // when the approved base is an ancestor of it (ADR 0105 amendment, base
+    // follows main); a resumed graph keeps the base its completed tasks were
+    // built on, which must still be HEAD (store-only commits aside). Each
+    // repository's required recipes fingerprint the host separately, as its
+    // baseline did.
+    let mut plan = plan;
+    let mut advances = Vec::new();
     let mut fingerprints = BTreeMap::new();
     for (repository_id, registration) in &registrations {
         let root = PathBuf::from(&registration.local_path);
@@ -225,18 +232,34 @@ pub(crate) async fn implement_graph(
             .get(repository_id)
             .cloned()
             .unwrap_or_default();
-        if !crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await {
-            return Err(conflict(format!(
-                "repository {repository_id} HEAD {} is no longer the planned base {base}; re-confirm the manifest and re-plan",
-                observation.head_commit
-            )));
-        }
         let repository = manifest
             .manifest
             .repositories
             .iter()
             .find(|r| &r.id == repository_id)
             .ok_or_else(|| unprocessable("repository is not part of the confirmed manifest"))?;
+        if resume.is_some() {
+            if !crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await
+            {
+                return Err(conflict(format!(
+                    "repository {repository_id} HEAD {} is no longer the base {base} this task graph was built on; plan again",
+                    observation.head_commit
+                )));
+            }
+        } else {
+            let (actual, advance) = crate::writer::implementation_base(
+                &state,
+                &root,
+                repository_id,
+                observation.branch.as_deref(),
+                &observation.head_commit,
+                &repository.default_branch,
+                &base,
+            )
+            .await?;
+            plan.base_commits.insert(repository_id.clone(), actual);
+            advances.extend(advance);
+        }
         let recipes: Vec<_> = repository
             .checks
             .iter()
@@ -271,10 +294,13 @@ pub(crate) async fn implement_graph(
                 "four runs are already active".into(),
             ));
         }
-        let (run, _) = state
-            .store
-            .lock()
-            .map_err(internal)?
+        let mut store = state.store.lock().map_err(internal)?;
+        for advance in &advances {
+            store
+                .append_event(&run.id, crate::writer::BASE_ADVANCED_EVENT, advance.clone())
+                .map_err(internal)?;
+        }
+        let (run, _) = store
             .begin_graph_implementation(&run.id, run.revision, &fingerprints, resume.as_deref())
             .map_err(|e| match e {
                 StorageError::Domain(luuna_domain::DomainError::BaselineRequired(detail)) => {
@@ -519,7 +545,7 @@ impl Scheduler {
                                 );
                             }
                         }
-                        TaskOutcome::Failed(reason) => {
+                        TaskOutcome::Failed(reason) | TaskOutcome::Unchanged(reason) => {
                             self.settle(&task_id, TaskState::Failed, Some(&reason), None);
                         }
                         TaskOutcome::Stopped(reason) => {
@@ -657,6 +683,7 @@ impl Scheduler {
             repair_feedback: None,
             preparation_seconds: 0,
             component_resources: self.component_resources.clone(),
+            follow_up: None,
             graph: Some(GraphContext {
                 producers,
                 advisories,

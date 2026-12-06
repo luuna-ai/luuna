@@ -1164,9 +1164,9 @@ pub(crate) async fn record_approval_locked(
             .ok_or_else(ticket_not_found)?;
         (plan, ticket)
     };
-    crate::missions::ensure_current(&state, &guard_ticket).await?;
+    crate::missions::ensure_current(state, &guard_ticket).await?;
     crate::integrations::resolve_approved(
-        &state,
+        state,
         &guard_plan.project_id,
         guard_plan.component_context.as_ref(),
     )
@@ -1236,7 +1236,7 @@ pub(crate) async fn record_approval_locked(
         })?;
     drop(store);
     if let Some(settings) = &request.hands_off {
-        crate::writer::autopilot::enable(&state, &run.id, settings, &approval.approved_by);
+        crate::writer::autopilot::enable(state, &run.id, settings, &approval.approved_by);
     }
     Ok((approval, run))
 }
@@ -1265,6 +1265,7 @@ pub async fn list_attempts(
     Ok(Json(store.attempts(&id).map_err(internal)?))
 }
 
+#[derive(Clone)]
 pub(crate) struct WriterJob {
     pub(crate) run_id: String,
     pub(crate) attempt: AttemptRecord,
@@ -1289,6 +1290,9 @@ pub(crate) struct WriterJob {
     /// scheduler owns the run's state and the candidate set, so the worker
     /// settles only its attempt, lease and task, and reports its outcome.
     pub(crate) graph: Option<GraphContext>,
+    /// Set on a retry after an attempt that changed no file: the follow-up
+    /// the writer reads before the ticket's acceptance criteria.
+    pub(crate) follow_up: Option<String>,
 }
 
 /// What a consumer task's writer receives from its completed producers.
@@ -1465,6 +1469,11 @@ pub(crate) enum TaskOutcome {
     Failed(String),
     /// Cancelled, or interrupted by runtime shutdown.
     Stopped(String),
+    /// The attempt changed no file and settled alone, leaving the run
+    /// implementing for the next attempt of the plan's budget. Only a
+    /// single writer or repair attempt reports it, and [`writer_worker`]
+    /// never returns it.
+    Unchanged(String),
 }
 
 /// Schedule the approved workflow's writer. Everything that can be refused is
@@ -1644,6 +1653,10 @@ async fn schedule_writer(
             .get_plan(plan_id, plan_revision)
             .map_err(internal)?
             .ok_or_else(|| unprocessable("the workflow's plan revision is missing"))?;
+        // The plan as this workflow runs it: a base that already advanced
+        // past the approved one (an earlier attempt, or the candidate a
+        // repair continues) is the base from here on.
+        let plan = effective_plan(&store, &run.id, plan);
         // Only an implementer task writes; a repair of a single-repository
         // set never re-runs the advisory task that preceded its writer.
         let task = match &request.task_id {
@@ -1726,9 +1739,15 @@ async fn schedule_writer(
             "an explicit provider and model are required".into(),
         ));
     }
-    // The repository must still be at the planned base; a moved HEAD means the
-    // developer has new work the plan never saw. Dirty files are allowed: the
-    // writer never touches this checkout.
+    // Base follows main (ADR 0105 amendment): the writer never touches this
+    // checkout, so a first implementation whose approved base is an
+    // ancestor of the default branch's current base starts from that current
+    // base in its own worktree, and the advance is recorded so every later
+    // gate sees the actual base. A repair continues its candidate on the
+    // workflow's base while that base is still an ancestor of HEAD, and the
+    // published pull request shows any conflict to the developer, who merges.
+    // Dirty files are allowed. Anything else (history rewritten, another
+    // branch) refuses with the reason.
     let root = PathBuf::from(&registration.local_path);
     let observation = state
         .git
@@ -1740,27 +1759,6 @@ async fn schedule_writer(
         .identity
         .matches(&observation.identity)
         .map_err(|e| crate::projects::identity_changed(&plan.project_id, &task.repository_id, e))?;
-    let base = plan
-        .base_commits
-        .get(&task.repository_id)
-        .cloned()
-        .unwrap_or_default();
-    // A repair continues an existing candidate in its own Luuna-owned worktree
-    // on the approved base, which the developer's later commits never touch:
-    // while the planned base is still an ancestor of HEAD (history was not
-    // rewritten), the repair proceeds on the approved base and the published
-    // pull request shows any conflict to the developer, who merges (ADR 0105).
-    let at_base =
-        crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await;
-    let repairable = repair_hash.is_some()
-        && !at_base
-        && base_is_ancestor(&state, &root, &base, &observation.head_commit).await;
-    if !at_base && !repairable {
-        return Err(conflict(format!(
-            "repository HEAD {} is no longer the planned base {}; plan again (a new plan bases on the current HEAD of the default branch)",
-            observation.head_commit, base
-        )));
-    }
     let repository = manifest
         .manifest
         .repositories
@@ -1768,6 +1766,37 @@ async fn schedule_writer(
         .find(|r| r.id == task.repository_id)
         .cloned()
         .ok_or_else(|| unprocessable("repository is not part of the confirmed manifest"))?;
+    let base = plan
+        .base_commits
+        .get(&task.repository_id)
+        .cloned()
+        .unwrap_or_default();
+    let mut plan = plan;
+    let advance = if repair_hash.is_some() {
+        let at_base =
+            crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await;
+        if !at_base && !base_is_ancestor(&state, &root, &base, &observation.head_commit).await {
+            return Err(conflict(format!(
+                "repository HEAD {} does not descend from the workflow's base {}; plan again (a new plan bases on the current HEAD of the default branch)",
+                observation.head_commit, base
+            )));
+        }
+        None
+    } else {
+        let (actual, advance) = implementation_base(
+            &state,
+            &root,
+            &task.repository_id,
+            observation.branch.as_deref(),
+            &observation.head_commit,
+            &repository.default_branch,
+            &base,
+        )
+        .await?;
+        plan.base_commits.insert(task.repository_id.clone(), actual);
+        advance
+    };
+    let plan = plan;
     // The host is fingerprinted for the recipes the plan will run: the
     // manifest's required checks, or for a testing-setup plan the recipes it
     // proposes as the baseline, which the manifest does not hold yet.
@@ -1825,6 +1854,14 @@ async fn schedule_writer(
         }
         let (run, attempt) = {
             let mut store = state.store.lock().map_err(internal)?;
+            // Recorded before admission: an advance that is never followed by
+            // an attempt still names a descendant of the approved base, and
+            // the next implementation starts from it or advances again.
+            if let Some(advance) = &advance {
+                store
+                    .append_event(&run.id, BASE_ADVANCED_EVENT, advance.clone())
+                    .map_err(internal)?;
+            }
             let run = if let Some(ref hash) = repair_hash {
                 store.begin_candidate_repair(&run.id, run.revision, hash, &fingerprint)
             } else {
@@ -1888,6 +1925,7 @@ async fn schedule_writer(
         preparation_seconds: 0,
         component_resources,
         graph: None,
+        follow_up: None,
     };
     drop(_components);
     // The claim is held. Everything after it, including the bounded artifact reads
@@ -1924,6 +1962,83 @@ async fn schedule_writer(
         let _ = writer_worker(worker_state, job, rx).await;
     });
     Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+/// The run event that records a workflow implementing from a newer base than
+/// its approved plan names (ADR 0105 amendment, base follows main): payload
+/// `{repository_id, from, to}`. The latest event per repository is the
+/// workflow's actual base for that repository.
+pub(crate) const BASE_ADVANCED_EVENT: &str = "workflow.base_advanced";
+
+/// The plan as the workflow actually runs it: the approved plan with each
+/// repository's base replaced by the latest `workflow.base_advanced` target.
+/// Only `base_commits` changes; the plan's identity and hash stay the
+/// approved ones, so approval still binds the exact plan, and every later
+/// gate (writer, checks, review diff, pre-push scan) sees the base the
+/// candidate was actually built on.
+pub(crate) fn effective_plan(
+    store: &luuna_storage::Store,
+    run_id: &str,
+    mut plan: PlanRevision,
+) -> PlanRevision {
+    let Ok(events) = store.events_after(run_id, 0) else {
+        return plan;
+    };
+    for event in events
+        .iter()
+        .filter(|e| e.event_type == BASE_ADVANCED_EVENT)
+    {
+        if let (Some(repository), Some(to)) = (
+            event.payload["repository_id"].as_str(),
+            event.payload["to"].as_str(),
+        ) {
+            if let Some(base) = plan.base_commits.get_mut(repository) {
+                *base = to.to_owned();
+            }
+        }
+    }
+    plan
+}
+
+/// Where a first implementation of `repository_id` starts: the workflow's
+/// current base when HEAD is still at it (store-only commits aside), or the
+/// checkout's current base when that descends from it, in which case the
+/// second value is the advance to record. Anything else (history rewritten,
+/// another branch checked out) refuses with the reason.
+pub(crate) async fn implementation_base(
+    state: &AppState,
+    root: &FsPath,
+    repository_id: &str,
+    branch: Option<&str>,
+    head: &str,
+    default_branch: &str,
+    base: &str,
+) -> Result<(String, Option<Value>), ApiError> {
+    if crate::stores::at_planned_base(state, root, base, head).await {
+        return Ok((base.to_owned(), None));
+    }
+    if !crate::stores::is_ancestor(state, root, base, head).await {
+        return Err(conflict(format!(
+            "repository {repository_id} HEAD {head} does not descend from the approved base {base} (history was rewritten or another line of work is checked out); plan again"
+        )));
+    }
+    if branch != Some(default_branch) {
+        return Err(conflict(format!(
+            "repository {repository_id} HEAD {head} moved past the approved base {base} on {}, not on the default branch {default_branch}; switch the checkout back to {default_branch}, or plan again",
+            match branch {
+                Some(branch) => format!("branch {branch}"),
+                None => "a detached HEAD".to_owned(),
+            }
+        )));
+    }
+    let current = crate::stores::store_base(state, root, head, Some(base)).await;
+    if current == base {
+        return Ok((current, None));
+    }
+    Ok((
+        current.clone(),
+        Some(json!({"repository_id": repository_id, "from": base, "to": current})),
+    ))
 }
 
 /// Whether `base` is an ancestor of `head` in the developer's checkout.
@@ -3150,7 +3265,12 @@ fn writer_prompt(job: &WriterJob) -> String {
         .map(|(i, c)| format!("{}. {c}", i + 1))
         .collect();
     format!(
-        "Ticket: {title}\n\n{intent}\n\nAcceptance criteria:\n{criteria}",
+        "{follow_up}Ticket: {title}\n\n{intent}\n\nAcceptance criteria:\n{criteria}",
+        follow_up = job
+            .follow_up
+            .as_deref()
+            .map(|note| format!("{note}\n\n"))
+            .unwrap_or_default(),
         title = job.ticket.title,
         intent = format_args!(
             "{}\n\n{}",
@@ -3182,7 +3302,92 @@ enum Outcome {
     Timeout,
 }
 
+/// The reason a writer attempt that changed nothing settles with.
+const NO_CHANGE: &str = "writer settled without changing any file";
+
+/// Run a writer job. An attempt that changes no file is one failed attempt,
+/// not a failed workflow: while the plan's attempt budget allows, the next
+/// attempt starts at once with a follow-up that says no file changed and
+/// restates the acceptance criteria. Once the budget is spent the workflow
+/// fails as before. Time and cost budgets bind every attempt as usual.
 pub(crate) async fn writer_worker(
+    state: AppState,
+    job: WriterJob,
+    cancel: watch::Receiver<bool>,
+) -> TaskOutcome {
+    let mut job = job;
+    loop {
+        let template = job.clone();
+        let reason = match writer_attempt(state.clone(), job, cancel.clone()).await {
+            TaskOutcome::Unchanged(reason) => reason,
+            outcome => return outcome,
+        };
+        let fail = |reason: String| {
+            let _ = state.finish(
+                &template.run_id,
+                RunState::Failed,
+                json!({"reason": reason}),
+            );
+            TaskOutcome::Failed(reason)
+        };
+        if *cancel.borrow() {
+            return fail(format!("{reason}; cancelled before the next attempt"));
+        }
+        let trigger = if template.previous_candidate.is_some() {
+            "repair_retry"
+        } else {
+            "no_change_retry"
+        };
+        let attempt = state.store.lock().map_err(|e| e.to_string()).and_then(|mut store| {
+            store
+                .start_attempt(
+                    &format!("attempt-{}", uuid::Uuid::new_v4()),
+                    &template.run_id,
+                    &template.task.id,
+                    template.plan.budgets.max_attempts,
+                    json!({
+                        "provider": template.provider,
+                        "model": template.model,
+                        "environment_fingerprint": template.attempt.payload.get("environment_fingerprint"),
+                        "pi_version": template.attempt.payload.get("pi_version"),
+                        "trigger": trigger,
+                        "repair_of": template.attempt.payload.get("repair_of"),
+                        "retry_of": template.attempt.id,
+                    }),
+                )
+                .map_err(|e| e.to_string())
+        });
+        let attempt = match attempt {
+            Ok(attempt) => attempt,
+            Err(error) => return fail(format!("{reason}; no further attempt: {error}")),
+        };
+        let _ = state.event(
+            &template.run_id,
+            "attempt.retrying",
+            json!({"previous_attempt": template.attempt.id, "attempt": attempt.id, "number": attempt.number, "max_attempts": template.plan.budgets.max_attempts, "reason": reason}),
+        );
+        let criteria: Vec<String> = template
+            .task
+            .acceptance_criteria
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{}. {c}", i + 1))
+            .collect();
+        job = WriterJob {
+            attempt,
+            preparation_seconds: 0,
+            follow_up: Some(format!(
+                "Follow-up: your previous attempt ({previous} of {max}) ended without changing any file, so it produced no candidate. This attempt starts again from the same base. Make the file changes the task needs; do not end your turn after only reading or planning. The acceptance criteria are:\n{criteria}",
+                previous = template.attempt.number,
+                max = template.plan.budgets.max_attempts,
+                criteria = criteria.join("\n"),
+            )),
+            ..template
+        };
+    }
+}
+
+async fn writer_attempt(
     state: AppState,
     job: WriterJob,
     mut cancel: watch::Receiver<bool>,
@@ -3919,10 +4124,7 @@ pub(crate) async fn writer_worker(
             return Ok(Judged::Advised(result));
         }
         if changes.is_empty() {
-            return Err(reject(
-                "writer settled without changing any file".to_owned(),
-                None,
-            ));
+            return Err(reject(NO_CHANGE.to_owned(), None));
         }
         let message = format!(
             "Luuna candidate for ticket {} task {} (plan {}@{})",
@@ -4039,6 +4241,38 @@ pub(crate) async fn writer_worker(
                 Some(changes) => json!({"changes": changes, "usage": usage_json}),
                 None => usage_json,
             };
+            // A no-change attempt with budget left settles only itself; the
+            // worker starts the next attempt (the run stays implementing).
+            let retry = rejected.reason == NO_CHANGE
+                && rejected.commit.is_none()
+                && reconciled.is_none()
+                && !uncertain
+                && !graph_task
+                && !*cancel.borrow()
+                && state
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.attempts(&run_id).ok())
+                    .is_some_and(|attempts| {
+                        (attempts.len() as u32) < job.plan.budgets.max_attempts
+                    });
+            if retry {
+                let mut payload = json!({"reason": NO_CHANGE, "retry": true});
+                if let (Value::Object(target), Value::Object(extra)) = (&mut payload, extra) {
+                    target.extend(extra);
+                }
+                if let Ok(mut store) = state.store.lock() {
+                    let _ = store.release_worktree_lease(
+                        &lease_id,
+                        LeaseState::Released,
+                        None,
+                        Some(NO_CHANGE),
+                    );
+                    let _ = store.finish_attempt(&attempt_id, AttemptState::Failed, payload);
+                }
+                return TaskOutcome::Unchanged(NO_CHANGE.to_owned());
+            }
             let reason = if rejected.commit.is_some() {
                 rejected.reason
             } else {

@@ -54,3 +54,7 @@ Storage's manifest binding no longer requires a plan's base to equal the manifes
 2. Approval binds the exact plan hash, and the hash includes `base_commits`.
 3. The implement gate still requires HEAD to equal the plan base, ignoring store-only commits.
 4. Repair across a moved base stays as ADR 0105 describes.
+
+## Amendment (2026-12-06, base follows main)
+
+Store-only commits are still skipped when finding a base. The base a plan was approved at no longer has to equal the implementation base; it must be an ancestor of it. See the base-follows-main amendment to [ADR 0105](0105-hands-off-workflows.md).

@@ -1579,6 +1579,94 @@
       "acknowledgment": "The request names the acknowledging human (acknowledged_by); the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0103)."
     },
     {
+      "id": "autonomy.show",
+      "title": "Read a project's autonomy setting",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/autonomy",
+      "client_method": "getAutonomy",
+      "desktop": "autonomy.show",
+      "tui": "autonomy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "docs/decisions/0106-self-healing-loop.md"
+      ]
+    },
+    {
+      "id": "autonomy.set",
+      "title": "Set or clear a project's autonomy setting, acknowledged by a named human",
+      "method": "PUT",
+      "route": "/api/v1/projects/{id}/autonomy",
+      "client_method": "setAutonomy",
+      "desktop": "autonomy.set",
+      "tui": "set-autonomy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0106-self-healing-loop.md"
+      ],
+      "acknowledgment": "The request names the acknowledging human; the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0106)."
+    },
+    {
+      "id": "autonomy.pause",
+      "title": "Pause a project's autonomy at once, named by a human",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/autonomy/pause",
+      "client_method": "pauseAutonomy",
+      "desktop": "autonomy.pause",
+      "tui": "autonomy-pause",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0106-self-healing-loop.md"
+      ],
+      "acknowledgment": "The request names the acknowledging human; the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0106)."
+    },
+    {
+      "id": "autonomy.resume",
+      "title": "Resume a project's paused autonomy, named by a human",
+      "method": "POST",
+      "route": "/api/v1/projects/{id}/autonomy/resume",
+      "client_method": "resumeAutonomy",
+      "desktop": "autonomy.resume",
+      "tui": "autonomy-resume",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0106-self-healing-loop.md"
+      ],
+      "acknowledgment": "The request names the acknowledging human; the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0106)."
+    },
+    {
       "id": "plans.approve_by_policy",
       "title": "Approve a plan revision under the project's standing approval policy, or record why it does not qualify",
       "method": "POST",

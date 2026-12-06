@@ -60,14 +60,18 @@ pub struct CandidateRequest {
     pub model: Option<String>,
 }
 
+/// The workflow's plan with each repository's actual base (ADR 0105
+/// amendment, base follows main): the diff, checks, review and repair all
+/// bind the base the candidate was built on, never a stale approved one.
 fn plan_for(store: &luuna_storage::Store, run: &RunRecord) -> Result<PlanRevision, ApiError> {
-    store
+    let plan = store
         .get_plan(
             run.metadata["plan_id"].as_str().unwrap_or_default(),
             run.metadata["plan_revision"].as_u64().unwrap_or_default(),
         )
         .map_err(internal)?
-        .ok_or_else(|| invalid("workflow plan is missing"))
+        .ok_or_else(|| invalid("workflow plan is missing"))?;
+    Ok(crate::writer::effective_plan(store, &run.id, plan))
 }
 
 /// Candidate evidence and the runtime's action decisions. Each decision comes

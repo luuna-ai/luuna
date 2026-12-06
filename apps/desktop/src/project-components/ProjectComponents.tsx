@@ -6,6 +6,7 @@ import { BeaconPrompts } from "./Prompts";
 import { StoreMode } from "./StoreMode";
 import { RepoConfig } from "./RepoConfig";
 import { ApprovalPolicyEditor } from "./ApprovalPolicy";
+import { AutonomyEditor } from "./Autonomy";
 import { useComponents } from "./useComponents";
 import type { ComponentsProps } from "./useComponents";
 
@@ -30,6 +31,7 @@ export function ProjectComponents(props: ComponentsProps) {
     <StoreMode client={client} projectId={projectId} onChanged={() => state.setRefreshTick((value) => value + 1)} />
     <RepoConfig client={client} projectId={projectId} />
     <ApprovalPolicyEditor client={client} projectId={projectId} />
+    <AutonomyEditor client={client} projectId={projectId} />
     <IntentPanel client={client} projectId={projectId} />
     <ExplorationPanel client={client} projectId={projectId} />
     {status?.enabled && <>

@@ -271,6 +271,7 @@ mod agent_sandbox;
 pub mod app_agent;
 mod approval_policy;
 mod audit;
+mod autonomy;
 mod baselines;
 mod candidates;
 pub mod data_dir;
@@ -296,6 +297,7 @@ mod roots_routes;
 mod scaffold;
 mod scout_schema;
 mod scout_session;
+mod steward;
 mod store_mode;
 pub mod stores;
 mod writer;
@@ -732,6 +734,7 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     writer::autopilot::resume_on_start(&state);
+    steward::resume_on_start(&state);
     let protected = Router::new()
         .route(
             "/api/v1/projects/{id}/components",
@@ -909,6 +912,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/projects/{id}/approval-policy",
             get(approval_policy::get_policy).put(approval_policy::put_policy),
+        )
+        .route(
+            "/api/v1/projects/{id}/autonomy",
+            get(autonomy::get_autonomy).put(autonomy::put_autonomy),
+        )
+        .route(
+            "/api/v1/projects/{id}/autonomy/pause",
+            post(autonomy::pause_autonomy),
+        )
+        .route(
+            "/api/v1/projects/{id}/autonomy/resume",
+            post(autonomy::resume_autonomy),
         )
         .route(
             "/api/v1/projects",

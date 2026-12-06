@@ -186,6 +186,10 @@ plan
   plan scouting-cancel  -> runtime scouting-cancel
   plan policy           -> runtime approval-policy
   plan set-policy       -> runtime set-approval-policy
+  plan autonomy         -> runtime autonomy
+  plan set-autonomy     -> runtime set-autonomy
+  plan autonomy-pause   -> runtime autonomy-pause
+  plan autonomy-resume  -> runtime autonomy-resume
 run
   run list             -> runtime runs
   run show             -> runtime run
