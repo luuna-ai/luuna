@@ -350,3 +350,120 @@ pub(crate) async fn commit_checkout_store(
         Err(error) => eprintln!("luuna-runtime: .luuna changes left uncommitted: {error}"),
     }
 }
+
+/// Run a read-only git command in `root` and return its trimmed stdout, or
+/// `None` when it fails or times out.
+async fn git_read(state: &AppState, root: &Path, args: &[&str]) -> Option<String> {
+    let run = tokio::process::Command::new(&state.config.git_program)
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(30), run).await {
+        Ok(Ok(output)) if output.status.success() => {
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `base` is `head` or an ancestor of it. A git failure is `false`.
+pub(crate) async fn is_ancestor(state: &AppState, root: &Path, base: &str, head: &str) -> bool {
+    !base.is_empty()
+        && (base == head
+            || git_read(state, root, &["merge-base", "--is-ancestor", base, head])
+                .await
+                .is_some())
+}
+
+/// How far back [`store_base`] walks Luuna's own store commits.
+const STORE_WALK_LIMIT: usize = 1000;
+
+/// The code commit under `head`: `head` walked back along its first parents
+/// past commits that change only `.luuna/` (Luuna's store commits, ADR 0068,
+/// or a component `sync`), never past `stop`. Every commit skipped carries
+/// tickets, memory and prompts only, so the code at the result is the code at
+/// `head` (ADR 0077). A git failure stops the walk where it is.
+pub(crate) async fn store_base(
+    state: &AppState,
+    root: &Path,
+    head: &str,
+    stop: Option<&str>,
+) -> String {
+    if stop == Some(head) {
+        return head.to_owned();
+    }
+    let range = match stop {
+        Some(stop) => format!("{stop}..{head}"),
+        None => head.to_owned(),
+    };
+    let limit = format!("--max-count={STORE_WALK_LIMIT}");
+    let Some(listed) = git_read(state, root, &["rev-list", "--first-parent", &limit, &range]).await
+    else {
+        return head.to_owned();
+    };
+    let commits: Vec<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
+    let mut base = head.to_owned();
+    for (index, commit) in commits.iter().enumerate() {
+        let parent = match (commits.get(index + 1), stop) {
+            (Some(parent), _) => (*parent).to_owned(),
+            (None, Some(stop)) => stop.to_owned(),
+            (None, None) => match git_read(
+                state,
+                root,
+                &["rev-parse", "--verify", "-q", &format!("{commit}^")],
+            )
+            .await
+            {
+                Some(parent) => parent,
+                None => break,
+            },
+        };
+        if matches!(
+            state.git.store_only_since(root, &parent, head).await,
+            Ok(true)
+        ) {
+            base = parent;
+        } else {
+            break;
+        }
+    }
+    base
+}
+
+/// The canonical current base of a repository for a new plan (ADR 0090
+/// amendment, luuna-7ac0): the registered checkout's HEAD, walked back past
+/// Luuna's store-only commits but never past the base the manifest was
+/// confirmed at. HEAD must be on the manifest's default branch and descend
+/// from the confirmed base; otherwise the refusal says why, and re-confirming
+/// the manifest is the way on.
+pub(crate) async fn current_base(
+    state: &AppState,
+    root: &Path,
+    branch: Option<&str>,
+    head: &str,
+    default_branch: &str,
+    confirmed: &str,
+) -> Result<String, String> {
+    if branch != Some(default_branch) {
+        return Err(format!(
+            "the checkout is {} and not on the manifest's default branch {default_branch}; switch it back to {default_branch}, or re-confirm the manifest",
+            match branch {
+                Some(branch) => format!("on branch {branch}"),
+                None => "at a detached HEAD".to_owned(),
+            }
+        ));
+    }
+    if confirmed.is_empty() {
+        return Err("the manifest recorded no base commit for this repository".to_owned());
+    }
+    if !is_ancestor(state, root, confirmed, head).await {
+        return Err(format!(
+            "HEAD {head} does not descend from the base {confirmed} the manifest was confirmed at (history was rewritten); re-confirm the manifest"
+        ));
+    }
+    Ok(store_base(state, root, head, Some(confirmed)).await)
+}

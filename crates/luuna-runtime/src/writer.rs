@@ -659,6 +659,61 @@ pub async fn list_plans(
 /// Record an immutable plan revision for a ticket. The runtime, not the client,
 /// binds it to the ticket revision, the current manifest hash, that manifest's
 /// recorded base commits and its required recipes, then seals the hash.
+/// Each ticket repository's current base for a new plan (ADR 0090 amendment,
+/// luuna-7ac0), with the hash of the manifest it was computed against: the
+/// checkout's HEAD on the default branch, walked back past Luuna's
+/// store-only commits to no earlier than the confirmed base. A repository
+/// without one carries the reason, which refuses only a task that targets it.
+type PlanBases = (String, BTreeMap<String, Result<String, String>>);
+
+async fn plan_bases(state: &AppState, ticket: &Ticket) -> Result<PlanBases, ApiError> {
+    let (manifest, registrations) = {
+        let store = state.store.lock().map_err(internal)?;
+        let manifest = store
+            .current_manifest(&ticket.project_id)
+            .map_err(internal)?
+            .ok_or_else(|| unprocessable("confirm a manifest before planning"))?;
+        let registrations = store.repositories(&ticket.project_id).map_err(internal)?;
+        (manifest, registrations)
+    };
+    let mut bases = BTreeMap::new();
+    for repository in &manifest.manifest.repositories {
+        if !ticket.repository_ids.contains(&repository.id) {
+            continue;
+        }
+        let Some(confirmed) = manifest.base_commits.get(&repository.id) else {
+            continue;
+        };
+        let Some(registration) = registrations
+            .iter()
+            .find(|r| r.repository_id == repository.id)
+        else {
+            bases.insert(
+                repository.id.clone(),
+                Err("the repository is not registered".to_owned()),
+            );
+            continue;
+        };
+        let root = PathBuf::from(&registration.local_path);
+        let base = match state.git.inspect(&root).await {
+            Ok(observation) => {
+                crate::stores::current_base(
+                    state,
+                    &root,
+                    observation.branch.as_deref(),
+                    &observation.head_commit,
+                    &repository.default_branch,
+                    confirmed,
+                )
+                .await
+            }
+            Err(error) => Err(format!("repository inspection failed: {error}")),
+        };
+        bases.insert(repository.id.clone(), base);
+    }
+    Ok((manifest.hash, bases))
+}
+
 pub async fn create_plan(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -703,6 +758,7 @@ pub async fn create_plan(
         request.component_context.as_ref(),
     )
     .await?;
+    let current_bases = plan_bases(&state, &current_ticket).await?;
     let mut store = state.store.lock().map_err(internal)?;
     let ticket = store
         .get_ticket(&id)
@@ -712,6 +768,11 @@ pub async fn create_plan(
         .current_manifest(&ticket.project_id)
         .map_err(internal)?
         .ok_or_else(|| unprocessable("confirm a manifest before planning"))?;
+    if current_bases.0 != manifest.hash {
+        return Err(conflict(
+            "the manifest changed while the plan was being made; plan again",
+        ));
+    }
     let requested: Vec<&PlanTaskRequest> = match (&request.task, request.tasks.as_slice()) {
         (Some(task), []) => vec![task],
         (None, tasks) if !tasks.is_empty() => tasks.iter().collect(),
@@ -843,11 +904,20 @@ pub async fn create_plan(
                 "container execution profile is not implemented; only native execution runs",
             ));
         }
-        let base = manifest
-            .base_commits
-            .get(&task.repository_id)
-            .cloned()
-            .ok_or_else(|| unprocessable("manifest recorded no base commit for this repository"))?;
+        let base = match current_bases.1.get(&task.repository_id) {
+            Some(Ok(base)) => base.clone(),
+            Some(Err(reason)) => {
+                return Err(conflict(format!(
+                    "repository {} has no current base to plan on: {reason}",
+                    task.repository_id
+                )))
+            }
+            None => {
+                return Err(unprocessable(
+                    "manifest recorded no base commit for this repository",
+                ))
+            }
+        };
         base_commits.insert(task.repository_id.clone(), base);
         if purpose == TicketPurpose::TestingSetup {
             // Validated as manifest checks: the same executable, argument and
@@ -1643,7 +1713,7 @@ async fn schedule_writer(
         && base_is_ancestor(&state, &root, &base, &observation.head_commit).await;
     if !at_base && !repairable {
         return Err(conflict(format!(
-            "repository HEAD {} is no longer the planned base {}; re-confirm the manifest and re-plan",
+            "repository HEAD {} is no longer the planned base {}; plan again (a new plan bases on the current HEAD of the default branch)",
             observation.head_commit, base
         )));
     }
