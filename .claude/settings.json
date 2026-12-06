@@ -38,6 +38,15 @@
           }
         ],
         "matcher": ""
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "awk '/^## Build Luuna with Luuna/{p=1} p&&/^## Read and preserve/{exit} p' AGENTS.md"
+          }
+        ]
       }
     ]
   },

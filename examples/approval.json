@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.1",
+  "id": "approval-example",
+  "plan_id": "plan-example",
+  "plan_revision": 1,
+  "plan_hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "approved_by": "policy:444444444444",
+  "approved_at": "2026-12-06T12:04:00Z",
+  "permissions": {
+    "repositories": {
+      "repo-example": [
+        "src/queue.rs"
+      ]
+    },
+    "operations": [
+      "read",
+      "write",
+      "shell"
+    ]
+  },
+  "approver_kind": "policy",
+  "policy_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+  "rules": [
+    {
+      "rule": "allowed_paths",
+      "passed": true,
+      "detail": "all writer paths match src/**"
+    }
+  ],
+  "policy_id": "project-example"
+}

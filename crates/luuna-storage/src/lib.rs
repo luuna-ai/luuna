@@ -12,6 +12,7 @@ use std::{
 };
 use thiserror::Error;
 
+mod approval_policy;
 mod backup;
 mod baselines;
 mod component_index;
@@ -28,6 +29,7 @@ mod purge;
 mod ticket_index;
 mod validation;
 mod writer;
+pub use approval_policy::write_approval_policy_file;
 pub use backup::{
     backup_database, inspect_database, restore_database, BackupReport, DatabaseStatus,
     RestoreReport,
@@ -905,6 +907,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (11, MIGRATION_11),
     (12, MIGRATION_12),
     (13, MIGRATION_13),
+    (14, MIGRATION_14),
 ];
 
 /// The highest schema version this build creates and understands. A database
@@ -1138,6 +1141,13 @@ pub(crate) fn refuse_removed_project(connection: &Connection, project_id: &str) 
 
 /// A removed project stays on disk with its history; `removed_at` takes it off
 /// every list and frees its checkouts (ADR 0063).
+const MIGRATION_14: &str = "
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS approval_policies(project_id TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT, payload TEXT NOT NULL,
+ created_at TEXT NOT NULL, PRIMARY KEY(project_id,revision));
+INSERT OR IGNORE INTO schema_migrations(version) VALUES (14);
+COMMIT;
+";
 const MIGRATION_13: &str = "
 BEGIN IMMEDIATE;
 ALTER TABLE projects ADD COLUMN removed_at TEXT;

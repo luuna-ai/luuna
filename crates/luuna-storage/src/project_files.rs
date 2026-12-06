@@ -122,17 +122,30 @@ pub fn read_project_store_mode(data_dir: &Path, project_id: &str) -> Result<Stor
 /// synced and renamed over the previous file. Nothing is touched when the id
 /// or the mode is invalid or a link is in the way.
 pub fn write_project_store_mode(data_dir: &Path, project_id: &str, mode: &StoreMode) -> Result<()> {
-    let path = project_store_file_path(data_dir, project_id)?;
+    project_store_file_path(data_dir, project_id)?;
     let file = ProjectStoreFile {
         project_id: project_id.to_string(),
         mode: mode.clone(),
     };
     let json = file.to_json()?;
     ProjectStoreFile::parse(json.as_bytes())?;
+    write_private_project_file(data_dir, project_id, STORE_FILE, TEMP_FILE, json.as_bytes())
+}
 
+/// Write `<data_dir>/projects/<project_id>/<name>` privately and atomically
+/// through `<temporary_name>`, refusing links on the way.
+pub(crate) fn write_private_project_file(
+    data_dir: &Path,
+    project_id: &str,
+    name: &str,
+    temporary_name: &str,
+    contents: &[u8],
+) -> Result<()> {
+    require_project_id(project_id)?;
     let projects = data_dir.join("projects");
     let folder = projects.join(project_id);
-    let temporary = folder.join(TEMP_FILE);
+    let path = folder.join(name);
+    let temporary = folder.join(temporary_name);
     // Every check happens before anything is created or removed.
     existing(&projects, true)?;
     existing(&folder, true)?;
@@ -178,7 +191,7 @@ pub fn write_project_store_mode(data_dir: &Path, project_id: &str, mode: &StoreM
     }
     let result = (|| -> std::io::Result<()> {
         let mut handle = options.open(&temporary)?;
-        handle.write_all(json.as_bytes())?;
+        handle.write_all(contents)?;
         handle.sync_all()?;
         drop(handle);
         fs::rename(&temporary, &path)

@@ -1473,6 +1473,134 @@
       "acknowledgment": "The developer acknowledges the complete plan hash: the desktop checkbox stands for the hash shown beside it; the TUI's typed approve stands for the complete hash it displayed, and --acknowledge-hash takes that hash or a prefix of at least 8 hex digits of the plan just read. The complete hash is what is sent (ADR 0042)."
     },
     {
+      "id": "scouting.start",
+      "title": "Start a ticket-scoped scouting run that proposes the next plan revision",
+      "method": "POST",
+      "route": "/api/v1/tickets/{id}/scouting",
+      "client_method": "startScouting",
+      "desktop": "scouting.start",
+      "tui": "scout",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client",
+        "capacity"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ]
+    },
+    {
+      "id": "scouting.show",
+      "title": "Read one scouting run",
+      "method": "GET",
+      "route": "/api/v1/scouting/{id}",
+      "client_method": "getScouting",
+      "desktop": "scouting.show",
+      "tui": "scouting",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ]
+    },
+    {
+      "id": "scouting.cancel",
+      "title": "Cancel a scouting run",
+      "method": "POST",
+      "route": "/api/v1/scouting/{id}/cancel",
+      "client_method": "cancelScouting",
+      "desktop": "scouting.cancel",
+      "tui": "scouting-cancel",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ]
+    },
+    {
+      "id": "approval_policy.show",
+      "title": "Read a project's standing approval policy",
+      "method": "GET",
+      "route": "/api/v1/projects/{id}/approval-policy",
+      "client_method": "getApprovalPolicy",
+      "desktop": "approval_policy.show",
+      "tui": "approval-policy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "internal"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ]
+    },
+    {
+      "id": "approval_policy.set",
+      "title": "Set or clear a project's standing approval policy, acknowledged by a named human",
+      "method": "PUT",
+      "route": "/api/v1/projects/{id}/approval-policy",
+      "client_method": "setApprovalPolicy",
+      "desktop": "approval_policy.set",
+      "tui": "set-approval-policy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ],
+      "acknowledgment": "The request names the acknowledging human (acknowledged_by); the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0103)."
+    },
+    {
+      "id": "plans.approve_by_policy",
+      "title": "Approve a plan revision under the project's standing approval policy, or record why it does not qualify",
+      "method": "POST",
+      "route": "/api/v1/plans/{id}/approvals/policy",
+      "client_method": "approvePlanByPolicy",
+      "desktop": "plans.approve_by_policy",
+      "tui": "approve-policy",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0103-scout-swarm-and-standing-approval.md"
+      ]
+    },
+    {
       "id": "runs.list",
       "title": "List runs, newest first",
       "method": "GET",

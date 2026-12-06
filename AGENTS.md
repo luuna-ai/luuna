@@ -1,5 +1,20 @@
 # Luuna repository instructions
 
+## Build Luuna with Luuna (the owner's goal)
+
+Luuna is built **through the Luuna runtime**, so that every agent working here feels the product's pain points as a user and fixes them where they happen. The goal is a product robust enough to advertise as "out of the loop": a developer writes a ticket, and the runtime scouts it, plans it, approves it under a standing policy the developer wrote (ADR 0103), implements, validates, reviews, repairs and publishes a pull request without the developer in between (ADR 0105). Merging stays the developer's.
+
+For every change to this repository:
+
+1. **The work is a runtime ticket.** Use `lu tickets adopt <issue>` (or `lu tickets adopt all`) for existing Missions issues and `lu tickets create` for new work. The work must show up in the desktop app and in `lu home`.
+2. **Plan it in the runtime.** Use `lu scout <ticket> --follow` (scouts propose the plan) or `lu plan create`.
+3. **Approve it in the runtime.** A plan that passes the standing policy is approved by `lu approve-policy <plan>`. Otherwise use `lu plan approve <plan> --hands-off`, after reading the plan. Only a person writes the policy (`lu set-approval-policy … --as <name>`).
+4. **Let the runtime do the work.** The runtime's writer implements; validation, independent review and repair are the runtime's. Follow with `lu run follow <run>` and `lu run audit <run>`. Do not edit the files a run is writing.
+5. **Every pain point becomes a ticket first.** Whenever the runtime refuses, stalls, needs a person or does something surprising, file it with `lu tickets new-issue --type bug --labels dogfood` and the run id and exact output. Then fix it the same way, as a runtime ticket.
+6. **Hand edits are the exception.** Edit by hand only when the runtime cannot run at all: it doesn't build or start, or a bug blocks every run. Each such case gets its own `dogfood` ticket that says why the runtime couldn't do it. Rebuild with `python3 ~/.config/luuna/launch.py build`, restart with `just lu-restart`, and check that `lu health` shows the new build hash.
+
+`lu` with no arguments, `lu plan`, `lu run`, `lu scout` and the other runtime commands are how work is done here. Use them. The runtime's own tests and `scripts/*-smoke.mjs` remain product checks.
+
 ## Read and preserve
 
 Read `docs/CURRENT-ARCHITECTURE.md` and `docs/decisions/` before implementation. Current architecture and accepted ADRs resolve conflicts in older proposals. Original requirements remain full-v1 obligations unless explicitly revised. Preserve existing functionality. Superseded proposals, audits and status reports were removed from the tree in December 2026; they remain in the `v0.1.0` tag (see `docs/README.md`).

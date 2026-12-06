@@ -267,6 +267,7 @@ fn restrict_to_owner(directory: &std::path::Path) -> Result<(), Box<dyn std::err
 mod agent_files;
 mod agent_sandbox;
 pub mod app_agent;
+mod approval_policy;
 mod audit;
 mod baselines;
 mod candidates;
@@ -289,6 +290,8 @@ pub mod roots;
 mod roots_init;
 mod roots_routes;
 mod scaffold;
+mod scout_schema;
+mod scout_session;
 mod store_mode;
 pub mod stores;
 mod writer;
@@ -842,6 +845,9 @@ pub fn router(state: AppState) -> Router {
             post(writer::reconcile_ticket),
         )
         .route("/api/v1/tickets/{id}/close", post(writer::close_ticket))
+        .route("/api/v1/tickets/{id}/scouting", post(scout_session::start))
+        .route("/api/v1/scouting/{id}", get(scout_session::show))
+        .route("/api/v1/scouting/{id}/cancel", post(scout_session::cancel))
         .route("/api/v1/tickets/{id}/reopen", post(writer::reopen_ticket))
         .route("/api/v1/shutdown", post(request_shutdown))
         .route("/api/v1/doctor", get(doctor::doctor))
@@ -892,6 +898,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/plans/{id}", get(writer::get_plan))
         .route("/api/v1/plans/{id}/approvals", post(writer::approve_plan))
+        .route(
+            "/api/v1/plans/{id}/approvals/policy",
+            post(approval_policy::approve_by_policy),
+        )
+        .route(
+            "/api/v1/projects/{id}/approval-policy",
+            get(approval_policy::get_policy).put(approval_policy::put_policy),
+        )
         .route(
             "/api/v1/projects",
             get(projects::list_projects).post(projects::register_project),

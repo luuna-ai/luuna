@@ -1,0 +1,26 @@
+{
+  "schema": "luuna-approval-policy/1",
+  "repositories": [
+    "repo-example"
+  ],
+  "allowed_paths": [
+    "src/**",
+    "tests/**"
+  ],
+  "forbidden_paths": [
+    "src/secrets/**"
+  ],
+  "max_cost_usd": 5,
+  "max_attempts": 3,
+  "max_workers": 2,
+  "max_repairs": 1,
+  "forbid": [
+    "dependencies",
+    "lockfiles",
+    "migrations",
+    "ci",
+    "secrets"
+  ],
+  "require_passing_baseline": true,
+  "expires_at": "2027-01-06T00:00:00Z"
+}

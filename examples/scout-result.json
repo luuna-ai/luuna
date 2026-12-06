@@ -1,0 +1,30 @@
+{
+  "schema": "luuna-scout-result/1",
+  "area": "runtime",
+  "summary": "Illustrative: the scheduler change touches the run queue only.",
+  "evidence": [
+    {
+      "kind": "file",
+      "ref": "src/queue.rs",
+      "quote": "fn enqueue"
+    },
+    {
+      "kind": "atlas",
+      "ref": "mx-000000"
+    }
+  ],
+  "proposal": {
+    "paths": [
+      "src/queue.rs"
+    ],
+    "criteria": [
+      "Queued runs keep FIFO order"
+    ],
+    "risks": [
+      "Replay ordering"
+    ],
+    "checks": [
+      "cargo test -p example"
+    ]
+  }
+}

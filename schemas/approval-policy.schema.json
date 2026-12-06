@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:luuna:approval-policy:1",
+  "title": "Luuna standing approval policy (ADR 0103)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "repositories",
+    "allowed_paths",
+    "forbidden_paths",
+    "max_cost_usd",
+    "max_attempts",
+    "max_workers",
+    "max_repairs",
+    "forbid",
+    "require_passing_baseline",
+    "expires_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "luuna-approval-policy/1"
+    },
+    "repositories": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "allowed_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "forbidden_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "max_cost_usd": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "max_attempts": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_workers": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_repairs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "forbid": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "dependencies",
+          "lockfiles",
+          "migrations",
+          "ci",
+          "secrets"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "require_passing_baseline": {
+      "type": "boolean"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

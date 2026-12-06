@@ -40,6 +40,13 @@ from fragments), `explore_hold_<seconds>`, `explore_expensive`,
 `explore_tokens` and `explore_crash`. Every explorer emits a read and a grep
 tool call whose pattern and result must never be recorded.
 
+The scout branch (ADR 0103) answers a system prompt that names a Luuna scout
+session with a `luuna-scout-result/1` object proposing `<repository>/src`
+(and `<repository>/tests` for the `tests-checks` area). Its working directory
+holds one folder per ticket repository; the scenario of each area comes from
+the first `<repository>/scout-fixture.json`: `scout_valid` (the default),
+`scout_invalid` (prose), `scout_expensive` and `scout_hold_<seconds>`.
+
 As Pi 1.3.0 does, the fixture reads `--system-prompt` from the named file when
 it exists; writer `fixture_args` report the prompt's size and whether it came
 from a file. The `large_session` writer and the `large_agent_end`,

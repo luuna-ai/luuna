@@ -1027,6 +1027,40 @@ pub async fn approve_plan(
     if request.approved_by.trim().is_empty() || request.approved_by.len() > 200 {
         return Err(unprocessable("approved_by must name the approver"));
     }
+    // Only the runtime's policy evaluation records a policy approval.
+    if request
+        .approved_by
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with(luuna_domain::POLICY_APPROVER_PREFIX)
+    {
+        return Err(unprocessable(
+            "approved_by may not name a policy; a standing policy approves through /approvals/policy",
+        ));
+    }
+    let (approval, run) = record_approval(&state, &id, request, PolicyApproval::default()).await?;
+    Ok((StatusCode::CREATED, Json(PlanApproved { approval, run })))
+}
+
+/// How a standing approval policy recorded an approval (ADR 0103); the
+/// default is a person's approval.
+#[derive(Default)]
+pub(crate) struct PolicyApproval {
+    pub policy_id: Option<String>,
+    pub policy_hash: Option<String>,
+    pub rules: Vec<luuna_domain::PolicyRuleResult>,
+}
+
+/// Every gate of a plan approval, then the durable approval and, when asked,
+/// the hands-off driver. A person's approval and a policy's share it.
+pub(crate) async fn record_approval(
+    state: &AppState,
+    id: &str,
+    request: ApprovePlan,
+    policy: PolicyApproval,
+) -> Result<(Approval, RunRecord), ApiError> {
+    let state = state.clone();
+    let id = id.to_owned();
     let _components = state.component_locks.lock().await;
     let (guard_plan, guard_ticket) = {
         let store = state.store.lock().map_err(internal)?;
@@ -1081,6 +1115,13 @@ pub async fn approve_plan(
         approved_by: request.approved_by,
         approved_at: now(),
         permissions: plan.permissions.clone(),
+        approver_kind: policy
+            .policy_hash
+            .is_some()
+            .then_some(luuna_domain::ApproverKind::Policy),
+        policy_id: policy.policy_id,
+        policy_hash: policy.policy_hash,
+        rules: policy.rules,
     };
     let run = store
         .approve_plan(&run.id, run.revision, &approval)
@@ -1097,7 +1138,7 @@ pub async fn approve_plan(
     if let Some(settings) = &request.hands_off {
         crate::writer::autopilot::enable(&state, &run.id, settings, &approval.approved_by);
     }
-    Ok((StatusCode::CREATED, Json(PlanApproved { approval, run })))
+    Ok((approval, run))
 }
 
 pub async fn list_worktrees(

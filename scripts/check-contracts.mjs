@@ -8,11 +8,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = path => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
-const starterPairs = [['project', 'project'], ['result', 'check-result'], ['event', 'event']];
+const compiled = new Map();
+const starterPairs = [['project', 'project'], ['result', 'check-result'], ['event', 'event'], ['scout-result', 'scout-result'], ['approval-policy', 'approval-policy'], ['scouting-run', 'scouting-run'], ['approval', 'approval']];
 let checks = 0;
 for (const [schema, fixture] of starterPairs) {
   const definition = read(`schemas/${schema}.schema.json`);
   const validate = ajv.compile(definition);
+  compiled.set(`schemas/${schema}.schema.json`, validate);
   const example = read(`examples/${fixture}.json`);
   assert.equal(validate(example), true, `${fixture}: ${ajv.errorsText(validate.errors)}`);
   const invalid = structuredClone(example);
@@ -23,7 +25,6 @@ for (const [schema, fixture] of starterPairs) {
 const manifest = read('fixtures/domain/manifest.json');
 const entries = Array.isArray(manifest) ? manifest : manifest.fixtures;
 assert.ok(Array.isArray(entries) && entries.length >= 14, 'Expected valid and invalid fixtures for all seven contracts');
-const compiled = new Map();
 const coverage = new Map();
 for (const item of entries) {
   let validate = compiled.get(item.schema);
@@ -69,7 +70,7 @@ assert.equal(reviewValidator({ ...review, verdict: 'changes_required', findings:
 assert.equal(reviewValidator({ ...review, verdict: 'changes_required', findings: [{ ...finding, explanation: 'red \u001b[31m alert' }] }), false, 'Terminal escapes were accepted in a finding');
 assert.equal(reviewValidator({ ...review, evidence: [' \n\t'] }), false, 'Whitespace-only review evidence was accepted');
 checks += 5;
-console.log(`Contracts: ${checks} positive/negative checks passed across ${compiled.size + starterPairs.length} schemas.`);
+console.log(`Contracts: ${checks} positive/negative checks passed across ${compiled.size} schemas.`);
 // ---- Client capability catalog (R02, A33): one entry per product action, validated against
 // the runtime's served routes, the typed client and the shared failure classes. ----
 const catalogSchema = read('schemas/capability-catalog.schema.json');

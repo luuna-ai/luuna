@@ -619,6 +619,39 @@ fn length(value: &J) -> Result<J, Failure> {
     }
 }
 
+/// How often `scout --follow` re-reads the scouting run.
+const SCOUTING_POLL_MS: u64 = 2000;
+
+/// One progress line for a scouting run being followed.
+fn scouting_progress(run: &J) -> String {
+    let scouts = match run.get("scouts") {
+        J::Arr(items) => items.clone(),
+        _ => Vec::new(),
+    };
+    let reported = scouts
+        .iter()
+        .filter(|scout| scout.get("result_hash").truthy())
+        .count();
+    format!(
+        "Scouting {}: {} · {reported} of {} scouts reported",
+        run.get("id").js(),
+        run.get("state").js(),
+        scouts.len()
+    )
+}
+
+/// Why a name cannot acknowledge an approval policy (the same rule as the api-client's).
+fn acknowledgement_problem(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty() {
+        Some("Type your name with --as to acknowledge the approval policy.")
+    } else if lower.starts_with("agent:") || lower.starts_with("policy:") {
+        Some("Only a person can acknowledge an approval policy; agent: and policy: identities are refused.")
+    } else {
+        None
+    }
+}
+
 /// Reads a document argument: a file path, or `-` for standard input.
 async fn document(io: &dyn Io, source: &str) -> Result<String, Failure> {
     if source == "-" {
@@ -2026,6 +2059,112 @@ pub async fn run(
                 ("events_followed", count.into_inner())
             ])
         }
+        "plans.approve_by_policy" => {
+            client
+                .post(
+                    &format!("/plans/{}/approvals/policy", e(0)),
+                    Some(&J::obj()),
+                    s,
+                )
+                .await
+        }
+        "scouting.start" => {
+            let mut body = obj![("key", key(input))];
+            if let Some(scouts) = integer(input.flag("scouts"), "scouts", 1.0)? {
+                if scouts > 4.0 {
+                    return Err(usage_error("--scouts is 1 to 4."));
+                }
+                body.set("scouts", J::Num(scouts));
+            }
+            if let Some(cost) = input.text_if("cost-usd") {
+                let cost = js::string_to_number(&cost);
+                if !cost.is_finite() || !(0.0..=15.0).contains(&cost) {
+                    return Err(usage_error("--cost-usd is a number from 0 to 15."));
+                }
+                body.set("cost_usd", J::Num(cost));
+            }
+            if let Some(timeout) = integer(input.flag("timeout"), "timeout", 1.0)? {
+                body.set("timeout_seconds", J::Num(timeout));
+            }
+            model_settings(input, &mut body);
+            let mut run = client
+                .post(&format!("/tickets/{}/scouting", e(0)), Some(&body), s)
+                .await?;
+            if !input.truthy("follow") {
+                return Ok(run);
+            }
+            let id = field(&run, "id")?.js();
+            let mut last = String::new();
+            while matches!(run.get("state").as_str(), Some("queued" | "running")) {
+                let progress = scouting_progress(&run);
+                if progress != last {
+                    io.note(&progress);
+                    last = progress;
+                }
+                s.sleep(SCOUTING_POLL_MS).await?;
+                run = client
+                    .get(&format!("/scouting/{}", encode_component(&id)), s)
+                    .await?;
+            }
+            Ok(run)
+        }
+        "scouting.show" => client.get(&format!("/scouting/{}", e(0)), s).await,
+        "scouting.cancel" => {
+            client
+                .post(&format!("/scouting/{}/cancel", e(0)), None, s)
+                .await
+        }
+        "approval_policy.show" => {
+            client
+                .get(&format!("/projects/{}/approval-policy", e(0)), s)
+                .await
+        }
+        "approval_policy.set" => {
+            let mut name = input.text_if("as").map(|t| js_trim(&t)).unwrap_or_default();
+            if name.is_empty() && io.interactive() {
+                name = js_trim(
+                    &io.prompt("Type your name to acknowledge this approval policy".into())
+                        .await?,
+                );
+            }
+            if let Some(problem) = acknowledgement_problem(&name) {
+                return Err(refusal(problem));
+            }
+            if bytes(&name) > LIMIT_APPROVER {
+                return Err(refusal(format!(
+                    "The name is {} bytes; the runtime accepts at most {LIMIT_APPROVER} (UTF-8).",
+                    bytes(&name)
+                )));
+            }
+            let policy = match document(io, &a(1))
+                .await
+                .ok()
+                .and_then(|text| js::parse(&text).ok())
+            {
+                Some(value) if value.is_obj() || matches!(value, J::Null) => value,
+                _ => {
+                    return Err(refusal(
+                        "The approval policy is not a JSON object (or null to remove it).",
+                    ))
+                }
+            };
+            let current = client
+                .get(&format!("/projects/{}/approval-policy", e(0)), s)
+                .await?;
+            let body = obj![
+                ("expected_revision", field(&current, "revision")?.clone()),
+                ("acknowledged_by", name),
+                ("policy", policy)
+            ];
+            client
+                .request(
+                    "PUT",
+                    &format!("/projects/{}/approval-policy", e(0)),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "runs.cancel" => {
             client
                 .post(&format!("/runs/{}/cancel", e(0)), None, s)
@@ -2829,7 +2968,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 97);
+        assert_eq!(table.commands.len(), 103);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

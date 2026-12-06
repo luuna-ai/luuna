@@ -5,6 +5,7 @@ import { AtlasMemory } from "./AtlasMemory";
 import { BeaconPrompts } from "./Prompts";
 import { StoreMode } from "./StoreMode";
 import { RepoConfig } from "./RepoConfig";
+import { ApprovalPolicyEditor } from "./ApprovalPolicy";
 import { useComponents } from "./useComponents";
 import type { ComponentsProps } from "./useComponents";
 
@@ -28,6 +29,7 @@ export function ProjectComponents(props: ComponentsProps) {
       </Surface>}
     <StoreMode client={client} projectId={projectId} onChanged={() => state.setRefreshTick((value) => value + 1)} />
     <RepoConfig client={client} projectId={projectId} />
+    <ApprovalPolicyEditor client={client} projectId={projectId} />
     <IntentPanel client={client} projectId={projectId} />
     <ExplorationPanel client={client} projectId={projectId} />
     {status?.enabled && <>

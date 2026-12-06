@@ -47,7 +47,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$"
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
         },
         "title": {
           "type": "string",
@@ -72,7 +72,7 @@
         },
         "desktop": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
           "description": "The data-capability attribute value on the desktop control that triggers the action; a control may carry several values separated by spaces."
         },
         "desktop_note": {
