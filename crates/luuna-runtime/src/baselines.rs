@@ -794,10 +794,17 @@ async fn changed_checkout(
         state.git.inspect(root).await.map_err(|error| {
             format!("repository could not be re-inspected after a check: {error}")
         })?;
-    // HEAD must still be where the checks started. That is the recorded
-    // commit, or a descendant of it by store commits only (ADR 0077
-    // amendment); any move while checks ran fails.
-    if after.head_commit != head {
+    // HEAD must still be where the checks started, or a descendant of it by
+    // Luuna's own store commits only: the runtime commits `.luuna/` after a
+    // ticket or memory write (ADR 0068), which leaves the code the checks
+    // read unchanged (luuna-7ac0). Any other move while checks ran fails.
+    if after.head_commit != head
+        && !state
+            .git
+            .store_only_since(root, head, &after.head_commit)
+            .await
+            .unwrap_or(false)
+    {
         return Err(format!(
             "HEAD moved from {head} to {} while checks ran; {RERUN}",
             after.head_commit
@@ -918,26 +925,24 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
         );
         return;
     }
-    // The commit the baseline binds to. A plan binds to the base its manifest
-    // was confirmed at, and Luuna's own `.luuna/` store commits do not move
-    // that base (ADR 0077). A ticket, memory or prompt write after the
-    // confirmation moves HEAD by such a commit only, so the baseline records
-    // the confirmed base: the code it checks is the same, and the implement
-    // gate requires exactly that commit (ADR 0090).
+    // The commit the baseline binds to: HEAD walked back past Luuna's own
+    // `.luuna/` store commits (ADR 0068, 0077), never past the base the
+    // manifest was confirmed at. A new plan bases on the same commit (ADR 0090
+    // amendment, luuna-7ac0), so a passing baseline at the current base is
+    // the one the implement gate and the approval policy look for. The code
+    // the checks read is the same at both commits.
     let head = observation.head_commit.clone();
-    let commit = match job
+    let confirmed = job
         .manifest
         .base_commits
         .get(&job.registration.repository_id)
-    {
-        Some(base)
-            if *base != head
-                && crate::stores::at_planned_base(&state, &root, base, &head).await =>
-        {
-            base.clone()
-        }
-        _ => head.clone(),
+        .filter(|base| !base.is_empty())
+        .cloned();
+    let stop = match confirmed {
+        Some(base) if crate::stores::is_ancestor(&state, &root, &base, &head).await => Some(base),
+        _ => None,
     };
+    let commit = crate::stores::store_base(&state, &root, &head, stop.as_deref()).await;
     let tree = match state.git.commit_tree(&root, &commit).await {
         Ok(tree) => tree,
         Err(error) => {

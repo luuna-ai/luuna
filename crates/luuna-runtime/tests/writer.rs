@@ -931,26 +931,107 @@ async fn a_validating_run_whose_checks_never_started_can_be_cancelled() {
 }
 
 #[tokio::test]
-async fn a_code_commit_before_the_baseline_still_binds_it_to_head() {
-    // Only store commits keep the base. A developer commit is recorded at HEAD
-    // and the implement gate refuses it as before.
+async fn a_plan_after_the_default_branch_moved_bases_on_the_new_head() {
+    // The default branch moved past the confirmed base by a developer commit
+    // and then by Luuna's own store commit. A new plan bases on the developer
+    // commit (the current base), the baseline binds to the same commit, and
+    // the implement gate and approval policy accept them without
+    // re-confirming the manifest (ADR 0090 amendment, luuna-7ac0).
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     clean_repository(repo.path());
     register(&harness, repo.path()).await;
     harness.confirm(0, vec![passing_check()]).await;
+    let confirmed = git(repo.path(), &["rev-parse", "HEAD"]);
     fs::write(repo.path().join("extra.txt"), "developer change\n").unwrap();
     git(repo.path(), &["add", "extra.txt"]);
     git(repo.path(), &["commit", "-q", "-m", "developer change"]);
+    let current = git(repo.path(), &["rev-parse", "HEAD"]);
+    store_commit(repo.path(), "{}");
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), current);
     harness.baseline().await;
+    let (_, baselines) = harness
+        .request("GET", "/api/v1/projects/fixture/baselines", None)
+        .await;
+    let recorded = serde_json::to_string(&baselines).unwrap();
+    assert!(
+        recorded.contains(&format!("\"commit\":\"{current}\"")),
+        "{baselines}"
+    );
     let ticket = harness.ticket("write_in_scope").await;
     let opened = harness
         .plan(ticket["id"].as_str().unwrap(), json!({}))
         .await;
+    assert_eq!(opened["plan"]["base_commits"]["app"], current);
+    assert_ne!(opened["plan"]["base_commits"]["app"], confirmed);
+    // Another store commit after planning keeps the plan's base.
+    store_commit(repo.path(), "{\"later\":1}");
     harness.approve(&opened["plan"]).await;
     let run_id = opened["run"]["id"].as_str().unwrap().to_owned();
     let (status, body) = harness.implement(&run_id).await;
-    assert_ne!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(harness.settled(&run_id).await["state"], "validating");
+    let (_, leases) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/worktrees"), None)
+        .await;
+    let worktree = leases[0]["path"].as_str().unwrap();
+    assert_eq!(git(Path::new(worktree), &["rev-parse", "HEAD~1"]), current);
+}
+
+/// Open a plan for a fresh ticket and return the response.
+async fn plan_attempt(harness: &Harness) -> (StatusCode, Value) {
+    let ticket = harness.ticket("write_in_scope").await;
+    let id = ticket["id"].as_str().unwrap();
+    harness
+        .request(
+            "POST",
+            &format!("/api/v1/tickets/{id}/plans"),
+            Some(json!({
+                "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                "budgets": {},
+            })),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_checkout_off_the_default_branch_has_no_current_base() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    git(repo.path(), &["checkout", "-q", "-b", "feature"]);
+    let (status, body) = plan_attempt(&harness).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("on branch feature") && error.contains("default branch main"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn rewritten_history_has_no_current_base() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    fs::write(repo.path().join("extra.txt"), "first\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "to be rewritten"]);
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    git(repo.path(), &["reset", "-q", "--hard", "HEAD~1"]);
+    fs::write(repo.path().join("extra.txt"), "second\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "rewritten"]);
+    let (status, body) = plan_attempt(&harness).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("history was rewritten") && error.contains("re-confirm the manifest"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

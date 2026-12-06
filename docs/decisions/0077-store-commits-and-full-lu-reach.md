@@ -41,3 +41,16 @@ Decision 1 was applied where the writer and the task graph start, but not to the
 A baseline now binds to the confirmed manifest's base commit for its repository when HEAD differs from that base only by store commits (`stores::at_planned_base`, the same check). The checks run where they would have run: the checkout, whose code is the base's code, or the ADR 0084 worktree created at the base when the checkout has other changes. The `baseline.started` event's `checkout.store_commits` names the HEAD and says why. The check after the run still requires HEAD to be exactly where it was when the checks started; any move while they ran, an empty commit included, fails the baseline as before. A developer commit after confirmation still binds the baseline to HEAD and implement is still refused. The gate itself is unchanged.
 
 Evidence: `crates/luuna-runtime/tests/writer.rs` `a_store_commit_before_the_baseline_does_not_block_implementation` (fails on the old code with the baseline bound to the store commit) and `a_code_commit_before_the_baseline_still_binds_it_to_head`.
+
+## Amendment (2026-12-06, luuna-7ac0): plans and baselines follow the current base
+
+A plan's base for each repository is the repository's current base, not the commit recorded when the manifest was confirmed. The current base is the registered checkout's HEAD, walked back along first parents past commits that change only `.luuna/`, and never past the confirmed base. A commit whose only other change is `.gitattributes` gaining `.luuna/` lines also counts as store-only (ADR 0068, this record). HEAD must be on the manifest's default branch and descend from the confirmed base. Otherwise plan creation is refused with the reason, and the developer either switches back to the default branch or re-confirms the manifest.
+
+A baseline binds to the same commit, so a passing baseline at the current base satisfies both the implement gate and the approval-policy baseline rule. While a baseline runs in the checkout, a HEAD that moved only by store-only commits counts as unchanged, because Luuna's own store auto-commit must not fail its evidence.
+
+Storage's manifest binding no longer requires a plan's base to equal the manifest's recorded base. It only requires that a base was recorded for each repository in the plan. This stays safe for four reasons:
+
+1. Plan creation verifies that the base descends from the confirmed base on the default branch.
+2. Approval binds the exact plan hash, and the hash includes `base_commits`.
+3. The implement gate still requires HEAD to equal the plan base, ignoring store-only commits.
+4. Repair across a moved base stays as ADR 0105 describes.
