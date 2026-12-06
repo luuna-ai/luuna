@@ -8,8 +8,8 @@ use axum::{
 };
 use luuna_domain::CandidateEvidence;
 use luuna_domain::{
-    CheckResult, CheckStatus, ExecutionProfile, ManifestCheck, PlanRevision, ReviewResult,
-    RunState, SCHEMA_VERSION,
+    CheckRecipe, CheckResult, CheckStatus, ExecutionProfile, ManifestCheck, PlanRevision,
+    ReviewResult, RunState, SCHEMA_VERSION,
 };
 use luuna_engine_pi::{PiConfig, PiProcess, ReviewerProfile, SessionProfile};
 use luuna_git::{DiffFile, DiffShown, GitError};
@@ -789,6 +789,85 @@ pub async fn validate(
     Ok((StatusCode::ACCEPTED, Json(started)))
 }
 
+/// Seconds a recipe of this shape usually takes when no duration is recorded:
+/// formatters, linters and contract checks first, small suites next, full
+/// suites (`cargo test --workspace`, `npm test`) last.
+fn static_cost(recipe: &CheckRecipe) -> u64 {
+    let text = format!(
+        "{} {} {}",
+        recipe.id,
+        recipe.executable,
+        recipe.args.join(" ")
+    )
+    .to_lowercase();
+    let cheap = [
+        "fmt",
+        "format",
+        "lint",
+        "clippy",
+        "contract",
+        "prettier",
+        "eslint",
+        "typecheck",
+        "tsc",
+    ];
+    if text.contains("--workspace") && text.contains("test") {
+        u64::MAX
+    } else if cheap.iter().any(|word| text.contains(word)) {
+        10
+    } else if text.contains("test") {
+        600
+    } else {
+        60
+    }
+}
+
+fn seconds_between(started: Option<&str>, finished: Option<&str>) -> Option<u64> {
+    let started = chrono::DateTime::parse_from_rfc3339(started?).ok()?;
+    let finished = chrono::DateTime::parse_from_rfc3339(finished?).ok()?;
+    u64::try_from((finished - started).num_seconds()).ok()
+}
+
+/// Required recipes ordered cheapest first: by each recipe's last recorded
+/// duration in the repository's latest baseline, else by [`static_cost`]; a full workspace test suite stays last.
+fn cheapest_first<'a>(
+    state: &AppState,
+    project_id: &str,
+    mut recipes: Vec<&'a CheckRecipe>,
+) -> Vec<&'a CheckRecipe> {
+    let mut recorded: BTreeMap<(String, String), u64> = BTreeMap::new();
+    if let Ok(store) = state.store.lock() {
+        let repositories: std::collections::BTreeSet<&String> =
+            recipes.iter().map(|r| &r.repository_id).collect();
+        for repo in repositories {
+            if let Ok(Some(baseline)) = store.latest_baseline(project_id, repo) {
+                for result in &baseline.results {
+                    if let Some(seconds) =
+                        seconds_between(result.started_at.as_deref(), result.finished_at.as_deref())
+                    {
+                        recorded.insert(
+                            (result.repository_id.clone(), result.recipe_id.clone()),
+                            seconds,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let cost = |recipe: &CheckRecipe| {
+        let fallback = static_cost(recipe);
+        if fallback == u64::MAX {
+            return fallback;
+        }
+        recorded
+            .get(&(recipe.repository_id.clone(), recipe.id.clone()))
+            .copied()
+            .unwrap_or(fallback)
+    };
+    recipes.sort_by_key(|recipe| cost(recipe));
+    recipes
+}
+
 /// A required check the remaining workflow time cut short: the candidate
 /// pauses for a re-plan instead of reading as failed.
 const BUDGET_EXHAUSTED_DURING_CHECKS: &str =
@@ -960,11 +1039,18 @@ async fn pipeline(
     // Every repository's required recipes run inside that repository's
     // candidate worktree, with the set's dependency bindings in the
     // environment; a consumer's failing check fails the whole set.
-    for recipe in plan
-        .required_checks
+    // Fail fast: cheapest recipes first, and the first ordinary failure ends
+    // the run of checks; the rest are recorded as not run (never as passed).
+    let ordered = cheapest_first(state, &plan.project_id, plan.required_checks
         .iter()
         .filter(|c| c.required && repos.contains(&c.repository_id))
-    {
+        .collect());
+    let mut first_failure: Option<usize> = None;
+    for (index, recipe) in ordered.iter().enumerate() {
+        if first_failure.is_some() {
+            break;
+        }
+        let recipe = *recipe;
         let repo = recipe.repository_id.as_str();
         let worktree = worktrees
             .get(repo)
@@ -1083,6 +1169,28 @@ async fn pipeline(
         charge(0)?;
         if check.status == CheckStatus::Cancelled {
             return Err("cancelled; check process group reaped".into());
+        }
+        if check.status == CheckStatus::Failed {
+            first_failure = Some(index);
+        }
+    }
+    if let Some(index) = first_failure {
+        let skipped: Vec<Value> = ordered[index + 1..]
+            .iter()
+            .map(|r| json!({"repository_id": r.repository_id, "recipe_id": r.id, "status": "not_run"}))
+            .collect();
+        if !skipped.is_empty() {
+            if let Ok(mut store) = state.store.lock() {
+                let _ = store.append_event(
+                    id,
+                    "candidate.checks_skipped",
+                    json!({
+                        "candidate_hash": hash,
+                        "reason": format!("required check `{}` of repository {} failed; the remaining required checks were not run (fail fast)", ordered[index].id, ordered[index].repository_id),
+                        "not_run": skipped,
+                    }),
+                );
+            }
         }
     }
     for (repo, worktree) in &worktrees {

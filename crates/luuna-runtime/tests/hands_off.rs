@@ -465,3 +465,112 @@ async fn a_failing_candidate_is_repaired_after_the_developer_head_moved() {
     assert_eq!(harness.pull_requests(), 1);
     assert_no_merge_requests(&harness.fake);
 }
+
+/// A check that fails while `src/main.py` holds the seeded regression.
+const REGRESSION: &str = "from pathlib import Path; import sys, time; bad = 'seeded regression' in Path('src/main.py').read_text(); time.sleep(1 if bad else 0); print('running 1 tests'); print('test result: ' + ('FAILED. 0 passed; 1 failed' if bad else 'ok. 1 passed; 0 failed; 0 ignored; 0 measured')); sys.exit(1 if bad else 0)";
+
+impl Harness {
+    async fn payloads(&self, id: &str, kind: &str) -> Vec<Value> {
+        self.request("GET", &format!("/api/v1/runs/{id}/events"), None)
+            .await
+            .1
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e["type"] == kind)
+            .map(|e| e["payload"].clone())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_repair_takes_the_writer_slot_before_any_new_first_implementation() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(REGRESSION)]).await;
+    // A's candidate fails its check; while it is validated, B's writer takes
+    // the repository slot and holds it, so A's repair finds the slot busy.
+    let a = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&a, "candidate.recorded").await;
+    let b = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&b, "attempt.started").await;
+    // The repair waits for the slot (queued once) instead of pausing.
+    harness.wait_for_event(&a, "workflow.queued").await;
+    assert!(
+        !harness
+            .events(&a)
+            .await
+            .iter()
+            .any(|e| e == "workflow.hands_off_stopped"),
+        "{}",
+        harness.run(&a).await
+    );
+    assert_ne!(harness.run(&a).await["state"], "paused");
+    // A new plan approved while the repair waits does not start ahead of it.
+    let c = harness.approve_hands_off("write_in_scope").await;
+    harness.wait_for_event(&a, "candidate.repair_started").await;
+    assert!(
+        !harness
+            .events(&c)
+            .await
+            .iter()
+            .any(|e| e == "candidate.recorded"),
+        "a first implementation took the slot before the waiting repair"
+    );
+    for id in [&a, &b, &c] {
+        harness.published(id).await;
+        let events = harness.events(id).await;
+        assert!(
+            !events.iter().any(|e| e == "workflow.hands_off_stopped"),
+            "{events:?}"
+        );
+    }
+    assert_eq!(harness.payloads(&a, "workflow.queued").await.len(), 1);
+    assert_eq!(harness.pull_requests(), 3);
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn a_candidate_failing_a_cheap_check_reports_without_running_the_full_suite() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    // Listed first, but a full workspace suite always runs last; it leaves a
+    // marker so a run on the failing candidate would be visible.
+    let mut full = check(&format!(
+        "from pathlib import Path; Path('full-suite-ran').write_text('x'); {PASSING}"
+    ));
+    full["id"] = json!("test-workspace");
+    full["args"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("--workspace"));
+    let mut cheap = check(REGRESSION);
+    cheap["id"] = json!("fmt");
+    harness.register(repo.path(), vec![full, cheap]).await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness
+        .wait_for_event(&id, "candidate.checks_skipped")
+        .await;
+    let skipped = harness.payloads(&id, "candidate.checks_skipped").await;
+    assert_eq!(
+        skipped[0]["not_run"][0]["recipe_id"], "test-workspace",
+        "{skipped:?}"
+    );
+    assert_eq!(skipped[0]["not_run"][0]["status"], "not_run");
+    // The failure is still repaired and the repaired candidate runs every check.
+    harness.published(&id).await;
+    let (_, candidate) = harness
+        .request("GET", &format!("/api/v1/runs/{id}/candidate"), None)
+        .await;
+    let results = candidate["evidence"]["results"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(results.len(), 2, "{candidate}");
+    assert!(
+        results.iter().all(|r| r["status"] == "passed"),
+        "{candidate}"
+    );
+    assert_no_merge_requests(&harness.fake);
+}

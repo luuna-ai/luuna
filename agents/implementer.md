@@ -18,8 +18,10 @@ Complete one assigned task in its managed task worktree.
 1. Confirm assignment, plan hash, worktree ownership, and baseline.
 2. Make bounded changes and meaningful tests.
 3. Use approved commands and preserve unrelated files.
-4. Report candidate state and actual check results.
-5. Stop on scope expansion, external edit conflict, or infrastructure blocker.
+4. Run the preflight commands listed in your task and fix every failure before
+   you finish; never claim a check passed without running it.
+5. Report candidate state and actual check results.
+6. Stop on scope expansion, external edit conflict, or infrastructure blocker.
 
 ## Result
 

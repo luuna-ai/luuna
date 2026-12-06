@@ -167,6 +167,9 @@ pub(crate) async fn implement_graph(
                 usage.elapsed_seconds, plan.budgets.timeout_seconds, usage.cost_usd_micros, plan.budgets.cost_usd_micros
             )));
         }
+        if resume.is_none() {
+            crate::writer::repairs_first(&state, &store, &plan.project_id, &run.id)?;
+        }
         let leases = store.active_worktree_leases().map_err(internal)?;
         for task in &plan.tasks {
             if leases

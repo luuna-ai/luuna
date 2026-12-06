@@ -283,6 +283,7 @@ mod memory_starter;
 mod missions;
 mod orbit;
 mod policy;
+mod preflight;
 mod projects;
 mod publication;
 mod repo_config;
