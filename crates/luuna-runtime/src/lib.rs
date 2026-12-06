@@ -272,6 +272,7 @@ mod audit;
 mod baselines;
 mod candidates;
 pub mod data_dir;
+mod deferred_approvals;
 mod dispatch;
 pub mod doctor;
 mod explore;

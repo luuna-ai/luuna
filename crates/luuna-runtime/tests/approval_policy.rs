@@ -262,6 +262,62 @@ fn failing(outcome: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn capacity_deferral_is_not_a_policy_failure_and_retries_without_an_owner() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), true).await;
+    harness.set_policy(0, passing_policy()).await;
+    let mut admitted = Vec::new();
+    // Default backlog is twice the project's one writer. Human approvals do
+    // not bypass it, and these deliberately do not start implementations.
+    for _ in 0..2 {
+        let (_, plan, run) = harness.plan(&["src"]).await;
+        let (status, response) = harness.request(
+            "POST", &format!("/api/v1/plans/{}/approvals", plan["id"].as_str().unwrap()),
+            Some(json!({"plan_revision": plan["revision"], "plan_hash": plan["hash"], "approved_by": "Dana Developer"})),
+        ).await;
+        assert_eq!(status, StatusCode::CREATED, "{response}");
+        admitted.push(run);
+    }
+    let (_, plan, waiting) = harness.plan(&["src"]).await;
+    let (status, outcome) = harness.by_policy(&plan).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(outcome["approved"], false);
+    assert_eq!(outcome["deferred"], true);
+    assert!(failing(&outcome).is_empty());
+    assert_eq!(harness.run(&waiting).await["state"], "plan_ready");
+    assert!(!harness
+        .events(&waiting)
+        .await
+        .iter()
+        .any(|event| event["type"] == "plan.approved"));
+    let (status, response) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{}/cancel", admitted[0]),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    harness.published(&waiting).await;
+    let events = harness.events(&waiting).await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "plan.approved")
+            .count(),
+        1
+    );
+    let hands_off = events
+        .iter()
+        .find(|event| event["type"] == "workflow.hands_off")
+        .unwrap();
+    assert_eq!(hands_off["payload"]["provider"], "test");
+    assert_eq!(hands_off["payload"]["model"], "synthetic");
+    assert_eq!(harness.run(&admitted[1]).await["state"], "approved");
+}
+
+#[tokio::test]
 async fn a_passing_policy_approves_and_the_plan_runs_hands_off_to_a_pull_request() {
     let harness = Harness::new().await;
     let repo = Repo::new();

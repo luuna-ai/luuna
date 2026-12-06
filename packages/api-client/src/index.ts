@@ -155,6 +155,8 @@ export interface ProjectPolicy {
   merge: "human";
   max_explorers: number;
   max_implementers: number;
+  /** Project-wide approval backlog; absent means twice max_implementers. */
+  max_approved_unstarted?: number;
   max_task_repairs: number;
 }
 
@@ -1359,6 +1361,23 @@ export interface PlanApproved {
   run: RunRecord;
 }
 
+/** Policy evaluation is distinct from capacity deferral, which is retried durably. */
+export interface ApprovalOutcome {
+  approved: boolean;
+  deferred: boolean;
+  plan_id: string;
+  plan_revision: number;
+  plan_hash: string;
+  policy_id: string;
+  policy_revision: number;
+  policy_hash: string;
+  approved_by: string | null;
+  rules: PolicyRuleResult[];
+  failing: string[];
+  approval: Approval | null;
+  run_id: string | null;
+}
+
 export interface ImplementRequest {
   task_id?: string;
   provider?: string;
@@ -2398,14 +2417,14 @@ export class LuunaClient {
     return this.request(`/plans/${encodeURIComponent(id)}`, { signal });
   }
 
-  /** Approves exactly one plan revision by hash; permissions come from the plan, never the client. */
+  /** Approves an exact hash. A 409 `approval_capacity:` leaves it unapproved with a durable retry request; no manual retry is needed. */
   approvePlan(id: string, request: ApprovePlanRequest, signal?: AbortSignal): Promise<PlanApproved> {
     if (!request.plan_hash.startsWith("sha256:")) throw new Error("Approve the plan by its exact hash.");
     return this.request(`/plans/${encodeURIComponent(id)}/approvals`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
-  /** Asks the project's standing approval policy to approve this plan; the result is an ordinary approval by "policy:<hash>" or a refusal naming the failed rules. */
-  approvePlanByPolicy(planId: string, signal?: AbortSignal): Promise<PlanApproved> {
+  /** Evaluates current standing authority. `deferred` means capacity queued it, not a failed policy rule. */
+  approvePlanByPolicy(planId: string, signal?: AbortSignal): Promise<ApprovalOutcome> {
     return this.request(`/plans/${encodeURIComponent(planId)}/approvals/policy`, { method: "POST", body: "{}", signal });
   }
 

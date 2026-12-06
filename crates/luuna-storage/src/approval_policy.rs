@@ -13,7 +13,10 @@ use std::path::Path;
 const POLICY_FILE: &str = "approval-policy.json";
 const POLICY_TEMP_FILE: &str = "approval-policy.json.tmp";
 
-fn latest(connection: &Connection, project_id: &str) -> Result<Option<ApprovalPolicyRecord>> {
+pub(crate) fn latest(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<ApprovalPolicyRecord>> {
     let payload: Option<String> = connection
         .query_row(
             "SELECT payload FROM approval_policies WHERE project_id=?1 ORDER BY revision DESC LIMIT 1",
