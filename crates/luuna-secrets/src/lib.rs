@@ -80,6 +80,11 @@ const PLACEHOLDER_MARKERS: &[&str] = &[
     "redacted",
     "dummy",
     "sample",
+    "fixture",
+    "fake",
+    "mock",
+    "secret-token",
+    "test-token",
     "secretsmanager",
 ];
 
@@ -147,8 +152,7 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool, code_reads: bool) -> 
                     // An unquoted member access (`model.luunaWorkToken`,
                     // `self.config.api_key`) reads a value in code; it is not
                     // a credential literal.
-                    if code_reads && member_access(rest.trim_end_matches([';', ',', ')', ']', '}']))
-                    {
+                    if code_reads && code_read(rest) {
                         index += 1;
                         continue;
                     }
@@ -161,6 +165,23 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool, code_reads: bool) -> 
         index += 1;
     }
     false
+}
+
+/// An unquoted value that reads code: its leading run of letters, digits,
+/// `_` and `.` is an identifier chain ([`member_access`]) and is followed by
+/// nothing or by code punctuation, as in `replacement))` or
+/// `supplied).get()`. A token or JWT carries digits, so it never qualifies.
+fn code_read(value: &str) -> bool {
+    let end = value
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .unwrap_or(value.len());
+    let (head, tail) = value.split_at(end);
+    let head = head.trim_end_matches('.');
+    member_access(head)
+        && tail
+            .chars()
+            .next()
+            .is_none_or(|c| "()[]{},;:?!".contains(c))
 }
 
 /// An identifier or a dotted chain of them, such as `replacement` or
@@ -533,6 +554,10 @@ mod tests {
             "secret: settings.secretValue,",
             // daily-workspace 2026-12-07, a Swift argument label and variable:
             "XCTAssertNil(model.connectLuuna(origin: first.description, token: replacement))",
+            "try settings.save(origin: first, token: supplied).get()",
+            "let client = Client(token: provider.current?.value)",
+            r#"XCTAssertNil(model.connectLuuna(origin: saved.description, token: "secret-token-value"))"#,
+            r#"keys.key = "fixture-old""#,
         ] {
             assert!(line_finding(line, NONE).is_none(), "{line}");
         }
