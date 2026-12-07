@@ -252,6 +252,12 @@ impl Harness {
         assert_eq!(status, StatusCode::CREATED, "{view}");
         self.confirm(0, vec![passing_check()]).await;
         self.baseline().await;
+        // Integration closes the authoritative Missions issue, so create the
+        // ticket only after enabling its source (as in a hands-off project).
+        let (status, components) = self
+            .request("POST", "/api/v1/projects/fixture/components", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{components}");
         let ticket = self.ticket(scenario).await;
         let opened = self.plan(ticket["id"].as_str().unwrap()).await;
         self.approve(&opened["plan"]).await;

@@ -264,6 +264,11 @@ impl Harness {
         for id in REPOSITORIES {
             self.baseline(id).await;
         }
+        // All merged PRs must close an authoritative Missions issue.
+        let (status, components) = self
+            .request("POST", "/api/v1/projects/fixture/components", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{components}");
         let ticket = self.ticket().await;
         let opened = self.plan(ticket["id"].as_str().unwrap()).await;
         self.approve(&opened["plan"]).await;
