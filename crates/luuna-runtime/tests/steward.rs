@@ -432,6 +432,65 @@ async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
 }
 
 #[tokio::test]
+async fn steward_plan_budgets_use_completed_baseline_durations() {
+    // 600 seconds exercises the reported workload; 1200 distinguishes actual
+    // baseline sizing from the one-hour fallback for missing timing evidence.
+    for (minutes, expected_timeout) in [(10, 3600), (20, 5400)] {
+        let harness = Harness::new().await;
+        let repo = Repo::new();
+        harness.prepared(repo.path(), &["secrets/**"]).await;
+        // Keep the real completed baseline's identity and passing results, but
+        // replace wall-clock timing deterministically rather than sleeping.
+        // Autonomy is still disabled, so no scout can observe the old timing.
+        let finished = format!("2026-12-06T00:{minutes:02}:00Z");
+        let output = Command::new(python())
+            .args([
+                "-c",
+                "import json, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); rows = c.execute('SELECT id, payload FROM baselines').fetchall(); assert len(rows) == 1; id, payload = rows[0]; b = json.loads(payload); assert b['status'] == 'passed'; b['started_at'] = '2026-12-06T00:00:00Z'; b['finished_at'] = sys.argv[2]; c.execute('UPDATE baselines SET payload = ? WHERE id = ?', (json.dumps(b), id)); c.commit()",
+            ])
+            .arg(harness.root.join("luuna.sqlite3"))
+            .arg(&finished)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+        let baseline = store.latest_baseline("fixture", "app").unwrap().unwrap();
+        assert_eq!(baseline.status, luuna_domain::BaselineStatus::Passed);
+        assert_eq!(baseline.finished_at.as_deref(), Some(finished.as_str()));
+        drop(store);
+
+        let mut setting = run_setting();
+        // Above the standing policy's ceilings: the generated plan must be
+        // clamped before hashing/approval without changing those ceilings.
+        setting["plan_cost_usd"] = json!(8);
+        setting["plan_attempts"] = json!(5);
+        harness.autonomy(setting).await;
+        let approved = harness.wait_project_event("autonomy.approved").await;
+        let (status, plan) = harness
+            .request(
+                "GET",
+                &format!(
+                    "/api/v1/plans/{}",
+                    approved["payload"]["plan"].as_str().unwrap()
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        assert_eq!(plan["budgets"]["timeout_seconds"], expected_timeout);
+        // Initial validation plus two repair validations, with thirty minutes
+        // left for implementation and review (ADR 0106's documented default).
+        assert!(expected_timeout >= minutes * 60 * 3 + 1800);
+        assert_eq!(plan["budgets"]["cost_usd_micros"], 5_000_000);
+        assert_eq!(plan["budgets"]["max_attempts"], 3);
+    }
+}
+
+#[tokio::test]
 async fn a_policy_refusal_labels_the_ticket_needs_human() {
     let harness = Harness::new().await;
     let repo = Repo::new();

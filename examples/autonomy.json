@@ -12,5 +12,8 @@
   "paused": false,
   "quiet_hours": "22:00-07:00",
   "question_digest": ["09:00", "17:00"],
+  "plan_timeout_seconds": 3600,
+  "plan_cost_usd": 1,
+  "plan_attempts": 3,
   "daily_spend_cap": 10
 }

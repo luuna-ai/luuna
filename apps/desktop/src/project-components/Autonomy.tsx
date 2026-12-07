@@ -16,6 +16,8 @@ export const AUTONOMY_TEMPLATE: AutonomySetting = {
   failure_pause_threshold: 3,
   max_approved_unstarted: 2,
   explore_every_hours: 0,
+  plan_cost_usd: 1,
+  plan_attempts: 3,
   paused: false,
 };
 
@@ -75,6 +77,7 @@ export function AutonomyEditor({ client, projectId }: { client: LuunaClient | nu
   return <Disclosure className="autonomy" summary={summary}>
     {error && <ErrorBanner message={error} onDismiss={() => setError("")} />}
     <Hint>The autonomy setting tells the runtime's steward how far it may go on its own (off, ask, propose or run) and every limit it obeys: which tickets it picks up, how many at once, how many per day, cycles per ticket, failures before it pauses, quiet hours and a daily spend cap. Pause stops it at once.</Hint>
+    <Hint>Workflow budgets are separate from scouting: plan_cost_usd defaults to 1 and plan_attempts to 3, capped by standing policy. Add plan_timeout_seconds (1–86400) to override automatic sizing: at least 3600 seconds, or 1800 plus three passing baseline durations for validation and two repair passes, capped at 86400. Omit it to keep baseline sizing.</Hint>
     <TextArea label="Setting (luuna-autonomy/1)" mono rows={14} value={text} disabled={busy || !view} onChange={(event) => setText(event.target.value)} />
     <TextField label="Type your name to change autonomy" value={name} autoComplete="off" disabled={busy || !view} onChange={(event) => setName(event.target.value)} />
     {name && problem && <Hint>{problem}</Hint>}
