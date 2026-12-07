@@ -3,7 +3,11 @@ use luuna_git::{GitError, GitInspector};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 fn git(dir: &Path, args: &[&str]) {
+    // Disable automatic gc and maintenance: since git 2.47 a commit can spawn
+    // a detached `git maintenance run --auto` that writes under `.git` after
+    // the command returns, racing the byte snapshot on a loaded host.
     let status = Command::new("git")
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .arg("-C")
         .arg(dir)
         .args(args)
