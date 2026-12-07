@@ -2313,8 +2313,31 @@ pub(crate) async fn automatic_repair(
     model: Option<String>,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), ApiError> {
-    let mut queued = false;
+    // Candidate-scoped intent survives a runtime restart. Queue evidence is
+    // likewise candidate-scoped, not a flag shared by later repairs.
+    let mut queued = {
+        let mut store = state.store.lock().map_err(internal)?;
+        let events = store.events_after(&id, 0).map_err(internal)?;
+        if !events.iter().any(|event| {
+            event.event_type == "candidate.automatic_repair_pending"
+                && event.payload["candidate_hash"] == hash
+        }) {
+            store
+                .append_event(
+                    &id,
+                    "candidate.automatic_repair_pending",
+                    json!({"candidate_hash": hash, "provider": provider, "model": model}),
+                )
+                .map_err(internal)?;
+        }
+        events.iter().any(|event| {
+            event.event_type == "workflow.queued" && event.payload["candidate_hash"] == hash
+        })
+    };
     let result = loop {
+        if *cancel.borrow() || state.shutting_down() {
+            break Err(conflict("cancelled before automatic repair startup"));
+        }
         let result = schedule_writer(
             state.clone(),
             id.clone(),
@@ -2332,13 +2355,14 @@ pub(crate) async fn automatic_repair(
         match result {
             Err(error) if slot_busy(&error) && !*cancel.borrow() && !state.shutting_down() => {
                 if !queued {
-                    queued = true;
                     if let Ok(mut store) = state.store.lock() {
-                        let _ = store.append_event(
-                            &id,
-                            "workflow.queued",
-                            json!({"reason": error.1, "candidate_hash": hash, "waiting_for": "repository writer slot; this repair runs before any new first implementation"}),
-                        );
+                        queued = store
+                            .append_event(
+                                &id,
+                                "workflow.queued",
+                                json!({"reason": error.1, "candidate_hash": hash, "waiting_for": "repository writer slot; this repair runs before any new first implementation"}),
+                            )
+                            .is_ok();
                     }
                 }
                 tokio::time::sleep(REPAIR_WAIT_TICK).await;
@@ -2347,6 +2371,15 @@ pub(crate) async fn automatic_repair(
         }
     };
     forget_waiting_repair(&state, &id);
+    if !state.shutting_down() {
+        if let Ok(mut store) = state.store.lock() {
+            let _ = store.append_event(
+                &id,
+                "candidate.automatic_repair_finished",
+                json!({"candidate_hash": hash}),
+            );
+        }
+    }
     result
 }
 
@@ -2399,7 +2432,11 @@ fn note_waiting_repair(
     }
 }
 
-fn forget_waiting_repair(state: &AppState, run_id: &str) {
+pub(crate) fn restore_waiting_repair(state: &AppState, run_id: &str, project_id: &str, hash: &str) {
+    note_waiting_repair(state, run_id, project_id, hash, false);
+}
+
+pub(crate) fn forget_waiting_repair(state: &AppState, run_id: &str) {
     if let Ok(mut waiting) = waiting_repairs().lock() {
         waiting.remove(&(store_identity(state), run_id.to_owned()));
     }
