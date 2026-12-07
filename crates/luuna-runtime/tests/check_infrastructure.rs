@@ -332,9 +332,11 @@ async fn preparation_and_prerequisites_precede_cost_in_fresh_candidate_checks() 
     let id = harness
         .implemented(repo.path(), checks, json!({"max_attempts": 2}))
         .await;
-    // Replace only the real passing baseline's result timestamps. Exercise the
-    // production scheduler with the reported 20-second install / 6-second test,
-    // not a copy of its sorting closure and not wall-clock sleeps.
+    // Seed synthetic durations on the real passing baseline. Check results are
+    // immutable in production: suspend and restore the fixture database's
+    // triggers within one transaction, before candidate validation starts.
+    // Exercise the production scheduler with the reported 20-second install /
+    // 6-second test, not a copy of its sorting closure or wall-clock sleeps.
     let output = Command::new(python())
         .args([
             "-c",
@@ -346,6 +348,11 @@ assert json.loads(baselines[0][0])['status'] == 'passed'
 # latest_baseline hydrates results from check_results, not the baseline payload.
 rows = c.execute('SELECT rowid, payload FROM check_results').fetchall()
 assert len(rows) == 9
+c.execute('BEGIN IMMEDIATE')
+triggers = c.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'check_results'").fetchall()
+assert triggers, 'expected check-result immutability triggers'
+for name, _ in triggers:
+    c.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
 durations = {'a':20, 'b':30, 'build':25, 'unit':6, 'slow':9, 'fast':1, 'tie':1, 'workspace-test':0}
 for rowid, payload in rows:
     result = json.loads(payload)
@@ -354,7 +361,17 @@ for rowid, payload in rows:
         started_at='2026-12-06T00:00:00Z' if duration is not None else None,
         finished_at='2026-12-06T00:00:%02dZ' % duration if duration is not None else None)
     c.execute('UPDATE check_results SET payload = ? WHERE rowid = ?', (json.dumps(result), rowid))
+for _, sql in triggers:
+    c.execute(sql)
 c.commit()
+# The fixture must leave the production append-only contract intact.
+try:
+    c.execute('UPDATE check_results SET payload = payload')
+except sqlite3.IntegrityError as error:
+    assert 'immutable check result' in str(error), str(error)
+    c.rollback()
+else:
+    raise AssertionError('check-result immutability was not restored')
 "#,
         ])
         .arg(harness.root.join("luuna.sqlite3"))
