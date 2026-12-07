@@ -154,10 +154,15 @@ impl Harness {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{view}");
+        let checks = if check.is_array() {
+            check
+        } else {
+            json!([check])
+        };
         let manifest = json!({
             "schema_version": "0.1", "id": "fixture", "name": "Fixture", "revision": 1,
             "repositories": [{"id": "app", "remote": "https://example.invalid/fixture.git", "default_branch": "main",
-                "profiles": ["python"], "execution": "native", "checks": [check]}],
+                "profiles": ["python"], "execution": "native", "checks": checks}],
             "relationships": [],
             "policy": {"approval": "plan", "testing_prerequisite": true, "publish": "automatic_pr", "merge": "human",
                 "max_explorers": 1, "max_implementers": 1, "max_task_repairs": 2},
@@ -285,6 +290,7 @@ fn clean_repository(dir: &Path) {
     git(dir, &["config", "commit.gpgsign", "false"]);
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(dir.join("README.md"), "fixture\n").unwrap();
+    fs::write(dir.join(".gitignore"), "node_modules/\n").unwrap();
     fs::write(dir.join("src/main.py"), "print('fixture')\n").unwrap();
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "initial"]);
@@ -297,6 +303,93 @@ fn clean_repository(dir: &Path) {
             "https://example.invalid/fixture.git",
         ],
     );
+}
+
+/// Wrapped commands deliberately have neutral IDs: only the capability marks
+/// preparation. All outputs are ignored and must be recreated after the
+/// candidate-validation handler cleans the fresh worktree.
+fn ordered_check(id: &str, code: &str, capabilities: &[&str]) -> Value {
+    json!({"id": id, "executable": python(),
+        "args": ["-c", format!("from pathlib import Path; {code}; print('running 1 tests'); print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured')")],
+        "required": true, "timeout_seconds": 30, "capabilities": capabilities, "cwd": "."})
+}
+
+#[tokio::test]
+async fn preparation_and_prerequisites_precede_cost_in_fresh_candidate_checks() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let checks = json!([
+        ordered_check("a", "Path('node_modules').mkdir(exist_ok=True); Path('node_modules/first').write_text('ready')", &["python", "prepare"]),
+        ordered_check("b", "assert Path('node_modules/first').read_text() == 'ready'; Path('node_modules/second').write_text('ready')", &["python", "prepare"]),
+        ordered_check("build", "assert Path('node_modules/second').exists(); Path('node_modules/built').write_text('ready')", &["python"]),
+        ordered_check("unit", "assert Path('node_modules/built').exists()", &["python"]),
+        ordered_check("slow", "assert Path('node_modules/second').exists()", &["python", "independent"]),
+        ordered_check("fast", "assert Path('node_modules/second').exists()", &["python", "independent"]),
+        ordered_check("tie", "assert Path('node_modules/second').exists()", &["python", "independent"]),
+        ordered_check("lint", "assert Path('node_modules/second').exists()", &["python", "independent"]),
+        ordered_check("workspace-test", "assert Path('node_modules/second').exists(); marker = 'test --workspace'", &["python", "independent"])
+    ]);
+    let id = harness
+        .implemented(repo.path(), checks, json!({"max_attempts": 2}))
+        .await;
+    // Replace only the real passing baseline's result timestamps. Exercise the
+    // production scheduler with the reported 20-second install / 6-second test,
+    // not a copy of its sorting closure and not wall-clock sleeps.
+    let output = Command::new(python())
+        .args([
+            "-c",
+            "import json, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); rows = c.execute('SELECT id, payload FROM baselines').fetchall(); assert len(rows) == 1; id, payload = rows[0]; b = json.loads(payload); assert b['status'] == 'passed'; durations = {'a':20, 'b':30, 'build':25, 'unit':6, 'slow':9, 'fast':1, 'tie':1, 'workspace-test':0}; [(r.update(started_at='2026-12-06T00:00:00Z', finished_at='2026-12-06T00:00:%02dZ' % durations[r['recipe_id']])) for r in b['results'] if r['recipe_id'] in durations]; [(r.update(started_at=None, finished_at=None)) for r in b['results'] if r['recipe_id'] == 'lint']; c.execute('UPDATE baselines SET payload = ? WHERE id = ?', (json.dumps(b), id)); c.commit()",
+        ])
+        .arg(harness.root.join("luuna.sqlite3"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let baseline = store.latest_baseline("fixture", "app").unwrap().unwrap();
+    assert_eq!(baseline.status, luuna_domain::BaselineStatus::Passed);
+    assert_eq!(baseline.results[0].recipe_id, "a");
+    assert_eq!(baseline.results[1].recipe_id, "b");
+    assert_eq!(
+        baseline.results[0].finished_at.as_deref(),
+        Some("2026-12-06T00:00:20Z")
+    );
+    assert_eq!(
+        baseline.results[3].finished_at.as_deref(),
+        Some("2026-12-06T00:00:06Z")
+    );
+    drop(store);
+
+    let settled = harness.validate(&id, false).await;
+    let results = settled["evidence"]["results"].as_array().unwrap();
+    assert!(
+        results.iter().all(|result| result["status"] == "passed"),
+        "{settled}"
+    );
+    let ids: Vec<_> = results
+        .iter()
+        .map(|result| result["recipe_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "a",
+            "b",
+            "build",
+            "unit",
+            "fast",
+            "tie",
+            "slow",
+            "lint",
+            "workspace-test"
+        ]
+    );
+    assert_eq!(settled["evidence"]["status"], "reviewed", "{settled}");
+    // Baseline dependencies remain in the developer checkout, not in Git.
+    assert!(repo.path().join("node_modules/second").exists());
 }
 
 #[tokio::test]
@@ -340,6 +433,65 @@ async fn a_candidate_check_missing_its_dependencies_is_blocked_without_a_repair_
     assert!(events.iter().any(|event| event["type"] == "check.spawned"
         && event["payload"]["recipe_id"] == "unit"
         && event["payload"]["process_group"]["pgid"].is_u64()));
+}
+
+#[tokio::test]
+async fn preparation_does_not_leap_over_an_opaque_prerequisite() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let id = harness
+        .implemented(
+            repo.path(),
+            json!([
+                ordered_check("configure", "Path('node_modules').mkdir(exist_ok=True); Path('node_modules/config').write_text('ready')", &["python"]),
+                ordered_check("a", "assert Path('node_modules/config').exists(); Path('node_modules/dependency').write_text('ready')", &["python", "prepare"]),
+                ordered_check("unit", "assert Path('node_modules/dependency').exists()", &["python"])
+            ]),
+            json!({"max_attempts": 2}),
+        )
+        .await;
+    let settled = harness.validate(&id, false).await;
+    let results = settled["evidence"]["results"].as_array().unwrap();
+    let ids: Vec<_> = results
+        .iter()
+        .map(|result| result["recipe_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["configure", "a", "unit"]);
+    assert!(
+        results.iter().all(|result| result["status"] == "passed"),
+        "{settled}"
+    );
+}
+
+#[tokio::test]
+async fn failed_preparation_leaves_consumers_not_run() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let mut preparation = candidate_check("sys.exit(1)", 30);
+    preparation["id"] = json!("a");
+    preparation["capabilities"] = json!(["python", "prepare"]);
+    let id = harness
+        .implemented(
+            repo.path(),
+            json!([
+                preparation,
+                ordered_check("consumer", "assert True", &["python"])
+            ]),
+            json!({"max_attempts": 2}),
+        )
+        .await;
+    let settled = harness.validate(&id, false).await;
+    let results = settled["evidence"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{settled}");
+    assert_eq!(results[0]["recipe_id"], "a");
+    assert_eq!(results[0]["status"], "failed");
+    let events = harness.events(&id).await;
+    let skipped = events
+        .iter()
+        .find(|event| event["type"] == "candidate.checks_skipped")
+        .unwrap();
+    assert_eq!(skipped["payload"]["not_run"][0]["recipe_id"], "consumer");
+    assert_eq!(skipped["payload"]["not_run"][0]["status"], "not_run");
 }
 
 #[tokio::test]

@@ -608,8 +608,8 @@ async fn cancelling_a_queued_automatic_repair_prevents_a_later_writer() {
 async fn a_candidate_failing_a_cheap_check_reports_without_running_the_full_suite() {
     let harness = Harness::new().await;
     let repo = Repo::new();
-    // Listed first, but a full workspace suite always runs last; it leaves a
-    // marker so a run on the failing candidate would be visible.
+    // These checks explicitly declare independence. Within that run a full
+    // workspace suite stays last; its marker makes execution visible.
     let mut full = check(&format!(
         "from pathlib import Path; Path('full-suite-ran').write_text('x'); {PASSING}"
     ));
@@ -620,6 +620,8 @@ async fn a_candidate_failing_a_cheap_check_reports_without_running_the_full_suit
         .push(json!("--workspace"));
     let mut cheap = check(REGRESSION);
     cheap["id"] = json!("fmt");
+    full["capabilities"] = json!(["python", "independent"]);
+    cheap["capabilities"] = json!(["python", "independent"]);
     harness.register(repo.path(), vec![full, cheap]).await;
     let id = harness.approve_hands_off("repair_in_scope").await;
     harness

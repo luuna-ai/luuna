@@ -908,9 +908,16 @@ fn static_cost(recipe: &CheckRecipe) -> u64 {
 }
 
 /// A dependency-preparation recipe (`npm ci`, `pnpm install`, `pip install -r`,
-/// `cargo fetch`, …). Every other check may need what it installs, so
-/// preparation always runs first, in manifest order, whatever it costs.
+/// `cargo fetch`, …), or an opaque command marked with `prepare`.
+/// Consumers must follow preparation in the manifest, regardless of cost.
 fn is_preparation(recipe: &CheckRecipe) -> bool {
+    if recipe
+        .capabilities
+        .iter()
+        .any(|capability| capability == "prepare")
+    {
+        return true;
+    }
     let id = recipe.id.to_lowercase();
     if ["install", "setup", "prepare", "deps", "bootstrap"]
         .iter()
@@ -945,8 +952,13 @@ fn seconds_between(started: Option<&str>, finished: Option<&str>) -> Option<u64>
     u64::try_from((finished - started).num_seconds()).ok()
 }
 
-/// Required recipes ordered cheapest first: by each recipe's last recorded
-/// duration in the repository's latest baseline, else by [`static_cost`]; a full workspace test suite stays last.
+/// Preparation and unmodelled prerequisites take precedence over cost. The
+/// manifest prefix through the last preparation is an ordering barrier: even
+/// preparation may depend on an earlier recipe. Thereafter only contiguous
+/// runs explicitly marked `independent` may be cost-sorted. Other recipes keep
+/// their manifest positions; stable cost sorting alone is not dependency safety.
+/// Costs use the latest baseline, falling back to [`static_cost`], with full
+/// workspace suites last within an independent run.
 fn cheapest_first<'a>(
     state: &AppState,
     project_id: &str,
@@ -981,15 +993,21 @@ fn cheapest_first<'a>(
             .copied()
             .unwrap_or(fallback)
     };
-    // Stable sort: preparation recipes first in manifest order, then the
-    // rest cheapest first.
-    recipes.sort_by_key(|recipe| {
-        if is_preparation(recipe) {
-            (0, 0)
-        } else {
-            (1, cost(recipe))
-        }
-    });
+    let preparation_end = recipes
+        .iter()
+        .rposition(|recipe| is_preparation(recipe))
+        .map_or(0, |index| index + 1);
+    // Keep preparation in manifest order, including any earlier prerequisites.
+    // `independent` promises no prerequisites within its contiguous run; it
+    // does not permit crossing a preparation or an opaque ordering barrier.
+    for run in recipes[preparation_end..].split_mut(|recipe| {
+        !recipe
+            .capabilities
+            .iter()
+            .any(|capability| capability == "independent")
+    }) {
+        run.sort_by_key(|recipe| cost(recipe));
+    }
     recipes
 }
 
@@ -1164,8 +1182,8 @@ async fn pipeline(
     // Every repository's required recipes run inside that repository's
     // candidate worktree, with the set's dependency bindings in the
     // environment; a consumer's failing check fails the whole set.
-    // Fail fast: cheapest recipes first, and the first ordinary failure ends
-    // the run of checks; the rest are recorded as not run (never as passed).
+    // Fail fast: preparation/prerequisites before dependency-safe cost ordering.
+    // The first failure ends checks; the rest are not run (never passed).
     let ordered = cheapest_first(state, &plan.project_id, plan.required_checks
         .iter()
         .filter(|c| c.required && repos.contains(&c.repository_id))
@@ -1894,7 +1912,7 @@ fn keep_rejected_review(
 
 #[cfg(test)]
 mod preparation_order_tests {
-    use super::{is_preparation, static_cost};
+    use super::is_preparation;
     use luuna_domain::CheckRecipe;
 
     fn recipe(id: &str, exe: &str, args: &[&str]) -> CheckRecipe {
@@ -1918,7 +1936,13 @@ mod preparation_order_tests {
             "npm",
             &["ci", "--ignore-scripts"]
         )));
-        assert!(is_preparation(&recipe("deps", "npm", &["install"])));
+        assert!(is_preparation(&recipe("x", "npm", &["install"])));
+        assert!(is_preparation(&recipe("x", "npm", &["ci"])));
+        assert!(is_preparation(&recipe("x", "bundle", &["install"])));
+        let mut wrapped = recipe("x", "python3", &["bootstrap.py"]);
+        assert!(!is_preparation(&wrapped));
+        wrapped.capabilities.push("prepare".into());
+        assert!(is_preparation(&wrapped));
         assert!(is_preparation(&recipe(
             "x",
             "/usr/bin/pip3",
@@ -1931,24 +1955,5 @@ mod preparation_order_tests {
             "npm",
             &["run", "test:contracts"]
         )));
-    }
-
-    #[test]
-    fn preparation_sorts_before_a_cheaper_check() {
-        // The pi-luuna-extension regression (2026-12-06): npm-test measured
-        // cheaper than npm-install and ran first, blocked on a missing module.
-        let install = recipe("npm-install", "npm", &["install"]);
-        let test = recipe("npm-test", "npm", &["test"]);
-        let fmt = recipe("cargo-fmt", "cargo", &["fmt", "--all", "--", "--check"]);
-        let mut recipes = [&test, &fmt, &install];
-        recipes.sort_by_key(|r| {
-            if is_preparation(r) {
-                (0, 0)
-            } else {
-                (1, static_cost(r))
-            }
-        });
-        let ids: Vec<&str> = recipes.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["npm-install", "cargo-fmt", "npm-test"]);
     }
 }
