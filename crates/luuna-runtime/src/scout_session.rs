@@ -892,8 +892,9 @@ pub(crate) async fn worker(
 
 /// The plan request the scouts' valid results propose: one implementer task
 /// per ticket repository a scout named a path in, the union of those paths,
-/// the ticket's criteria then the proposed ones, the run's budgets and three
-/// attempts. `None` when no scout named a path.
+/// the ticket's criteria then the proposed ones. Workflow budgets are resolved
+/// separately at proposal time, never inherited from scouting.
+/// `None` when no scout named a path.
 fn plan_request(
     document: &Document,
     ticket: &luuna_domain::Ticket,
@@ -959,13 +960,144 @@ fn plan_request(
         budgets: crate::writer::BudgetRequest {
             max_workers: workers,
             max_attempts: 3,
-            timeout_seconds: document.budgets.timeout_seconds,
-            cost_usd_micros: document.budgets.cost_usd_micros,
+            timeout_seconds: 3600,
+            cost_usd_micros: 1_000_000,
         },
         component_context: None,
         idempotency_key: Some(format!("scouting:{}", document.id)),
         checks: Vec::new(),
     })
+}
+
+/// Three validation passes (initial plus two repairs), plus 30 minutes for
+/// implementation/review; at least one hour, capped at the domain's day limit.
+fn plan_timeout(setting: &luuna_domain::AutonomySetting, baseline_seconds: u64) -> u64 {
+    setting.plan_timeout_seconds.unwrap_or_else(|| {
+        baseline_seconds
+            .saturating_mul(3)
+            .saturating_add(1800)
+            .clamp(3600, 86_400)
+    })
+}
+
+/// Both manual and steward scouting use current owner-controlled settings at
+/// proposal time. No new scouting request inputs or persisted document fields:
+/// old documents remain readable and an existing plan's idempotency key is unchanged.
+fn resolve_plan_budgets(
+    state: &AppState,
+    project: &str,
+    ticket: &luuna_domain::Ticket,
+    budgets: &mut crate::writer::BudgetRequest,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let setting = store
+        .autonomy(project)
+        .map_err(|e| e.to_string())?
+        .and_then(|r| r.setting)
+        .unwrap_or_default();
+    setting.validate().map_err(|e| e.to_string())?;
+    let mut seconds = 0u64;
+    for repository in &ticket.repository_ids {
+        if let Some(baseline) = store
+            .latest_baseline(project, repository)
+            .map_err(|e| e.to_string())?
+        {
+            if baseline.status == luuna_domain::BaselineStatus::Passed {
+                if let Some(finished) = baseline.finished_at.as_deref() {
+                    seconds =
+                        seconds.saturating_add(baseline_seconds(&baseline.started_at, finished));
+                }
+            }
+        }
+    }
+    budgets.timeout_seconds = plan_timeout(&setting, seconds);
+    budgets.cost_usd_micros = (setting.plan_cost_usd.unwrap_or(1.0) * 1_000_000.0).round() as u64;
+    budgets.max_attempts = setting.plan_attempts.unwrap_or(3);
+    if let Some(policy) = store
+        .approval_policy(project)
+        .map_err(|e| e.to_string())?
+        .and_then(|r| r.policy)
+    {
+        clamp_plan_policy(budgets, policy.max_cost_usd, policy.max_attempts);
+    }
+    if budgets.cost_usd_micros == 0 || budgets.max_attempts == 0 {
+        return Err("standing policy cannot accommodate a domain-valid plan budget; a person must review the settings".into());
+    }
+    Ok(())
+}
+
+fn clamp_plan_policy(budgets: &mut crate::writer::BudgetRequest, cost: f64, attempts: u32) {
+    budgets.cost_usd_micros = budgets
+        .cost_usd_micros
+        .min((cost * 1_000_000.0).round() as u64);
+    budgets.max_attempts = budgets.max_attempts.min(attempts);
+}
+
+fn baseline_seconds(started: &str, finished: &str) -> u64 {
+    let (Ok(started), Ok(finished)) = (
+        chrono::DateTime::parse_from_rfc3339(started),
+        chrono::DateTime::parse_from_rfc3339(finished),
+    ) else {
+        return 0;
+    };
+    let millis = finished.signed_duration_since(started).num_milliseconds();
+    if millis <= 0 {
+        0
+    } else {
+        (millis as u64).saturating_add(999) / 1000
+    }
+}
+
+#[cfg(test)]
+mod plan_budget_tests {
+    use super::*;
+    use luuna_domain::AutonomySetting;
+
+    #[test]
+    fn ten_minute_baseline_has_validation_and_repair_headroom() {
+        let seconds = baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:10:00Z");
+        assert_eq!(seconds, 600);
+        let setting = AutonomySetting::default();
+        assert_eq!(plan_timeout(&setting, seconds), 3600);
+        assert!(plan_timeout(&setting, seconds) >= seconds * 3 + 1800);
+        assert_eq!(plan_timeout(&setting, u64::MAX), 86_400);
+        let explicit = AutonomySetting {
+            plan_timeout_seconds: Some(7200),
+            ..setting
+        };
+        assert_eq!(plan_timeout(&explicit, seconds), 7200);
+    }
+
+    #[test]
+    fn unusable_or_absent_timing_has_one_hour_fallback() {
+        assert_eq!(plan_timeout(&AutonomySetting::default(), 0), 3600);
+        assert_eq!(baseline_seconds("bad", "bad"), 0);
+        assert_eq!(
+            baseline_seconds("2026-12-06T00:10:00Z", "2026-12-06T00:00:00Z"),
+            0
+        );
+        assert_eq!(
+            baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:00:00Z"),
+            0
+        );
+    }
+
+    #[test]
+    fn policy_caps_use_rounded_microdollars_and_leave_timeout_alone() {
+        let mut budgets = crate::writer::BudgetRequest {
+            max_workers: 1,
+            max_attempts: 3,
+            timeout_seconds: 3600,
+            cost_usd_micros: 1_000_000,
+        };
+        clamp_plan_policy(&mut budgets, 0.1234567, 1);
+        assert_eq!(budgets.cost_usd_micros, 123_457);
+        assert_eq!(budgets.max_attempts, 1);
+        assert_eq!(budgets.timeout_seconds, 3600);
+        clamp_plan_policy(&mut budgets, 10.0, 10);
+        assert_eq!(budgets.cost_usd_micros, 123_457);
+        assert_eq!(budgets.max_attempts, 1);
+    }
 }
 
 /// Open the ticket's next plan revision from the valid results, refusing
@@ -989,7 +1121,7 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         settle(state, document, "conflict", Some(reason));
         return;
     }
-    let Some(request) = plan_request(document, ticket) else {
+    let Some(mut request) = plan_request(document, ticket) else {
         settle(
             state,
             document,
@@ -998,6 +1130,12 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         );
         return;
     };
+    if let Err(reason) =
+        resolve_plan_budgets(state, &document.project_id, ticket, &mut request.budgets)
+    {
+        settle(state, document, "failed", Some(reason));
+        return;
+    }
     let opened = crate::writer::create_plan(
         State(state.clone()),
         Path(document.ticket_id.clone()),

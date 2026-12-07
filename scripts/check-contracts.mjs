@@ -22,6 +22,17 @@ for (const [schema, fixture] of starterPairs) {
   assert.equal(validate(invalid), false, `${schema} accepted missing required field`);
   checks += 2;
 }
+const autonomyValidator = compiled.get('schemas/autonomy.schema.json');
+assert.equal(autonomyValidator({ schema: 'luuna-autonomy/1' }), true, 'Legacy autonomy settings remain readable');
+for (const [field, good, bad] of [
+  ['plan_timeout_seconds', [1, 3600, 86400], [0, 86401, 1.5, null]],
+  ['plan_cost_usd', [0.000001, 1, 1000], [0, -1, 1001, null]],
+  ['plan_attempts', [1, 3, 10], [0, 11, 1.5, null]],
+]) {
+  for (const value of good) assert.equal(autonomyValidator({ schema: 'luuna-autonomy/1', [field]: value }), true, `${field} rejected ${value}`);
+  for (const value of bad) assert.equal(autonomyValidator({ schema: 'luuna-autonomy/1', [field]: value }), false, `${field} accepted ${value}`);
+  checks += good.length + bad.length;
+}
 const manifest = read('fixtures/domain/manifest.json');
 const entries = Array.isArray(manifest) ? manifest : manifest.fixtures;
 assert.ok(Array.isArray(entries) && entries.length >= 14, 'Expected valid and invalid fixtures for all seven contracts');

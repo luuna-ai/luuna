@@ -747,6 +747,28 @@ async fn settle_baseline(
     }
 }
 
+/// How many times a required check whose result is `Failed` is run again
+/// (never `Blocked`, `TimedOut`, `Cancelled` or `Interrupted`). A liquid
+/// limit read from `LUUNA_CHECK_RETRIES` (default 1, at most 5) until it moves
+/// into project settings.
+pub(crate) fn check_retries() -> u32 {
+    std::env::var("LUUNA_CHECK_RETRIES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(1)
+        .min(5)
+}
+
+/// The artifact identity of one attempt of a recipe: the first keeps the
+/// recipe's own name, a retry adds `.r<n>` so no execution overwrites another.
+pub(crate) fn attempt_recipe_id(recipe: &str, attempt: u32) -> String {
+    if attempt == 0 {
+        recipe.to_owned()
+    } else {
+        format!("{recipe}.r{attempt}")
+    }
+}
+
 pub(crate) fn artifact_dir(state: &AppState, run_id: &str) -> PathBuf {
     state.config.data_dir.join("artifacts").join(run_id)
 }
@@ -1140,63 +1162,122 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             cancelled = true;
             break;
         }
-        let spec = spec_for(&checks_root, recipe, &artifacts);
-        let mut command = vec![spec.executable.clone()];
-        command.extend(spec.args.iter().cloned());
-        let _ = state.event(
-            &job.run_id,
-            "check.started",
-            json!({"recipe_id": recipe.id, "command": command, "cwd": recipe.cwd, "required": recipe.required, "timeout_seconds": recipe.timeout_seconds}),
-        );
-        let (progress, relay) = relay_progress(&state, &job.run_id, &recipe.id, true);
-        let execution = state
-            .executor
-            .execute(&spec, cancel.clone(), Some(progress))
-            .await;
-        let _ = relay.await;
-        let execution = match execution {
-            Ok(execution) => execution,
-            Err(error) => {
-                let reason = format!("executor failure: {error}");
-                let _ =
-                    settle_baseline(&state, &baseline_id, BaselineStatus::Failed, Some(&reason))
-                        .await;
-                release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
-                fail(&state, reason, Some(BaselineStatus::Failed));
-                return;
+        // A required check that fails is run again, up to the retry limit, in
+        // the same checkout or worktree once it is verified unchanged. Every
+        // attempt keeps its own artifacts (`<recipe>.r<n>.<stream>`) and a
+        // durable `check.attempt_failed` event; the last attempt is the
+        // recipe's outcome, and a fail-then-pass is reported as flaky.
+        let retries = check_retries();
+        let mut failed_attempts: Vec<CheckResult> = Vec::new();
+        let (result, execution) = loop {
+            let attempt = failed_attempts.len() as u32;
+            let artifact_recipe = attempt_recipe_id(&recipe.id, attempt);
+            let mut spec = spec_for(&checks_root, recipe, &artifacts);
+            spec.recipe_id = artifact_recipe.clone();
+            let mut command = vec![spec.executable.clone()];
+            command.extend(spec.args.iter().cloned());
+            let _ = state.event(
+                &job.run_id,
+                "check.started",
+                json!({"recipe_id": recipe.id, "attempt": attempt, "command": command, "cwd": recipe.cwd, "required": recipe.required, "timeout_seconds": recipe.timeout_seconds}),
+            );
+            let (progress, relay) = relay_progress(&state, &job.run_id, &recipe.id, true);
+            let execution = state
+                .executor
+                .execute(&spec, cancel.clone(), Some(progress))
+                .await;
+            let _ = relay.await;
+            let execution = match execution {
+                Ok(execution) => execution,
+                Err(error) => {
+                    let reason = format!("executor failure: {error}");
+                    let _ = settle_baseline(
+                        &state,
+                        &baseline_id,
+                        BaselineStatus::Failed,
+                        Some(&reason),
+                    )
+                    .await;
+                    release_baseline_worktree(&state, &job, &root, worktree.as_deref()).await;
+                    fail(&state, reason, Some(BaselineStatus::Failed));
+                    return;
+                }
+            };
+            let result = CheckResult {
+                schema_version: SCHEMA_VERSION.into(),
+                id: uuid::Uuid::new_v4().to_string(),
+                run_id: job.run_id.clone(),
+                repository_id: identity.repository_id.clone(),
+                recipe_id: recipe.id.clone(),
+                candidate_hash: candidate_hash.clone(),
+                commit: identity.commit.clone(),
+                environment_fingerprint: execution.environment_fingerprint.clone(),
+                command: execution.command.clone(),
+                status: execution.status,
+                exit_code: execution.exit_code,
+                // `<recipe>[.r<n>].<stream>`, the identity the artifact route serves.
+                artifact_refs: execution
+                    .artifacts
+                    .iter()
+                    .map(|a| artifact_id(&artifact_recipe, &a.name))
+                    .collect(),
+                cwd: recipe.cwd.clone(),
+                started_at: Some(execution.started_at.clone()),
+                finished_at: Some(execution.finished_at.clone()),
+                reason: execution.reason.clone(),
+                artifact_hashes: artifact_hashes(&artifact_recipe, &execution),
+                tests_detected: execution.tests_detected,
+                truncated_artifacts: execution
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.truncated)
+                    .map(|a| artifact_id(&artifact_recipe, &a.name))
+                    .collect(),
+            };
+            let retry = result.status == CheckStatus::Failed
+                && recipe.required
+                && attempt < retries
+                && !*cancel.borrow()
+                && !state.shutting_down();
+            if !retry {
+                break (result, execution);
+            }
+            let _ = state.event(
+                &job.run_id,
+                "check.attempt_failed",
+                json!({"baseline_id": baseline_id, "recipe_id": recipe.id, "attempt": attempt, "retries": retries, "result": result}),
+            );
+            failed_attempts.push(result);
+            // Retry only against the exact code the failure ran on.
+            let unchanged = match &worktree {
+                Some(worktree) => worktree_drift(&state, &job, &root, worktree, &identity)
+                    .await
+                    .map_or(Ok(()), Err),
+                None => changed_checkout(&state, &job, &root, &head)
+                    .await
+                    .map(|_| ()),
+            };
+            if let Err(reason) = unchanged {
+                if worktree.is_none() {
+                    checkout_drift = Some(reason);
+                }
+                break (failed_attempts.pop().expect("just pushed"), execution);
             }
         };
-        let result = CheckResult {
-            schema_version: SCHEMA_VERSION.into(),
-            id: uuid::Uuid::new_v4().to_string(),
-            run_id: job.run_id.clone(),
-            repository_id: identity.repository_id.clone(),
-            recipe_id: recipe.id.clone(),
-            candidate_hash: candidate_hash.clone(),
-            commit: identity.commit.clone(),
-            environment_fingerprint: execution.environment_fingerprint.clone(),
-            command: execution.command.clone(),
-            status: execution.status,
-            exit_code: execution.exit_code,
-            // `<recipe>.<stream>`, the identity the artifact route serves.
-            artifact_refs: execution
-                .artifacts
-                .iter()
-                .map(|a| artifact_id(&recipe.id, &a.name))
-                .collect(),
-            cwd: recipe.cwd.clone(),
-            started_at: Some(execution.started_at.clone()),
-            finished_at: Some(execution.finished_at.clone()),
-            reason: execution.reason.clone(),
-            artifact_hashes: artifact_hashes(&recipe.id, &execution),
-            tests_detected: execution.tests_detected,
-            truncated_artifacts: execution
-                .artifacts
-                .iter()
-                .filter(|a| a.truncated)
-                .map(|a| artifact_id(&recipe.id, &a.name))
-                .collect(),
-        };
+        if result.status == CheckStatus::Passed && !failed_attempts.is_empty() {
+            let _ = state.event(
+                &job.run_id,
+                "baseline.check_flaky",
+                json!({
+                    "baseline_id": baseline_id,
+                    "recipe_id": recipe.id,
+                    "attempts": failed_attempts.len() + 1,
+                    "exit_codes": failed_attempts.iter().chain(std::iter::once(&result)).map(|r| r.exit_code).collect::<Vec<_>>(),
+                    "artifact_refs": failed_attempts.iter().chain(std::iter::once(&result)).flat_map(|r| r.artifact_refs.clone()).collect::<Vec<_>>(),
+                    "reason": format!("required check `{}` failed then passed on retry: recorded as passed with a flake", recipe.id),
+                }),
+            );
+        }
         let recorded = state
             .store
             .lock()
@@ -1219,6 +1300,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
             "check.finished",
             json!({
                 "result": result,
+                "attempts": failed_attempts.len() + 1,
                 "pid": execution.pid,
                 "tool_version": execution.tool_version,
                 "stdout_excerpt": execution.stdout_excerpt,
@@ -1227,6 +1309,10 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
                 "artifacts": execution.artifacts.iter().map(|a| json!({"name": a.name, "sha256": a.sha256, "bytes": a.bytes, "retained_bytes": a.retained_bytes, "truncated": a.truncated})).collect::<Vec<_>>(),
             }),
         );
+        if checkout_drift.is_some() {
+            results.push(result);
+            break;
+        }
         let was_cancelled = result.status == CheckStatus::Cancelled;
         results.push(result);
         if was_cancelled {

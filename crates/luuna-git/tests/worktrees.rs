@@ -3,7 +3,10 @@ use luuna_git::GitInspector;
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 fn git(dir: &Path, args: &[&str]) -> String {
+    // No detached auto gc/maintenance: it writes under .git after the command
+    // returns and races the tests' byte snapshots under load.
     let output = Command::new("git")
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .arg("-C")
         .arg(dir)
         .args(args)

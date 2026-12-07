@@ -252,6 +252,12 @@ impl Harness {
         assert_eq!(status, StatusCode::CREATED, "{view}");
         self.confirm(0, vec![passing_check()]).await;
         self.baseline().await;
+        // Integration closes the authoritative Missions issue, so create the
+        // ticket only after enabling its source (as in a hands-off project).
+        let (status, components) = self
+            .request("POST", "/api/v1/projects/fixture/components", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{components}");
         let ticket = self.ticket(scenario).await;
         let opened = self.plan(ticket["id"].as_str().unwrap()).await;
         self.approve(&opened["plan"]).await;
@@ -796,7 +802,8 @@ async fn a_failed_pull_request_creation_is_retried_by_reconcile_without_a_second
 async fn ci_failure_is_distinct_from_integration_and_luuna_never_merges() {
     let harness = Harness::new().await;
     let repo = Repo::new();
-    let (run_id, _ticket, candidate) = harness.reviewed(repo.path()).await;
+    let (run_id, ticket, candidate) = harness.reviewed(repo.path()).await;
+    let ticket_path = format!("/api/v1/tickets/{}", ticket["id"].as_str().unwrap());
     let hash = candidate["hash"].clone();
     let (status, _) = harness.publish(&run_id, &hash, "publish-ci").await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -837,6 +844,12 @@ async fn ci_failure_is_distinct_from_integration_and_luuna_never_merges() {
     );
     let (_, pending) = harness.publication(&run_id).await;
     assert_eq!(pending["repositories"]["app"]["ci"]["state"], "pending");
+    let (status, before_merge) = harness.request("GET", &ticket_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{before_merge}");
+    assert!(
+        before_merge.get("status").is_none(),
+        "open status is omitted: {before_merge}"
+    );
 
     // A person merges on GitHub; Luuna observes it and never calls merge.
     harness.fake.lock().unwrap().merged.insert("fixture".into());
@@ -860,8 +873,27 @@ async fn ci_failure_is_distinct_from_integration_and_luuna_never_merges() {
         1,
         "{events:?}"
     );
+    let (_, closed) = harness.request("GET", &ticket_path, None).await;
+    assert_eq!(closed["status"], "closed", "{closed}");
+    assert_eq!(
+        closed["revision"].as_u64().unwrap(),
+        before_merge["revision"].as_u64().unwrap() + 1
+    );
     let (_, again) = harness.publication(&run_id).await;
     assert_eq!(again["publication_state"], "integrated");
+    let (_, still_closed) = harness.request("GET", &ticket_path, None).await;
+    assert_eq!(still_closed, closed);
+    let (status, _) = harness
+        .request(
+            "POST",
+            &format!("{ticket_path}/plans"),
+            Some(json!({
+                "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                "budgets": {},
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         event_types(&harness.events(&run_id).await)
             .iter()

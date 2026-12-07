@@ -1937,6 +1937,49 @@ async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(),
         .map_err(internal)?
         .record_publication_observation(&record.run_id, &record.candidate_hash, &observed, &now)
         .map_err(internal)?;
+    close_integrated_ticket(state, record).await
+}
+
+/// Retry from durable integration evidence, not just the one-shot integrated
+/// event. In particular, a failed Missions write or a crash before reconciliation
+/// must not lose the close. The adapter observes the source before writing, so
+/// even a write that succeeded before a crash will not replace its close reason.
+pub(crate) async fn close_integrated_ticket(
+    state: &AppState,
+    record: &PublicationRecord,
+) -> Result<(), ApiError> {
+    if record.publication_state != PublicationState::Integrated || !record.all_merged() {
+        return Ok(());
+    }
+    // One URL for a single repository; multiple URLs are comma-space separated
+    // in repository-ID order (repositories is a BTreeMap).
+    let reason = record
+        .repositories
+        .values()
+        .filter_map(|repository| repository.pull_request.as_ref())
+        .map(|pr| pr.url.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _components = state.component_locks.lock().await;
+    let ticket = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_ticket(&record.ticket_id)
+        .map_err(internal)?
+        .ok_or_else(not_found)?;
+    // Serialize the read with all other status mutations. An already reconciled
+    // close is terminal here, including one made by a human for another reason.
+    if !ticket.status.is_closed() {
+        crate::missions::change_status(
+            state,
+            &ticket,
+            ticket.revision,
+            crate::missions::StatusChange::Close,
+            Some(&reason),
+        )
+        .await?;
+    }
     Ok(())
 }
 

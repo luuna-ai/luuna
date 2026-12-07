@@ -95,6 +95,15 @@ pub struct AutonomySetting {
     pub question_digest: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models_allowed: Option<Vec<String>>,
+    /// Workflow timeout; omitted means baseline-sized (at least one hour).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_timeout_seconds: Option<u64>,
+    /// Workflow dollars, independent of scouting (default $1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_cost_usd: Option<f64>,
+    /// Workflow attempts, independent of scout count (default 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_attempts: Option<u32>,
     /// US dollars per day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_spend_cap: Option<f64>,
@@ -119,6 +128,9 @@ impl Default for AutonomySetting {
             question_digest: None,
             models_allowed: None,
             daily_spend_cap: None,
+            plan_timeout_seconds: None,
+            plan_cost_usd: None,
+            plan_attempts: None,
         }
     }
 }
@@ -200,6 +212,21 @@ impl AutonomySetting {
                 return invalid("models_allowed must list 1 to 64 distinct model names");
             }
         }
+        if self
+            .plan_timeout_seconds
+            .is_some_and(|v| !(1..=86_400).contains(&v))
+        {
+            return invalid("plan_timeout_seconds must be 1 to 86400");
+        }
+        if self.plan_attempts.is_some_and(|v| !(1..=10).contains(&v)) {
+            return invalid("plan_attempts must be 1 to 10");
+        }
+        if self
+            .plan_cost_usd
+            .is_some_and(|v| !v.is_finite() || !(0.000001..=1000.0).contains(&v))
+        {
+            return invalid("plan_cost_usd must be 0.000001 to 1000");
+        }
         if let Some(cap) = self.daily_spend_cap {
             if !cap.is_finite() || cap < 0.0 {
                 return invalid("daily_spend_cap must be a non-negative number");
@@ -272,6 +299,11 @@ mod tests {
             f(&mut s);
             s.validate().is_err()
         };
+        assert!(bad(|s| s.plan_timeout_seconds = Some(0)));
+        assert!(bad(|s| s.plan_timeout_seconds = Some(86_401)));
+        assert!(bad(|s| s.plan_attempts = Some(0)));
+        assert!(bad(|s| s.plan_cost_usd = Some(f64::NAN)));
+        assert!(bad(|s| s.plan_cost_usd = Some(0.0)));
         assert!(bad(|s| s.max_concurrent = 0));
         assert!(bad(|s| s.pick_up = vec!["all".into(), "bug".into()]));
         assert!(bad(|s| s.quiet_hours = Some("22:00-25:00".into())));

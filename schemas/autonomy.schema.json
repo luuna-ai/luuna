@@ -111,6 +111,26 @@
       "maxItems": 64,
       "uniqueItems": true
     },
+    "plan_timeout_seconds": {
+      "description": "Workflow seconds, independent of scouting. Omitted: max(3600, 1800 + 3 * completed passing baseline seconds), capped at 86400. Explicit values override sizing.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 86400
+    },
+    "plan_cost_usd": {
+      "description": "Workflow dollars, clamped to standing policy using rounded microdollars; independent of scouting.",
+      "type": "number",
+      "minimum": 0.000001,
+      "maximum": 1000,
+      "default": 1
+    },
+    "plan_attempts": {
+      "description": "Workflow attempts, clamped to standing policy; independent of scout count.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 3
+    },
     "daily_spend_cap": {
       "description": "US dollars per day.",
       "type": "number",
