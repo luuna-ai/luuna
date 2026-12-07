@@ -90,20 +90,26 @@ pub fn resume_on_start(state: &AppState) {
     };
     let mut pending = Vec::new();
     for run in runs {
+        let repair = crate::candidates::pending_repair(&store, &run.id);
         if run.metadata["kind"] != "workflow"
-            || !matches!(
+            || (!matches!(
                 run.state,
                 RunState::Approved
                     | RunState::Validating
                     | RunState::Interrupted
                     | RunState::Reviewed
-            )
+            ) && repair.is_none())
         {
             continue;
         }
         let Some(settings) = settings_of(&store, &run.id) else {
             continue;
         };
+        // Restore every repair's priority before any implementation driver can
+        // race for a newly free slot.
+        if let Some((hash, _)) = repair {
+            crate::writer::restore_waiting_repair(state, &run.id, &run.project_id, &hash);
+        }
         pending.push((run.id, settings));
     }
     drop(store);
@@ -119,7 +125,7 @@ pub fn resume_on_start(state: &AppState) {
     }
 }
 
-fn settings_of(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff> {
+pub(crate) fn settings_of(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff> {
     let events = store.events_after(run_id, 0).ok()?;
     let mut settings = None;
     for event in events {
@@ -163,6 +169,7 @@ fn spawn(state: &AppState, run_id: String, settings: HandsOff) {
             queued: false,
         };
         driver.drive().await;
+        crate::writer::forget_waiting_repair(&driver.state, &driver.run_id);
         // The AppState clone drops here, before the driver slot is freed.
         drop(driver);
         if let Ok(mut set) = drivers().lock() {
@@ -247,6 +254,36 @@ impl Driver {
                     words(run.state)
                 ))),
             },
+            RunState::Failed => {
+                let pending = self.state.store.lock().ok().and_then(|store| {
+                    crate::candidates::pending_repair(&store, &self.run_id)
+                });
+                let Some((hash, settings)) = pending else {
+                    return Step::Stop(Some(
+                        "workflow failed; inspect evidence, then repair or re-plan".into(),
+                    ));
+                };
+                let request = CandidateRequest {
+                    candidate_hash: hash,
+                    auto_repair: true,
+                    provider: settings.provider,
+                    model: settings.model,
+                };
+                match crate::candidates::resume_repair(
+                    self.state.clone(),
+                    self.run_id.clone(),
+                    request,
+                )
+                .await
+                {
+                    Ok(_) => Step::Wait,
+                    Err(error) if busy(error.0, &error.1) => Step::Wait,
+                    Err(error) => {
+                        crate::writer::forget_waiting_repair(&self.state, &self.run_id);
+                        Step::Stop(Some(format!("automatic repair refused: {}", error.1)))
+                    }
+                }
+            }
             RunState::Reviewed => {
                 let Some(evidence) = candidate.filter(|e| e.status == CandidateStatus::Reviewed)
                 else {

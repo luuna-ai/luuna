@@ -532,6 +532,79 @@ async fn a_waiting_repair_takes_the_writer_slot_before_any_new_first_implementat
 }
 
 #[tokio::test]
+async fn a_queued_automatic_repair_survives_restart_without_another_approval() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(REGRESSION)]).await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+    let queued = harness.payloads(&id, "workflow.queued").await;
+    let intent = harness
+        .payloads(&id, "candidate.automatic_repair_pending")
+        .await;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(intent.len(), 1);
+    assert_eq!(intent[0]["provider"], "test");
+    assert_eq!(intent[0]["model"], "synthetic");
+    assert_eq!(queued[0]["candidate_hash"], intent[0]["candidate_hash"]);
+    assert_eq!(harness.payloads(&id, "attempt.started").await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(harness.payloads(&id, "workflow.queued").await.len(), 1);
+    harness.restart().await;
+    harness.published(&id).await;
+    assert_eq!(harness.payloads(&id, "workflow.queued").await.len(), 1);
+    assert_eq!(
+        harness
+            .payloads(&id, "candidate.repair_started")
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(harness.payloads(&id, "attempt.started").await.len(), 2);
+    let events = harness.events(&id).await;
+    assert!(events
+        .iter()
+        .any(|kind| kind == "workflow.hands_off_resumed"));
+    assert!(!events.iter().any(|kind| kind == "candidate.stage_failed"));
+    assert!(!events
+        .iter()
+        .any(|kind| kind == "workflow.hands_off_stopped"));
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_automatic_repair_prevents_a_later_writer() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(REGRESSION)]).await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+    let (status, result) = harness
+        .request("POST", &format!("/api/v1/runs/{id}/cancel"), None)
+        .await;
+    // The validation worker still owns the queued repair, so cancellation is
+    // asynchronous: the route acknowledges it before the worker settles.
+    assert_eq!(status, StatusCode::ACCEPTED, "{result}");
+    harness.published(&blocker).await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(harness.run(&id).await["state"], "cancelled");
+    assert!(harness
+        .payloads(&id, "candidate.repair_started")
+        .await
+        .is_empty());
+    assert_eq!(harness.payloads(&id, "attempt.started").await.len(), 1);
+    // A later implementation is not held by the cancelled repair's priority.
+    let later = harness.approve_hands_off("write_in_scope").await;
+    harness.published(&later).await;
+}
+
+#[tokio::test]
 async fn a_candidate_failing_a_cheap_check_reports_without_running_the_full_suite() {
     let harness = Harness::new().await;
     let repo = Repo::new();
