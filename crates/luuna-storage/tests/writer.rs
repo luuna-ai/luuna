@@ -1117,6 +1117,7 @@ fn restart_keeps_consumed_budgets_and_retries_with_fresh_evidence_generation() {
     store.interrupt_active_runs().unwrap();
     let interrupted = store.current_candidate("workflow-1").unwrap().unwrap();
     assert_eq!(interrupted.status, CandidateStatus::Interrupted);
+    let live_stage = std::time::Instant::now();
     begin_validation(&mut store, &candidate);
     let resumed = store.current_candidate("workflow-1").unwrap().unwrap();
     assert_eq!(resumed.validation_generation, 2);
@@ -1127,10 +1128,15 @@ fn restart_keeps_consumed_budgets_and_retries_with_fresh_evidence_generation() {
         .record_candidate_check("workflow-1", &candidate.hash, &fresh)
         .unwrap();
     finish_validation(&mut store, &candidate);
-    // The finalized validation stage charges its live time rounded up (1 s).
-    assert_eq!(
-        store.workflow_usage("workflow-1").unwrap().elapsed_seconds,
-        23
+    // 10 s writer + 12 s charged survive the restart; the finalized
+    // validation stage then adds its wall-clock live time rounded up to whole
+    // seconds. That is 0 s when the stage takes under a millisecond and more
+    // than 1 s on a loaded host, so bound it by what this test measured.
+    let live_bound = live_stage.elapsed().as_millis().div_ceil(1000) as u64;
+    let elapsed = store.workflow_usage("workflow-1").unwrap().elapsed_seconds;
+    assert!(
+        (22..=22 + live_bound).contains(&elapsed),
+        "elapsed {elapsed}s must keep the 22 s consumed before restart plus at most {live_bound}s of live stage time"
     );
     prompt_reviewer(&mut store, &candidate, "reviewer-g2");
     store.interrupt_active_runs().unwrap();

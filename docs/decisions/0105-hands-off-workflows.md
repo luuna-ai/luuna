@@ -57,3 +57,13 @@ Merging to the default branch no longer strands approved work.
 - **When it refuses.** If HEAD no longer descends from the approved base (history was rewritten), or HEAD is on another branch, the runtime refuses with the reason and "plan again".
 - **Repairs and graphs.** Repairs continue on the workflow's actual base while it is an ancestor of HEAD. A resumed task graph keeps the base its completed tasks were built on.
 - **An attempt that changes nothing** counts as one failed attempt. While the plan's `max_attempts` allows, the runtime starts the next attempt at once (`attempt.retrying`, trigger `no_change_retry` or `repair_retry`). Its prompt starts with a follow-up saying no file changed and restating the acceptance criteria. Only after the budget is spent does the workflow fail.
+
+## Amendment (2026-12-06): bounded retry of a failed check
+
+Flaky tests in other parts of the workspace failed unrelated candidates and used up the steward's attempts. Required checks now get a bounded retry.
+
+- **What is retried.** A required check whose result is Failed is retried in place, up to `LUUNA_CHECK_RETRIES` times. The default is 1 and the maximum is 5; this is a temporary limit until it moves into project settings.
+- **How.** A retry uses the same recipe, worktree or checkout and candidate identity, and runs only after the unchanged-code checks pass.
+- **What is never retried.** Blocked, timed-out, cancelled, interrupted and budget-stopped results.
+- **Evidence.** Every attempt keeps its artifacts (`.r<n>`) and a durable attempt event with its full result.
+- **The recorded outcome.** The last attempt is the recipe's recorded outcome, and earlier attempts never veto it. A fail-then-pass is recorded as passed with a flake (`candidate.check_flaky` / `baseline.check_flaky`), never silently.

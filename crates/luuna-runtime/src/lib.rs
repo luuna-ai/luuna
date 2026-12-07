@@ -1871,7 +1871,9 @@ mod ownership_tests {
         let thread = std::thread::spawn(move || {
             let _guard = database.lock().unwrap();
             held_tx.send(()).unwrap();
-            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            // Generous: the test holds the lock until it releases it, and a
+            // loaded host can take seconds to schedule the requests.
+            release_rx.recv_timeout(Duration::from_secs(120)).unwrap();
         });
         held_rx.await.unwrap();
         let blocked = tokio::spawn(
@@ -1879,8 +1881,11 @@ mod ownership_tests {
                 .oneshot(request("/api/v1/runs?limit=200", "GET")),
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
+        // The database stays locked until `release_tx` fires, so a /health
+        // that completes at all proves it does not wait on the database; the
+        // bound only turns a regression into a failure instead of a hang.
         let health = tokio::time::timeout(
-            Duration::from_millis(250),
+            Duration::from_secs(30),
             app.clone().oneshot(request("/health", "GET")),
         )
         .await

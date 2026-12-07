@@ -1116,7 +1116,7 @@ async fn pipeline(
         };
         // Prefix artifact identity with the immutable candidate revision; repairs
         // cannot overwrite earlier candidate logs.
-        let artifact_recipe = if repos.len() > 1 {
+        let base_recipe = if repos.len() > 1 {
             format!(
                 "c{}-g{}-{repo}-{}",
                 evidence.candidate.revision, evidence.validation_generation, recipe.id
@@ -1127,6 +1127,24 @@ async fn pipeline(
                 evidence.candidate.revision, evidence.validation_generation, recipe.id
             )
         };
+        // A required check whose result is `Failed` runs again, up to the
+        // retry limit, in the same worktree for the same candidate once the
+        // worktree is verified unchanged. Each attempt keeps its own artifacts
+        // (`.r<n>`) and a durable `candidate.check_attempt_failed` event; the
+        // last attempt is the recipe's outcome and the only recorded result,
+        // and a fail-then-pass is reported as `candidate.check_flaky`.
+        let retries = crate::baselines::check_retries();
+        let mut failed_attempts: Vec<CheckResult> = Vec::new();
+        let (check, budget_exhausted) = loop {
+        let attempt = failed_attempts.len() as u32;
+        if attempt > 0 {
+            if *cancel.borrow() {
+                return Err("cancelled before check retry".into());
+            }
+            verify(state, evidence, repo, worktree, during.as_deref()).await?;
+            charge(0)?;
+        }
+        let artifact_recipe = crate::baselines::attempt_recipe_id(&base_recipe, attempt);
         let mut spec = crate::baselines::recipe_spec(
             &worktree.to_string_lossy(),
             &manifest_recipe,
@@ -1199,12 +1217,55 @@ async fn pipeline(
                 .map(|a| format!("{artifact_recipe}.{}", a.name.trim_end_matches(".log")))
                 .collect(),
         };
+        let retry = check.status == CheckStatus::Failed
+            && !budget_exhausted
+            && attempt < retries
+            && !*cancel.borrow()
+            && !state.shutting_down();
+        if !retry {
+            break (check, budget_exhausted);
+        }
+        // The failed attempt is durable evidence before anything else runs;
+        // its time is charged like any check's.
+        state
+            .store
+            .lock()
+            .map_err(|e| e.to_string())?
+            .append_event(
+                id,
+                "candidate.check_attempt_failed",
+                json!({"candidate_hash": hash, "generation": evidence.validation_generation, "attempt": attempt, "retries": retries, "result": check}),
+            )
+            .map_err(|e| e.to_string())?;
+        charge(0)?;
+        failed_attempts.push(check);
+        };
         state
             .store
             .lock()
             .map_err(|e| e.to_string())?
             .record_candidate_check(id, hash, &check)
             .map_err(|e| e.to_string())?;
+        if check.status == CheckStatus::Passed && !failed_attempts.is_empty() {
+            let attempts: Vec<&CheckResult> =
+                failed_attempts.iter().chain(std::iter::once(&check)).collect();
+            if let Ok(mut store) = state.store.lock() {
+                let _ = store.append_event(
+                    id,
+                    "candidate.check_flaky",
+                    json!({
+                        "candidate_hash": hash,
+                        "generation": evidence.validation_generation,
+                        "repository_id": repo,
+                        "recipe_id": recipe.id,
+                        "attempts": attempts.len(),
+                        "exit_codes": attempts.iter().map(|r| r.exit_code).collect::<Vec<_>>(),
+                        "artifact_refs": attempts.iter().flat_map(|r| r.artifact_refs.clone()).collect::<Vec<_>>(),
+                        "reason": format!("required check `{}` of repository {repo} failed then passed on retry: recorded as passed with a flake", recipe.id),
+                    }),
+                );
+            }
+        }
         // Settled before the charge, which may itself pause the workflow; the
         // error exit below charges the time either way.
         if budget_exhausted {

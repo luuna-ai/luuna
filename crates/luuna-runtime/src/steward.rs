@@ -845,6 +845,16 @@ async fn needs_human(
     );
 }
 
+/// The workflow time budget the steward asks for: `LUUNA_STEWARD_PLAN_SECONDS`,
+/// else the scouting maximum, never above it.
+fn plan_seconds() -> u64 {
+    std::env::var("LUUNA_STEWARD_PLAN_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(crate::scout_schema::MAX_TIMEOUT_SECONDS)
+        .clamp(1, crate::scout_schema::MAX_TIMEOUT_SECONDS)
+}
+
 /// Start scouting for tickets with no current work, while the project's own
 /// work in flight stays under `max_concurrent + max_approved_unstarted`.
 async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &Ledger) {
@@ -877,6 +887,11 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
             "key": format!("steward-{}-{}", ticket.id, track.attempts + 1),
             "provider": state.config.provider,
             "model": state.config.model,
+            // The scouting budget becomes the plan's workflow budget. The
+            // 600 s default cannot hold one full test run plus a repair, so
+            // the steward asks for the scouting maximum (a liquid limit:
+            // LUUNA_STEWARD_PLAN_SECONDS) until plan budgets are a setting.
+            "timeout_seconds": plan_seconds(),
         })) {
             Ok(request) => request,
             Err(_) => return,
