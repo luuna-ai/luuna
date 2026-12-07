@@ -152,6 +152,150 @@ fn events(state: &AppState, kind: &str) -> Vec<Value> {
         .collect()
 }
 
+fn integrated_publication(ticket: &Ticket) -> luuna_storage::PublicationRecord {
+    serde_json::from_value(json!({
+        "schema_version": SCHEMA_VERSION,
+        "run_id": "publication-fixture",
+        "project_id": ticket.project_id,
+        "ticket_id": ticket.id,
+        "candidate_hash": "sha256:fixture",
+        "idempotency_key": "fixture",
+        "publication_state": "integrated",
+        "created_at": ticket.created_at,
+        "updated_at": ticket.updated_at,
+        "repositories": {"app": {
+            "branch": "luuna/fixture",
+            "commit": "1".repeat(40),
+            "remote": "https://github.com/test/app.git",
+            "owner": "test",
+            "repo": "app",
+            "base_branch": "main",
+            "push": "done",
+            "pull_request_step": "done",
+            "pull_request": {"number": 139, "url": "https://github.com/test/app/pull/139"},
+            "merge": {"merged": true}
+        }}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn integrated_publication_closes_once_across_overlapping_calls_and_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let publication = integrated_publication(&ticket);
+    let close = crate::publication::close_integrated_ticket;
+    let (first, second) = tokio::join!(close(&state, &publication), close(&state, &publication));
+    first.unwrap();
+    second.unwrap();
+    let closed = stored(&state, &ticket.id);
+    assert_eq!(closed.status, TicketStatus::Closed);
+    assert_eq!(closed.revision, ticket.revision + 1);
+    let source = show(&state, &issue).await;
+    assert_eq!(
+        source["closeReason"],
+        "https://github.com/test/app/pull/139"
+    );
+    let bytes = issues_file(&state);
+    assert_eq!(events(&state, "ticket.closed").len(), 1);
+    assert_eq!(
+        events(&state, "ticket.closed")[0]["reason"],
+        source["closeReason"]
+    );
+    assert!(ensure_current(&state, &closed).await.is_err());
+    drop(state);
+    let restarted = AppState::open(config(directory.path()))
+        .unwrap()
+        .without_components();
+    close(&restarted, &publication).await.unwrap();
+    assert_eq!(stored(&restarted, &ticket.id), closed);
+    assert_eq!(show(&restarted, &issue).await, source);
+    assert_eq!(issues_file(&restarted), bytes);
+    assert_eq!(events(&restarted, "ticket.closed").len(), 1);
+}
+
+#[tokio::test]
+async fn integration_close_recovers_when_the_source_was_already_written() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let publication = integrated_publication(&ticket);
+    // A crash after Missions close but before runtime reconciliation.
+    run(&state, &["close", &issue, "--reason=Human reason"]).await;
+    let source = show(&state, &issue).await;
+    let bytes = issues_file(&state);
+    crate::publication::close_integrated_ticket(&state, &publication)
+        .await
+        .unwrap();
+    assert_eq!(issues_file(&state), bytes);
+    assert_eq!(show(&state, &issue).await, source);
+    assert_eq!(stored(&state, &ticket.id).status, TicketStatus::Closed);
+    assert_eq!(stored(&state, &ticket.id).revision, 2);
+    assert_eq!(events(&state, "ticket.closed").len(), 1);
+}
+
+#[tokio::test]
+async fn failed_integration_close_can_be_retried() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let publication = integrated_publication(&ticket);
+    let path = integrations::workspace(&state, PROJECT)
+        .unwrap()
+        .path()
+        .join(".luuna/missions/issues.jsonl");
+    let backup = path.with_extension("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(
+        crate::publication::close_integrated_ticket(&state, &publication)
+            .await
+            .is_err()
+    );
+    assert_eq!(stored(&state, &ticket.id), ticket);
+    assert!(events(&state, "ticket.closed").is_empty());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    crate::publication::close_integrated_ticket(&state, &publication)
+        .await
+        .unwrap();
+    assert_eq!(stored(&state, &ticket.id).status, TicketStatus::Closed);
+    assert_eq!(events(&state, "ticket.closed").len(), 1);
+}
+
+#[tokio::test]
+async fn incomplete_or_unmerged_publications_do_not_close() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let bytes = issues_file(&state);
+    let mut publication = integrated_publication(&ticket);
+    publication.publication_state = luuna_domain::PublicationState::PrOpen;
+    // CI success is not merge evidence; nor is a partial multi-repo merge.
+    let mut other = publication.repositories["app"].clone();
+    other.merge.merged = false;
+    other.ci.state = luuna_storage::CiState::Success;
+    publication.repositories.insert("other".into(), other);
+    crate::publication::close_integrated_ticket(&state, &publication)
+        .await
+        .unwrap();
+    publication.publication_state = luuna_domain::PublicationState::Integrated;
+    publication
+        .repositories
+        .get_mut("app")
+        .unwrap()
+        .pull_request = None;
+    crate::publication::close_integrated_ticket(&state, &publication)
+        .await
+        .unwrap();
+    assert_eq!(stored(&state, &ticket.id), ticket);
+    assert_eq!(issues_file(&state), bytes);
+    assert!(events(&state, "ticket.closed").is_empty());
+}
+
 #[tokio::test]
 async fn an_external_close_is_projected_and_planning_stays_refused() {
     let directory = tempfile::tempdir().unwrap();
