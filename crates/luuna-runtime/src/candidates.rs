@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use luuna_domain::CandidateEvidence;
+use luuna_domain::{CandidateEvidence, CandidateStatus};
 use luuna_domain::{
     CheckRecipe, CheckResult, CheckStatus, ExecutionProfile, ManifestCheck, PlanRevision,
     ReviewResult, RunState, SCHEMA_VERSION,
@@ -538,10 +538,78 @@ pub async fn diff(
     Ok(Json(view))
 }
 
+fn actionable_repair(evidence: &CandidateEvidence) -> bool {
+    let ordinary_failure = |result: &CheckResult| {
+        result.status == CheckStatus::Failed
+            && result.exit_code.is_some_and(|code| {
+                code != 0 && result.reason.as_deref() == Some(format!("exit code {code}").as_str())
+            })
+    };
+    (evidence.results.iter().any(ordinary_failure)
+        && evidence
+            .results
+            .iter()
+            .all(|result| result.status == CheckStatus::Passed || ordinary_failure(result)))
+        || evidence
+            .review
+            .as_ref()
+            .is_some_and(|review| review.verdict == luuna_domain::ReviewVerdict::ChangesRequired)
+}
+
+/// Only an unfinished, explicitly recorded hands-off repair can be recovered.
+/// A failed candidate alone is not permission to reopen a stopped workflow.
+pub(crate) fn pending_repair(
+    store: &luuna_storage::Store,
+    id: &str,
+) -> Option<(String, crate::writer::autopilot::HandsOff)> {
+    crate::writer::autopilot::settings_of(store, id)?;
+    let run = store.get_run(id).ok()??;
+    if run.state != RunState::Failed {
+        return None;
+    }
+    let evidence = store.current_candidate(id).ok()??;
+    if evidence.status != CandidateStatus::Failed || !actionable_repair(&evidence) {
+        return None;
+    }
+    let mut pending = None;
+    for event in store.events_after(id, 0).ok()? {
+        match event.event_type.as_str() {
+            "candidate.automatic_repair_pending"
+                if event.payload["candidate_hash"] == evidence.candidate.hash =>
+            {
+                pending = Some(crate::writer::autopilot::HandsOff {
+                    provider: event.payload["provider"].as_str().map(str::to_owned),
+                    model: event.payload["model"].as_str().map(str::to_owned),
+                });
+            }
+            "candidate.automatic_repair_finished" | "candidate.stage_failed" => pending = None,
+            _ => {}
+        }
+    }
+    pending.map(|settings| (evidence.candidate.hash, settings))
+}
+
 pub async fn validate(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<CandidateRequest>,
+) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
+    validate_or_resume(state, id, request, false).await
+}
+
+pub(crate) async fn resume_repair(
+    state: AppState,
+    id: String,
+    request: CandidateRequest,
+) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
+    validate_or_resume(state, id, request, true).await
+}
+
+async fn validate_or_resume(
+    state: AppState,
+    id: String,
+    request: CandidateRequest,
+    resume: bool,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
     if state.active.lock().map_err(internal)?.contains_key(&id) {
         return Err(conflict("workflow already has active work"));
@@ -561,9 +629,18 @@ pub async fn validate(
         }
         // The gate `GET …/candidate` reports; the claim below applies it again
         // in its own transaction.
-        store
-            .can_candidate_validate(&id, &evidence.candidate.hash)
-            .map_err(storage_error)?;
+        if resume {
+            if pending_repair(&store, &id).is_none() || !request.auto_repair {
+                return Err(conflict("no pending hands-off automatic repair"));
+            }
+            store
+                .can_candidate_repair(&id, &evidence.candidate.hash)
+                .map_err(storage_error)?;
+        } else {
+            store
+                .can_candidate_validate(&id, &evidence.candidate.hash)
+                .map_err(storage_error)?;
+        }
         let plan = plan_for(&store, &run)?;
         let manifest = store
             .current_manifest(&run.project_id)
@@ -625,12 +702,22 @@ pub async fn validate(
             "four runs are already active".into(),
         ));
     }
-    let evidence = state
-        .store
-        .lock()
-        .map_err(internal)?
-        .begin_candidate_validation(&id, run.revision, &request.candidate_hash)
-        .map_err(storage_error)?;
+    let evidence = {
+        let mut store = state.store.lock().map_err(internal)?;
+        if resume {
+            if pending_repair(&store, &id).is_none() {
+                return Err(conflict("no pending hands-off automatic repair"));
+            }
+            store
+                .current_candidate(&id)
+                .map_err(internal)?
+                .ok_or_else(not_found)?
+        } else {
+            store
+                .begin_candidate_validation(&id, run.revision, &request.candidate_hash)
+                .map_err(storage_error)?
+        }
+    };
     let started = state
         .store
         .lock()
@@ -643,19 +730,25 @@ pub async fn validate(
     let worker = state.clone();
     state.spawn_supervised(id.clone(), async move {
         let mut current = evidence;
+        let mut repair_pending = resume;
         loop {
-            let result = pipeline(
-                &worker,
-                &id,
-                &current,
-                &plan,
-                &repos,
-                execution,
-                provider.clone(),
-                model.clone(),
-                rx.clone(),
-            )
-            .await;
+            let result = if repair_pending {
+                repair_pending = false;
+                Ok(())
+            } else {
+                pipeline(
+                    &worker,
+                    &id,
+                    &current,
+                    &plan,
+                    &repos,
+                    execution,
+                    provider.clone(),
+                    model.clone(),
+                    rx.clone(),
+                )
+                .await
+            };
             if let Err(reason) = result {
                 settle_failure(&worker, &id, &current, &reason);
                 break;
@@ -671,22 +764,7 @@ pub async fn validate(
             let Some(next) = next else {
                 break;
             };
-            let ordinary_failure = |result: &CheckResult| {
-                result.status == CheckStatus::Failed
-                    && result.exit_code.is_some_and(|code| {
-                        code != 0
-                            && result.reason.as_deref()
-                                == Some(format!("exit code {code}").as_str())
-                    })
-            };
-            let actionable = (next.results.iter().any(ordinary_failure)
-                && next.results.iter().all(|result| {
-                    result.status == CheckStatus::Passed || ordinary_failure(result)
-                }))
-                || next.review.as_ref().is_some_and(|review| {
-                    review.verdict == luuna_domain::ReviewVerdict::ChangesRequired
-                });
-            if !actionable {
+            if !actionable_repair(&next) {
                 break;
             }
             let repair = crate::writer::automatic_repair(
@@ -699,6 +777,9 @@ pub async fn validate(
             )
             .await;
             if let Err(error) = repair {
+                if worker.shutting_down() {
+                    break;
+                }
                 if let Ok(mut store) = worker.store.lock() {
                     if let Ok(Some(run)) = store.get_run(&id) {
                         let _ = store.fail_candidate_stage(
