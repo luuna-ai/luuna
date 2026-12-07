@@ -338,7 +338,24 @@ async fn preparation_and_prerequisites_precede_cost_in_fresh_candidate_checks() 
     let output = Command::new(python())
         .args([
             "-c",
-            "import json, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); rows = c.execute('SELECT id, payload FROM baselines').fetchall(); assert len(rows) == 1; id, payload = rows[0]; b = json.loads(payload); assert b['status'] == 'passed'; durations = {'a':20, 'b':30, 'build':25, 'unit':6, 'slow':9, 'fast':1, 'tie':1, 'workspace-test':0}; [(r.update(started_at='2026-12-06T00:00:00Z', finished_at='2026-12-06T00:00:%02dZ' % durations[r['recipe_id']])) for r in b['results'] if r['recipe_id'] in durations]; [(r.update(started_at=None, finished_at=None)) for r in b['results'] if r['recipe_id'] == 'lint']; c.execute('UPDATE baselines SET payload = ? WHERE id = ?', (json.dumps(b), id)); c.commit()",
+            r#"import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+baselines = c.execute('SELECT payload FROM baselines').fetchall()
+assert len(baselines) == 1
+assert json.loads(baselines[0][0])['status'] == 'passed'
+# latest_baseline hydrates results from check_results, not the baseline payload.
+rows = c.execute('SELECT rowid, payload FROM check_results').fetchall()
+assert len(rows) == 9
+durations = {'a':20, 'b':30, 'build':25, 'unit':6, 'slow':9, 'fast':1, 'tie':1, 'workspace-test':0}
+for rowid, payload in rows:
+    result = json.loads(payload)
+    duration = durations.get(result['recipe_id'])
+    result.update(
+        started_at='2026-12-06T00:00:00Z' if duration is not None else None,
+        finished_at='2026-12-06T00:00:%02dZ' % duration if duration is not None else None)
+    c.execute('UPDATE check_results SET payload = ? WHERE rowid = ?', (json.dumps(result), rowid))
+c.commit()
+"#,
         ])
         .arg(harness.root.join("luuna.sqlite3"))
         .output()
