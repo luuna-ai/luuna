@@ -500,8 +500,8 @@ async fn allowed_paths_distinguishes_base_files_from_directory_prefixes() {
         ("new.md", "new.md", true),
         ("new-file", "new-file", false),
         ("src", "src/**", true),
+        // Plan validation rejects trailing slashes; use the valid prefix form.
         ("src-other", "src/**", false),
-        ("src-other/", "src/**", false),
         ("src", "src", false),
         ("src", "src/*", false),
         ("docs.md", "docs.md", false),
