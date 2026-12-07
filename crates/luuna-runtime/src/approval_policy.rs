@@ -345,20 +345,22 @@ fn writer_paths(plan: &PlanRevision) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Files that exist under `prefix` at `commit`; `None` when they cannot be
-/// listed, which fails the rules that need them.
+/// Files under `prefix` at `commit`, and whether it is a single-file path.
+/// Tree entries distinguish even empty directories from new file candidates.
+/// `None` when listing fails; callers cannot infer a file in that case.
 async fn files_under(
     state: &AppState,
     checkout: Option<&String>,
     commit: Option<&String>,
     prefix: &str,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, bool)> {
     let (checkout, commit) = (checkout?, commit?);
     let mut command = tokio::process::Command::new(&state.config.git_program);
     command
         .arg("-C")
         .arg(checkout)
-        .args(["ls-tree", "-r", "-z", "--name-only", commit, "--", prefix])
+        .arg("--literal-pathspecs")
+        .args(["ls-tree", "-r", "-t", "-z", commit, "--", prefix])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = tokio::time::timeout(LIST_TIMEOUT, command.output())
@@ -368,13 +370,31 @@ async fn files_under(
     if !output.status.success() {
         return None;
     }
-    let files: Vec<String> = output
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|f| !f.is_empty())
-        .map(|f| String::from_utf8_lossy(f).into_owned())
-        .collect();
-    (files.len() <= MAX_LISTED_FILES).then_some(files)
+    let mut files = Vec::new();
+    let mut existing_file = false;
+    let mut existing_entry = false;
+    for entry in output.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let (metadata, name) = entry.split_at(entry.iter().position(|b| *b == b'\t')?);
+        let name = String::from_utf8(name[1..].to_vec()).ok()?;
+        let is_tree = metadata.split(|b| *b == b' ').nth(1)? == b"tree";
+        if name == prefix {
+            existing_entry = true;
+            existing_file = metadata.split(|b| *b == b' ').nth(1)? == b"blob";
+        }
+        if !is_tree {
+            files.push(name);
+        }
+        if files.len() > MAX_LISTED_FILES {
+            return None;
+        }
+    }
+    let single_file = prefix != "."
+        && !prefix.ends_with('/')
+        && (existing_file
+            || (!existing_entry
+                && files.is_empty()
+                && std::path::Path::new(prefix).extension().is_some()));
+    Some((files, single_file))
 }
 
 /// The plan's budgets against the policy's maxima.
@@ -438,11 +458,31 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
     });
 
     let paths = writer_paths(plan);
-    let uncovered: Vec<String> = paths
-        .iter()
-        .filter(|(_, p)| !policy.allowed_paths.iter().any(|g| glob_covers(g, p)))
-        .map(|(r, p)| format!("{r}:{p}"))
-        .collect();
+    // Classification must use the repository's immutable plan base, even when
+    // no forbidden rules need a listing. Never infer it from the checkout.
+    let mut listings: Vec<(String, String, Option<Vec<String>>)> = Vec::new();
+    let mut uncovered = Vec::new();
+    for (repo, path) in &paths {
+        let files = files_under(
+            state,
+            inputs.repositories.get(repo),
+            plan.base_commits.get(repo),
+            path,
+        )
+        .await;
+        let single_file = files.as_ref().is_some_and(|(_, single_file)| *single_file);
+        let files = files.map(|(files, _)| files);
+        if !policy.allowed_paths.iter().any(|glob| {
+            if single_file {
+                glob_matches(glob, path)
+            } else {
+                glob_covers(glob, path)
+            }
+        }) {
+            uncovered.push(format!("{repo}:{path}"));
+        }
+        listings.push((repo.clone(), path.clone(), files));
+    }
     rules.push(if uncovered.is_empty() {
         rule(
             "allowed_paths",
@@ -457,23 +497,6 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
         )
     });
 
-    // The files each writer path holds at the plan's base.
-    let needs_listing = !policy.forbidden_paths.is_empty() || !policy.forbid.is_empty();
-    let mut listings: Vec<(String, String, Option<Vec<String>>)> = Vec::new();
-    for (repo, path) in &paths {
-        let files = if needs_listing && path != "." {
-            files_under(
-                state,
-                inputs.repositories.get(repo),
-                plan.base_commits.get(repo),
-                path,
-            )
-            .await
-        } else {
-            Some(Vec::new())
-        };
-        listings.push((repo.clone(), path.clone(), files));
-    }
     let touched = |globs: &[&str]| -> Vec<String> {
         let mut hits = Vec::new();
         for (repo, path, files) in &listings {

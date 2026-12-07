@@ -490,6 +490,106 @@ async fn each_failing_rule_leaves_the_plan_for_a_person() {
     assert_eq!(harness.run(&run).await["state"], "plan_ready");
 }
 
+/// File allowances are judged against the plan base, independently of the
+/// forbidden rules. Directory permissions still require recursive coverage.
+#[tokio::test]
+async fn allowed_paths_distinguishes_base_files_from_directory_prefixes() {
+    let cases = [
+        ("README.md", "README.md", true),
+        ("LICENSE", "LICENSE", true),
+        ("new.md", "new.md", true),
+        ("new-file", "new-file", false),
+        ("src", "src/**", true),
+        ("src-other", "src/**", false),
+        ("src-other/", "src/**", false),
+        ("src", "src", false),
+        ("src", "src/*", false),
+        ("docs.md", "docs.md", false),
+        ("docs.md", "docs.md/*", false),
+        ("docs.md", "docs.md/**", true),
+    ];
+    for (path, allowed, approved) in cases {
+        let harness = Harness::new().await;
+        let repo = Repo::new();
+        harness.register(repo.path(), false).await;
+        fs::write(repo.path().join("LICENSE"), "license\n").unwrap();
+        fs::create_dir_all(repo.path().join("docs.md")).unwrap();
+        fs::write(repo.path().join("docs.md/child"), "child\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "classification fixtures"]);
+        let (_, plan, run) = harness.plan(&[path]).await;
+
+        // Reverse the checkout's types after planning. Only the base tree is
+        // authoritative, including for an extensionless existing file.
+        fs::remove_file(repo.path().join("README.md")).unwrap();
+        fs::create_dir(repo.path().join("README.md")).unwrap();
+        fs::remove_file(repo.path().join("LICENSE")).unwrap();
+        fs::create_dir(repo.path().join("LICENSE")).unwrap();
+        fs::remove_dir_all(repo.path().join("docs.md")).unwrap();
+        fs::write(repo.path().join("docs.md"), "now a file\n").unwrap();
+        let mut policy = passing_policy();
+        policy["require_passing_baseline"] = json!(false);
+        policy["forbidden_paths"] = json!([]);
+        policy["forbid"] = json!([]);
+        policy["allowed_paths"] = json!([allowed]);
+        harness.set_policy(0, policy).await;
+        let (status, outcome) = harness.by_policy(&plan).await;
+        assert_eq!(
+            outcome["approved"], approved,
+            "{path} / {allowed}: {outcome}"
+        );
+        let allowed_rule = outcome["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|rule| rule["rule"] == "allowed_paths")
+            .unwrap();
+        assert_eq!(allowed_rule["passed"], approved, "{outcome}");
+        if approved {
+            assert_eq!(status, StatusCode::CREATED, "{outcome}");
+            assert!(failing(&outcome).is_empty(), "{outcome}");
+            assert_eq!(outcome["approval"]["approver_kind"], "policy");
+            assert_eq!(outcome["approval"]["plan_hash"], plan["hash"]);
+        } else {
+            assert_eq!(status, StatusCode::OK, "{outcome}");
+            assert_eq!(failing(&outcome), ["allowed_paths"]);
+            assert!(outcome["approval"].is_null());
+            assert_eq!(harness.run(&run).await["state"], "plan_ready");
+            assert!(!harness
+                .events(&run)
+                .await
+                .iter()
+                .any(|e| e["type"] == "plan.approved"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn exact_file_allowances_do_not_bypass_forbidden_rules() {
+    for (path, rule) in [
+        ("README.md", "forbidden_paths"),
+        ("pyproject.toml", "forbid"),
+    ] {
+        let harness = Harness::new().await;
+        let repo = Repo::new();
+        harness.register(repo.path(), false).await;
+        let (_, plan, run) = harness.plan(&[path]).await;
+        let mut policy = passing_policy();
+        policy["require_passing_baseline"] = json!(false);
+        policy["allowed_paths"] = json!([path]);
+        if rule == "forbidden_paths" {
+            policy["forbidden_paths"] = json!([path]);
+        }
+        harness.set_policy(0, policy).await;
+        let (status, outcome) = harness.by_policy(&plan).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert_eq!(failing(&outcome), [rule], "{outcome}");
+        assert_eq!(outcome["approved"], false);
+        assert!(outcome["approval"].is_null());
+        assert_eq!(harness.run(&run).await["state"], "plan_ready");
+    }
+}
+
 #[tokio::test]
 async fn only_a_person_acknowledges_a_policy() {
     let harness = Harness::new().await;
