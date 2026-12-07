@@ -588,7 +588,9 @@ async fn cancelling_a_queued_automatic_repair_prevents_a_later_writer() {
     let (status, result) = harness
         .request("POST", &format!("/api/v1/runs/{id}/cancel"), None)
         .await;
-    assert_eq!(status, StatusCode::OK, "{result}");
+    // The validation worker still owns the queued repair, so cancellation is
+    // asynchronous: the route acknowledges it before the worker settles.
+    assert_eq!(status, StatusCode::ACCEPTED, "{result}");
     harness.published(&blocker).await;
     tokio::time::sleep(Duration::from_millis(450)).await;
     assert_eq!(harness.run(&id).await["state"], "cancelled");
