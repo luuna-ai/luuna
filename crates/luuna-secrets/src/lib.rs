@@ -112,7 +112,7 @@ fn credential_shaped(value: &str) -> bool {
 
 /// A `key = value` / `key: value` assignment whose key ends in a secret
 /// identifier and whose value is a credential-shaped literal.
-fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
+fn secret_assignment(line: &str, shaped: fn(&str) -> bool, code_reads: bool) -> bool {
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -147,7 +147,8 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
                     // An unquoted member access (`model.luunaWorkToken`,
                     // `self.config.api_key`) reads a value in code; it is not
                     // a credential literal.
-                    if member_access(rest.trim_end_matches([';', ','])) {
+                    if code_reads && member_access(rest.trim_end_matches([';', ',', ')', ']', '}']))
+                    {
                         index += 1;
                         continue;
                     }
@@ -162,11 +163,11 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
     false
 }
 
-/// A dotted chain of identifiers such as `model.luunaWorkToken`: at least one
-/// dot, every segment 1-40 letters or `_` with no digits (base64 and JWT
-/// segments carry digits), and not a JWT (`eyJ…`).
+/// An identifier or a dotted chain of them, such as `replacement` or
+/// `model.luunaWorkToken`: every segment 1-40 letters or `_` with no digits
+/// (base64 and JWT segments carry digits), and not a JWT (`eyJ…`).
 fn member_access(value: &str) -> bool {
-    value.contains('.')
+    !value.is_empty()
         && !value.starts_with("eyJ")
         && value.split('.').all(|segment| {
             (1..=40).contains(&segment.len())
@@ -347,7 +348,7 @@ pub fn line_finding(line: &str, known: &[String]) -> Option<(&'static str, &'sta
     if url_credential(line) {
         return Some(("url-credential", "a password inside a URL"));
     }
-    if secret_assignment(line, credential_shaped) {
+    if secret_assignment(line, credential_shaped, true) {
         return Some((
             "secret-assignment",
             "a credential-shaped literal assigned to a secret-named key",
@@ -413,7 +414,7 @@ pub fn redact(text: &str, known: &[String]) -> String {
         .split('\n')
         .map(|line| {
             if line_finding(line, &[]).is_some()
-                || secret_assignment(line, assigned_value)
+                || secret_assignment(line, assigned_value, false)
                 || bearer_value(line)
             {
                 "[redacted token-like line]"
@@ -530,6 +531,8 @@ mod tests {
             "let oldToken = model.luunaWorkToken",
             "api_key = self.config.apiKey;",
             "secret: settings.secretValue,",
+            // daily-workspace 2026-12-07, a Swift argument label and variable:
+            "XCTAssertNil(model.connectLuuna(origin: first.description, token: replacement))",
         ] {
             assert!(line_finding(line, NONE).is_none(), "{line}");
         }
