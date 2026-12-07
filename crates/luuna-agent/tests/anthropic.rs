@@ -28,6 +28,11 @@ struct Provider {
 
 impl Provider {
     async fn start(answers: Vec<Canned>) -> (Provider, String) {
+        Self::start_raw(answers, None).await
+    }
+
+    /// An optional wire response allows incomplete bodies and post-request disconnects.
+    async fn start_raw(answers: Vec<Canned>, raw: Option<&'static str>) -> (Provider, String) {
         let provider = Provider {
             answers: Arc::new(Mutex::new(answers.into())),
             ..Provider::default()
@@ -66,6 +71,11 @@ impl Provider {
                         }
                     };
                     provider.requests.lock().unwrap().push((head, body));
+                    if let Some(response) = raw {
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
                     let (status, headers, body) = provider
                         .answers
                         .lock()
@@ -206,6 +216,58 @@ async fn a_429_without_retry_after_is_final_and_400_is_not_retried() {
         Code::ProviderError
     );
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cut_off_response_body_is_final() {
+    let (provider, url) = Provider::start_raw(
+        vec![],
+        Some("HTTP/1.1 200 OK\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n{"),
+    )
+    .await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert!(error.message.contains("cut off"), "{error}");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_disconnect_after_receiving_the_request_is_final() {
+    let (provider, url) = Provider::start_raw(vec![], Some("")).await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert_eq!(error.message, "the Anthropic request failed");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn retry_true_cannot_promote_final_statuses_or_a_429_without_usable_advice() {
+    for (status, advice) in [(400, None), (429, None), (429, Some("invalid"))] {
+        let mut headers = vec![("x-should-retry", "true")];
+        if let Some(advice) = advice {
+            headers.push(("retry-after", advice));
+        }
+        let (provider, url) = Provider::start(vec![(status, headers, "{}".into())]).await;
+        let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+        assert_eq!(error.code, Code::ProviderError, "{error}");
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn retry_advice_above_the_cap_is_final_without_waiting() {
+    for header in [("retry-after", "61"), ("retry-after-ms", "61000")] {
+        let (provider, url) = Provider::start(vec![(429, vec![header], "{}".into())]).await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            engine(&url, Some("k")).send(&request()),
+        )
+        .await
+        .expect("advice above the cap must not cause a sleep")
+        .unwrap_err();
+        assert_eq!(error.code, Code::ProviderError, "{error}");
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
