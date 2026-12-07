@@ -144,6 +144,13 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
                     rest = stripped.split('\'').next().unwrap_or_default();
                 } else {
                     rest = rest.split_whitespace().next().unwrap_or_default();
+                    // An unquoted member access (`model.luunaWorkToken`,
+                    // `self.config.api_key`) reads a value in code; it is not
+                    // a credential literal.
+                    if member_access(rest.trim_end_matches([';', ','])) {
+                        index += 1;
+                        continue;
+                    }
                 }
                 if shaped(rest) {
                     return true;
@@ -153,6 +160,18 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
         index += 1;
     }
     false
+}
+
+/// A dotted chain of identifiers such as `model.luunaWorkToken`: at least one
+/// dot, every segment 1-40 letters or `_` with no digits (base64 and JWT
+/// segments carry digits), and not a JWT (`eyJ…`).
+fn member_access(value: &str) -> bool {
+    value.contains('.')
+        && !value.starts_with("eyJ")
+        && value.split('.').all(|segment| {
+            (1..=40).contains(&segment.len())
+                && segment.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
+        })
 }
 
 /// `scheme://user:password@host` with a real-looking password.
@@ -502,6 +521,27 @@ mod tests {
     use super::*;
 
     const NONE: &[String] = &[];
+
+    #[test]
+    fn a_member_access_read_is_not_a_secret_assignment() {
+        // daily-workspace 2026-12-07: `let oldToken = model.luunaWorkToken`
+        // invalidated a reviewed candidate at publication.
+        for line in [
+            "let oldToken = model.luunaWorkToken",
+            "api_key = self.config.apiKey;",
+            "secret: settings.secretValue,",
+        ] {
+            assert!(line_finding(line, NONE).is_none(), "{line}");
+        }
+        // Unquoted credentials are still found, a JWT included.
+        for line in [
+            "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl",
+            "API_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz0123",
+            "secret = Xk9f2mQ8vL3pR7wZa1b2",
+        ] {
+            assert!(line_finding(line, NONE).is_some(), "{line}");
+        }
+    }
 
     #[test]
     fn the_reviews_examples_are_found_and_redacted() {
