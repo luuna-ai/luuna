@@ -838,8 +838,12 @@ async fn ci_failure_is_distinct_from_integration_and_luuna_never_merges() {
     );
     let (_, pending) = harness.publication(&run_id).await;
     assert_eq!(pending["repositories"]["app"]["ci"]["state"], "pending");
-    let (_, before_merge) = harness.request("GET", &ticket_path, None).await;
-    assert_eq!(before_merge["status"], "open");
+    let (status, before_merge) = harness.request("GET", &ticket_path, None).await;
+    assert_eq!(status, StatusCode::OK, "{before_merge}");
+    assert!(
+        before_merge.get("status").is_none(),
+        "open status is omitted: {before_merge}"
+    );
 
     // A person merges on GitHub; Luuna observes it and never calls merge.
     harness.fake.lock().unwrap().merged.insert("fixture".into());
