@@ -421,7 +421,7 @@ pub async fn start(
             )));
         }
     }
-    if recover(&state.active).len() >= 4 {
+    if recover(&state.active).len() >= crate::active_run_limit() {
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "four runs are already active".into(),
@@ -523,7 +523,7 @@ pub async fn start(
                 "exploration {other} of this project is still running; wait for it or cancel it"
             )));
         }
-        if active.len() >= 4 {
+        if active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),

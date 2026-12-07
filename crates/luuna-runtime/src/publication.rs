@@ -629,7 +629,7 @@ pub async fn publish(
                 "workflow has active work; wait for it to settle, then publish",
             ));
         }
-        if active.len() >= 4 {
+        if active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),
@@ -730,7 +730,7 @@ pub async fn reconcile(
                 "workflow has active work; wait for it to settle, then reconcile",
             ));
         }
-        if active.len() >= 4 {
+        if active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),

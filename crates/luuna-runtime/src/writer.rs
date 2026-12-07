@@ -1846,7 +1846,7 @@ async fn schedule_writer(
         if inline_cancel.is_none() && active.contains_key(&run.id) {
             return Err(conflict("this workflow already has an active writer"));
         }
-        if inline_cancel.is_none() && active.len() >= 4 {
+        if inline_cancel.is_none() && active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),
