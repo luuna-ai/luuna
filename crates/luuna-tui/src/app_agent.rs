@@ -247,8 +247,9 @@ pub fn main(args: &[String], data_dir: Option<PathBuf>, program: &str) -> Report
                 match loaded {
                     Ok(profile) => {
                         text.push_str(&format!(
-                            "{name}  {} tool rule(s); models {}; {} tool rounds, {} output tokens\n",
+                            "{name}  {} tool rule(s); providers {}; models {}; {} tool rounds, {} output tokens\n",
                             profile.rules.len(),
+                            profile.providers.join(", "),
                             profile.models.join(", "),
                             profile.max_tool_rounds,
                             profile.max_output_tokens
@@ -311,6 +312,14 @@ mod tests {
         assert_eq!(profiles[0]["valid"], false);
         assert_eq!(profiles[0]["error"]["code"], "profile_invalid");
         assert_eq!(profiles[1]["profile"], "daily-workspace");
+        assert_eq!(profiles[1]["providers"], json!(["anthropic", "openrouter"]));
+        assert!(profiles[1]["models"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("deepseek/deepseek-v4-flash")));
+        let plain = run("profiles", Some(dir.path()));
+        assert!(plain.stdout.contains("providers anthropic, openrouter"));
+        assert!(plain.stdout.contains("deepseek/deepseek-v4-flash"));
         // The built-in profile lists its tools by name (protocol amendment A8).
         let tools = profiles[1]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 16);

@@ -449,7 +449,12 @@ impl Host {
         stored_rounds: Option<i64>,
     ) -> Result<(Arc<Params>, Vec<Value>), AgentError> {
         let profile = &session.profile;
-        let provider_name = request.provider.as_deref().unwrap_or("anthropic");
+        let inferred = if request.model.contains('/') {
+            "openrouter"
+        } else {
+            "anthropic"
+        };
+        let provider_name = request.provider.as_deref().unwrap_or(inferred);
         let provider = Provider::from_name(provider_name)
             .filter(|_| profile.providers.iter().any(|p| p == provider_name))
             .ok_or_else(|| {
