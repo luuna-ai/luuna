@@ -247,6 +247,49 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 }
 
 #[tokio::test]
+async fn manual_scouting_uses_project_plan_settings_not_scout_limits() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let ticket = harness.ready(repo.path()).await;
+    let (status, setting) = harness
+        .request(
+            "PUT",
+            "/api/v1/projects/fixture/autonomy",
+            Some(json!({
+                "expected_revision": 0,
+                "acknowledged_by": "Fixture Owner",
+                "setting": {
+                    "schema": "luuna-autonomy/1",
+                    "plan_timeout_seconds": 7200,
+                    "plan_cost_usd": 2,
+                    "plan_attempts": 2
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{setting}");
+    let (status, view) = harness
+        .start(
+            ticket["id"].as_str().unwrap(),
+            json!({"key": "project-budgets", "timeout_seconds": 120, "cost_usd": 0.5}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let view = harness.settled(view["id"].as_str().unwrap()).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    let (_, plan) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(plan["budgets"]["timeout_seconds"], 7200);
+    assert_eq!(plan["budgets"]["cost_usd_micros"], 2_000_000);
+    assert_eq!(plan["budgets"]["max_attempts"], 2);
+}
+
+#[tokio::test]
 async fn scouts_propose_the_next_plan_revision_with_provenance() {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
@@ -280,6 +323,9 @@ async fn scouts_propose_the_next_plan_revision_with_provenance() {
     assert_eq!(plan["hash"], view["plan_hash"]);
     assert_eq!(plan["ticket_revision"], ticket["revision"]);
     assert_eq!(plan["budgets"]["max_attempts"], 3);
+    // No standing policy or baseline timing: independent workflow defaults.
+    assert_eq!(plan["budgets"]["timeout_seconds"], 3600);
+    assert_eq!(plan["budgets"]["cost_usd_micros"], 1_000_000);
     let task = &plan["tasks"][0];
     assert_eq!(task["repository_id"], "app");
     assert_eq!(task["paths"], json!(["src", "tests"]));
@@ -453,8 +499,8 @@ async fn a_standing_policy_approves_the_proposed_plan() {
                     "repositories": ["app"],
                     "allowed_paths": ["**"],
                     "forbidden_paths": ["secrets/**"],
-                    "max_cost_usd": 5,
-                    "max_attempts": 3,
+                    "max_cost_usd": 0.5,
+                    "max_attempts": 1,
                     "max_workers": 2,
                     "max_repairs": 2,
                     "forbid": ["dependencies", "lockfiles", "migrations", "ci", "secrets"],
@@ -482,6 +528,15 @@ async fn a_standing_policy_approves_the_proposed_plan() {
         "{view}"
     );
     assert_eq!(approval["policy_hash"], policy["hash"], "{view}");
+    let (_, plan) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(plan["budgets"]["cost_usd_micros"], 500_000);
+    assert_eq!(plan["budgets"]["max_attempts"], 1);
     assert!(approval["rules"]
         .as_array()
         .unwrap()

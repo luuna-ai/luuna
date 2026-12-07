@@ -1370,6 +1370,12 @@ export interface AutonomySetting {
   question_digest?: string[];
   models_allowed?: string[];
   /** US dollars per day. */
+  /** Workflow seconds; omitted: baseline-sized, 3600–86400, independent of scouting. */
+  plan_timeout_seconds?: number;
+  /** Workflow dollars (default 1), clamped to standing policy. */
+  plan_cost_usd?: number;
+  /** Workflow attempts (default 3), clamped to standing policy. */
+  plan_attempts?: number;
   daily_spend_cap?: number;
 }
 
