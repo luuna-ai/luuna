@@ -27,6 +27,11 @@ struct Provider {
 
 impl Provider {
     async fn start(answers: Vec<Canned>) -> (Provider, String) {
+        Self::start_raw(answers, None).await
+    }
+
+    /// An optional wire response allows incomplete bodies and post-request disconnects.
+    async fn start_raw(answers: Vec<Canned>, raw: Option<&'static str>) -> (Provider, String) {
         let provider = Provider {
             answers: Arc::new(Mutex::new(answers.into())),
             ..Provider::default()
@@ -65,6 +70,11 @@ impl Provider {
                         }
                     };
                     provider.requests.lock().unwrap().push((head, body));
+                    if let Some(response) = raw {
+                        let _ = stream.write_all(response.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
                     let (status, headers, body) = provider
                         .answers
                         .lock()
@@ -208,11 +218,64 @@ async fn a_429_without_retry_after_is_final_and_400_is_not_retried() {
 }
 
 #[tokio::test]
+async fn a_cut_off_response_body_is_final() {
+    let (provider, url) = Provider::start_raw(
+        vec![],
+        Some("HTTP/1.1 200 OK\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n{"),
+    )
+    .await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert!(error.message.contains("cut off"), "{error}");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_disconnect_after_receiving_the_request_is_final() {
+    let (provider, url) = Provider::start_raw(vec![], Some("")).await;
+    let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+    assert_eq!(error.code, Code::ProviderError, "{error}");
+    assert_eq!(error.message, "the Anthropic request failed (not retried)");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn retry_true_cannot_promote_final_statuses_or_a_429_without_usable_advice() {
+    for (status, advice) in [(400, None), (429, None), (429, Some("invalid"))] {
+        let mut headers = vec![("x-should-retry", "true")];
+        if let Some(advice) = advice {
+            headers.push(("retry-after", advice));
+        }
+        let (provider, url) = Provider::start(vec![(status, headers, "{}".into())]).await;
+        let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
+        assert_eq!(error.code, Code::ProviderError, "{error}");
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn retry_advice_above_the_cap_is_final_without_waiting() {
+    for header in [("retry-after", "61"), ("retry-after-ms", "61000")] {
+        let (provider, url) = Provider::start(vec![(429, vec![header], "{}".into())]).await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            engine(&url, Some("k")).send(&request()),
+        )
+        .await
+        .expect("advice above the cap must not cause a sleep")
+        .unwrap_err();
+        assert_eq!(error.code, Code::ProviderError, "{error}");
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_missing_key_fails_without_a_request() {
     let (provider, url) = Provider::start(vec![]).await;
     let error = engine(&url, None).send(&request()).await.unwrap_err();
     assert_eq!(error.code, Code::ProviderError);
-    assert!(error.message.contains("ANTHROPIC_API_KEY"));
+    assert!(error.message.contains("lu auth set ANTHROPIC_API_KEY"));
+    assert!(error.message.contains("restart the runtime"));
     assert!(provider.requests.lock().unwrap().is_empty());
 }
 
@@ -566,6 +629,30 @@ async fn a_provider_must_be_allowed_and_match_the_model() {
     request.model = "deepseek/deepseek-v4-flash".into();
     request.provider = Some("openrouter".into());
     host.open(&mut session, request).unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_key_turn_names_the_remedy_without_a_request() {
+    let (provider, url) = Provider::start(vec![]).await;
+    let fixture = Fixture::new("test-app");
+    let host = Host::with_engines(
+        fixture.paths.clone(),
+        vec![Arc::new(engine(&url, None))],
+        None,
+    )
+    .unwrap();
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let (reply, _) = host.open(&mut session, open_request(None, &[])).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    submit(&host, &session, &id, "r1", "q");
+    let failed = until(&mut events, "turn_failed").await.pop().unwrap();
+    assert_eq!(failed["code"], "provider_error", "{failed}");
+    assert!(failed.to_string().contains("lu auth set ANTHROPIC_API_KEY"));
+    assert!(failed.to_string().contains("restart the runtime"));
+    assert!(provider.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

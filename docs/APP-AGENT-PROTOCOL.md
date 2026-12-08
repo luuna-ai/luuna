@@ -13,6 +13,27 @@ The contract includes the amendments of 2026-12-05 (A1 to A10, made after an ind
 - Transcripts at rest are sealed with a key only the app holds.
 - Opt-in only. Daily Workspace's Swift loop stays the default engine.
 
+## Credential diagnostics and remediation
+
+`lu doctor` includes an advisory `app-agent-host` item. It checks successfully loaded
+profiles in the reporting runtime's own data directory and warns when any allows
+Anthropic but that runtime's environment has no usable Anthropic key. Other
+providers, including OpenAI OAuth, do not satisfy that requirement. Invalid profiles
+are not treated as loaded permissions.
+
+`lu agent profiles` remains an offline inspection command. Structural `valid` is
+independent of `credentials`, which lists each allowed provider with a boolean
+`present` and `source: "credential_chain"`. Text output labels the same evidence.
+These observations describe the CLI's current credential chain, **not** an
+already-running host; host readiness is unknown here. Only presence is shown,
+never credential values. Provider lookup uses the nonblank `LUUNA_PI_` alias
+before the nonblank canonical variable.
+
+For a missing Anthropic key, run `lu auth set ANTHROPIC_API_KEY` and restart the
+runtime. Saving a key does not update an already-running host. A missing-key turn
+still fails with `provider_error` before any provider request and includes this
+remedy; it does not prevent unrelated providers from running.
+
 ## Transport
 
 - A Unix domain socket at `<LUUNA_DATA_DIR>/agent/agent.sock` (directory mode 0700, socket 0600). The path is also printed by `lu agent socket --json` → `{"socket": "<abs path>"}`.
@@ -163,7 +184,7 @@ These fill gaps the contract above leaves open. They add fields or cases; they c
 - **Every `tool_use` gets a `tool_result`,** so the transcript is always valid to replay: a call to a tool this conversation does not offer, a call in a response that stopped for another reason (for example `max_tokens`), and a call answered by `cancel` get an error result that is journaled and never sent to the client.
 - **Round limit.** After `max_tool_rounds` tool rounds the last request carries the round-limit text block after the tool results and `tool_choice: {"type":"none"}`. If the model still asks for tools, they get error results and the turn fails with `tool_limit` (A2).
 - **`pause_turn`** is resumed with another model call. A turn makes at most `2 × max_tool_rounds + 4` model calls.
-- **Retries.** Transient HTTP failures are retried inside one model step (the provider rules above); when they are exhausted the turn fails with `model_retry_exhausted`. A final status (a 4xx other than 408/409/429, a 429 without `retry-after`, `x-should-retry: false`) or a timeout fails it with `provider_error`. Separately, a step left `claimed` by a crash is tried at most three times in all.
+- **Retries.** Only connect failures and HTTP 408/409/429/5xx (including 529) may retry inside one model step, at most twice; exhausted transient retries fail with `model_retry_exhausted`. `x-should-retry: false` vetoes retries; `true` cannot promote another status or override the final 429 rule. A 429 without usable `retry-after-ms` or `retry-after` advice is final. Advice above the configured `max_retry_after` (60 seconds by default) is final `provider_error`, not a capped sleep, a wait beyond the cap, or `model_retry_exhausted`. Supported advice retains its existing parsing: non-negative finite numeric milliseconds take precedence over non-negative finite numeric seconds; absent advice uses exponential backoff. Every response-body read failure (including a cut-off body or body-read timeout) and every non-connect send failure (including an ambiguous disconnect after sending the request) is final `provider_error`, without another provider request: the answer may already have been billed. Timeouts are always final, even if also classified as connect errors. Other final statuses also fail with `provider_error`. Separately, a step left `claimed` by a crash is tried at most three times in all.
 - **Cancel** abandons an in-flight model call (its step is recorded `unknown` and never retried), answers parked calls with error results, and records the turn `cancelled` or, with `keep_partial`, `cancelled_partial` (A4). A cancel from another connection while the model is answering wins: the late result is not committed.
 - **Events go to the connection that last opened the conversation.** With no connection bound they are dropped; the journal is the record, and `open` and `history` recover it. A model call already in flight when the app disconnects finishes and is committed (the key it was started with stays in memory until that step ends); the driver then starts no new model call (not for `pause_turn`, not after error-answered calls), and the turn waits, `running` or `parked`, for the next `open` (A9).
 - **Drivers.** One driver runs a conversation at a time. A start that arrives while the previous driver is still ending (for example, a client that submits the instant it reads `turn_finished`) is queued behind it, never dropped (A6); a queued driver that finds its turn no longer `running` ends at once.

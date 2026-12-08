@@ -5,6 +5,10 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 fn run(cwd: &Path, data: Option<&Path>, args: &[&str]) -> Output {
+    run_with_keys(cwd, data, args, &[])
+}
+
+fn run_with_keys(cwd: &Path, data: Option<&Path>, args: &[&str], keys: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_luuna-tui"));
     command
         .args(args)
@@ -14,6 +18,7 @@ fn run(cwd: &Path, data: Option<&Path>, args: &[&str]) -> Output {
         .env("HOME", cwd.join("absent-home"))
         .env("USERPROFILE", cwd.join("absent-home"))
         .env("NO_COLOR", "1")
+        .env("LUUNA_KEYCHAIN", "off")
         .stdin(Stdio::null());
     if let Some(data) = data {
         // As after the relaunch that loaded saved settings.
@@ -21,6 +26,7 @@ fn run(cwd: &Path, data: Option<&Path>, args: &[&str]) -> Output {
             .env("LUUNA_PRIVATE_SETTINGS_LOADED", "1")
             .env("LUUNA_DATA_DIR", data);
     }
+    command.envs(keys.iter().copied());
     command.output().unwrap()
 }
 
@@ -69,6 +75,24 @@ fn agent_commands_use_the_data_folder() {
     let out = run(dir.path(), Some(&data), &["agent", "profiles", "--json"]);
     assert!(out.status.success());
     assert_eq!(json(&out)["profiles"][0]["profile"], "daily-workspace");
+    let credentials = json(&out)["profiles"][0]["credentials"].clone();
+    assert_eq!(
+        credentials,
+        serde_json::from_str::<Value>(include_str!("snapshots/agent-profile-credentials.json"))
+            .unwrap()
+    );
+    assert_eq!(json(&out)["profiles"][0]["valid"], true);
+    let text = run(dir.path(), Some(&data), &["agent", "profiles"]);
+    let readiness: String = String::from_utf8(text.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        readiness,
+        include_str!("snapshots/agent-profile-credentials.txt")
+    );
     let out = run(
         dir.path(),
         Some(&data),
@@ -80,6 +104,41 @@ fn agent_commands_use_the_data_folder() {
         .unwrap()
         .contains("does not exist"));
     assert!(!dir.path().join("absent-home").exists());
+}
+
+#[test]
+fn profile_presence_is_nonblank_provider_specific_and_never_host_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    for (keys, expected) in [
+        (vec![("OPENROUTER_API_KEY", "router-secret")], false),
+        (vec![("ANTHROPIC_API_KEY", "   ")], false),
+        (vec![("LUUNA_PI_ANTHROPIC_API_KEY", "alias-secret")], true),
+        (
+            vec![
+                ("LUUNA_PI_ANTHROPIC_API_KEY", "  "),
+                ("ANTHROPIC_API_KEY", "canonical-secret"),
+            ],
+            true,
+        ),
+    ] {
+        let out = run_with_keys(
+            dir.path(),
+            Some(&data),
+            &["agent", "profiles", "--json"],
+            &keys,
+        );
+        assert!(out.status.success());
+        let profile = &json(&out)["profiles"][0];
+        assert_eq!(profile["valid"], true);
+        assert_eq!(profile["credentials"][0]["present"], expected);
+        assert_eq!(profile["credentials"][0]["source"], "credential_chain");
+        assert!(profile["credential_note"]
+            .as_str()
+            .unwrap()
+            .contains("restart the runtime"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("-secret"));
+    }
 }
 
 #[test]

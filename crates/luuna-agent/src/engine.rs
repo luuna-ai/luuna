@@ -595,7 +595,8 @@ impl MessagesEngine {
         let label = self.provider.label();
         let key = self.api_key.as_deref().ok_or_else(|| {
             Failure::Final(format!(
-                "no {label} API key is configured for the runtime ({})",
+                "no {label} API key is configured for the runtime ({}); run `lu auth set {}` and restart the runtime",
+                self.provider.key_variables()[1],
                 self.provider.key_variables()[1]
             ))
         })?;
@@ -616,15 +617,10 @@ impl MessagesEngine {
                 if error.is_timeout() {
                     return timed_out(label);
                 }
-                let kind = if error.is_connect() {
-                    "could not connect"
-                } else {
-                    "failed"
-                };
                 if error.is_connect() {
-                    Failure::Retry(format!("the {label} request {kind}"), None)
+                    Failure::Retry(format!("the {label} request could not connect"), None)
                 } else {
-                    Failure::Final(format!("the {label} request {kind} (not retried)"))
+                    Failure::Final(format!("the {label} request failed (not retried)"))
                 }
             })?;
         let status = response.status().as_u16();
@@ -658,11 +654,10 @@ impl MessagesEngine {
             .get("x-should-retry")
             .and_then(|v| v.to_str().ok())
             .map(|v| v.eq_ignore_ascii_case("true"));
-        let retry = match should {
-            Some(flag) => flag,
-            None if status == 429 && advice.is_none() => false,
-            None => retryable_status(status),
-        };
+        let retry = retryable_status(status)
+            && should != Some(false)
+            && !(status == 429 && advice.is_none())
+            && advice.is_none_or(|wait| wait <= self.policy.max_retry_after);
         if retry {
             Err(Failure::Retry(message, advice))
         } else {
@@ -708,9 +703,6 @@ impl AgentEngine for MessagesEngine {
                             ));
                         }
                         let wait = match advice {
-                            Some(wait) if wait > self.policy.max_retry_after => {
-                                return Err(AgentError::new(Code::ProviderError, message))
-                            }
                             Some(wait) => wait,
                             None => self
                                 .policy
