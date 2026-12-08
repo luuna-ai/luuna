@@ -30,6 +30,37 @@ A setting that cannot be used stops startup with a message naming the variable
 and the form it expects (for example `LUUNA_PORT must be a whole number from 0
 to 65535 (got "abc")`); the token's value is never printed.
 
+### Persisted provider and model defaults
+
+The runtime itself reads `runtime.json` in `LUUNA_DATA_DIR` (default
+`.luuna/runtime.json`, relative to the runtime's working directory) at startup,
+including when the binary is launched directly. This is a separate runtime
+settings file, not the client's private settings. Its only supported keys are
+`provider` and `model`, both optional strings, for example:
+
+```json
+{"provider":"your-provider-id","model":"your-model-id"}
+```
+
+Use actual selections supported by your provider; Luuna invents no defaults.
+The file must be a regular, non-symlink file, at most 16 KiB, and private on
+Unix (`chmod 600`). Unknown keys and invalid types stop startup; diagnostic
+messages do not echo file contents. Never put credentials in this file.
+
+Precedence, independently for each key: per-request selection, then an explicit
+`LUUNA_PI_PROVIDER` / `LUUNA_PI_MODEL` environment value, then the persisted key.
+Defaults are trimmed; empty or whitespace-only values are missing. An explicitly
+empty environment value clears the persisted default. Provider and model defaults
+are limited to 128 and 256 bytes respectively, matching request limits. Restart
+the runtime after changing defaults. Request overrides retain existing validation
+and do not change any approval or publication gates.
+
+Health uses the running runtime's resolved defaults, not the caller's environment.
+Its existing string `status` is `ok` only with both defaults; otherwise it contains
+`no default provider/model` and configuration guidance. HTTP success still indicates
+connectivity, not operational readiness. Home shows this status as a runtime blocker,
+even without projects. Explicit per-request selections remain usable without defaults.
+
 Run `cargo run -p luuna-runtime`. Supply the selected provider's API key through
 its standard environment variable, such as `ANTHROPIC_API_KEY` or
 `OPENAI_API_KEY`; the runtime never accepts keys through the API. The current

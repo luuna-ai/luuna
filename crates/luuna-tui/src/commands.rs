@@ -2510,6 +2510,26 @@ pub async fn run(
                     &views, &baselines, &tickets, &runs, closed,
                 )?;
                 explain_blockers(client, &mut summary, s).await;
+                let health = client.get("/health", s).await?;
+                let status = health.get("status");
+                if status.as_str() != Some("ok") {
+                    let mut blockers = summary
+                        .get("blockers")
+                        .as_arr()
+                        .cloned()
+                        .unwrap_or_default();
+                    blockers.insert(
+                        0,
+                        crate::obj![
+                            ("kind", "runtime"),
+                            ("project_id", J::Null),
+                            ("run_id", J::Null),
+                            ("title", "Runtime not ready"),
+                            ("detail", status.clone()),
+                        ],
+                    );
+                    summary.set("blockers", J::Arr(blockers));
+                }
                 Ok(summary)
             } else {
                 let mut all = Vec::new();

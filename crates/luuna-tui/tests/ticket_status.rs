@@ -23,6 +23,7 @@ fn runtime(request: &Request) -> Reply {
         .split('/')
         .collect();
     match (request.method.as_str(), parts.as_slice()) {
+        ("GET", ["health"]) => json(json!({"status":"ok"})),
         ("GET", ["projects"]) => json(json!([{"id":"p","name":"P","revision":1}])),
         ("GET", ["projects", "p"]) => json(
             json!({"project":{"id":"p","name":"P","revision":1},"repositories":[],"manifest":null}),

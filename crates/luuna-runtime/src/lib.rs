@@ -16,6 +16,8 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+mod defaults;
+
 use fs2::FileExt;
 use luuna_domain::RunState;
 use luuna_engine_pi::{PiConfig, PiProcess, PI_MIN_VERSION};
@@ -129,6 +131,7 @@ impl ServiceSettings {
                 .transpose()
         };
         let data_dir = data_dir::resolve_data_dir(&var, std::env::current_dir)?;
+        let (provider, model) = defaults::resolve(&data_dir, &var)?;
         let token = text("LUUNA_API_TOKEN")?.ok_or_else(|| {
             StartupError(
                 "set LUUNA_API_TOKEN to a random token of at least 32 visible ASCII characters"
@@ -184,8 +187,8 @@ impl ServiceSettings {
                     var("LUUNA_GIT_COMMAND").unwrap_or_else(|| "git".into()),
                 ),
                 pi_launcher_args,
-                provider: text("LUUNA_PI_PROVIDER")?,
-                model: text("LUUNA_PI_MODEL")?,
+                provider,
+                model,
                 token,
                 max_run_seconds,
             },
@@ -1061,11 +1064,19 @@ pub async fn serve(
     }
 }
 
-async fn health() -> Json<Value> {
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    let status = if defaults::ready(
+        state.config.provider.as_deref(),
+        state.config.model.as_deref(),
+    ) {
+        "ok"
+    } else {
+        defaults::GUIDANCE
+    };
     // `native_execution`: approved writers and required checks run with the
     // developer's host permissions; the tool-free demo is one run profile.
     Json(
-        json!({"status":"ok","pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
+        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
     )
 }
 
@@ -1409,10 +1420,7 @@ async fn start_run(
         || model.as_ref().is_some_and(|s| s.len() > 256)
         || provider.as_ref().is_some_and(|s| s.len() > 128)
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "an explicit provider and model are required".into(),
-        ));
+        return Err(ApiError(StatusCode::BAD_REQUEST, defaults::GUIDANCE.into()));
     }
     let id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = watch::channel(false);

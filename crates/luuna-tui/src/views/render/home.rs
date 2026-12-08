@@ -2,6 +2,23 @@
 use super::*;
 
 pub(super) fn render_home(frame: &mut Frame, app: &mut AppState, area: Rect, theme: Theme) {
+    let home = scoped_home(app);
+    let runtime_blockers: Vec<_> = array(&home, "blockers")
+        .into_iter()
+        .filter(|blocker| text(blocker, "kind") == "runtime")
+        .collect();
+    let area = if runtime_blockers.is_empty() {
+        area
+    } else {
+        let [banner, rest] =
+            Layout::vertical([Constraint::Length(5), Constraint::Min(0)]).areas(area);
+        let mut lines = vec![heading("RUNTIME BLOCKER", theme)];
+        for blocker in runtime_blockers {
+            lines.push(Line::raw(safe_text(&text(&blocker, "detail"))));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), banner);
+        rest
+    };
     if let Some(problem) = app.scope.as_ref().and_then(|scope| scope.problem()) {
         let lines = vec![
             heading("THIS FOLDER", theme),
@@ -10,7 +27,6 @@ pub(super) fn render_home(frame: &mut Frame, app: &mut AppState, area: Rect, the
         paragraph(frame, lines, area, &mut app.scroll, theme);
         return;
     }
-    let home = scoped_home(app);
     let projects = array(&home, "projects");
     if projects.is_empty() {
         paragraph(frame, empty(app), area, &mut app.scroll, theme);
