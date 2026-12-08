@@ -485,10 +485,24 @@ async fn an_unknown_scouting_run_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_standing_policy_approves_the_proposed_plan() {
+async fn only_run_offers_manually_scouted_plans_to_the_standing_policy() {
+    for level in [None, Some("off"), Some("ask"), Some("propose"), Some("run")] {
+        check_manual_scouting_level(level).await;
+    }
+}
+
+async fn check_manual_scouting_level(level: Option<&str>) {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     let ticket = harness.ready(repo.path()).await;
+    let (status, ticket) = harness
+        .request(
+            "PUT",
+            &format!("/api/v1/tickets/{}", ticket["id"].as_str().unwrap()),
+            Some(json!({"expected_revision": ticket["revision"], "labels": ["owner-context"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ticket}");
     let (status, policy) = harness
         .request(
             "PUT",
@@ -511,6 +525,19 @@ async fn a_standing_policy_approves_the_proposed_plan() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{policy}");
+    if let Some(level) = level {
+        let (status, setting) = harness
+            .request(
+                "PUT",
+                "/api/v1/projects/fixture/autonomy",
+                Some(
+                    json!({"expected_revision": 0, "acknowledged_by": "Fixture Owner",
+                    "setting": {"schema": "luuna-autonomy/1", "enabled": true, "level": level}}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{setting}");
+    }
     let (status, view) = harness
         .start(
             ticket["id"].as_str().unwrap(),
@@ -520,7 +547,65 @@ async fn a_standing_policy_approves_the_proposed_plan() {
     assert_eq!(status, StatusCode::ACCEPTED, "{view}");
     let view = harness.settled(view["id"].as_str().unwrap()).await;
     assert_eq!(view["state"], "settled", "{view}");
+    assert!(view["plan_hash"].is_string(), "{view}");
+    // Revision and provenance are carried by the proposal event, not the
+    // scouting API view. Check the retained draft through the ordinary API too.
+    let events = harness.events(view["id"].as_str().unwrap()).await;
+    let proposed = of_type(&events, "scouting.plan_proposed");
+    assert_eq!(proposed.len(), 1, "{events:?}");
+    let proposal = &proposed[0]["payload"];
+    assert_eq!(proposal["plan_id"], view["plan_id"]);
+    assert_eq!(proposal["plan_hash"], view["plan_hash"]);
+    assert!(proposal["plan_revision"].is_number(), "{proposal}");
+    assert_eq!(proposal["provenance"]["scouting_id"], view["id"]);
+    assert_eq!(
+        proposal["provenance"]["result_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (status, plan) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["revision"], proposal["plan_revision"]);
+    assert_eq!(plan["hash"], view["plan_hash"]);
     let approval = &view["approval"];
+    if level != Some("run") {
+        assert!(approval.is_null(), "{view}");
+        let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+        for run in store.runs().unwrap() {
+            if run.metadata["plan_id"] == view["plan_id"] {
+                assert_eq!(run.state, luuna_domain::RunState::PlanReady);
+            }
+        }
+        let current = store
+            .get_ticket(ticket["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        if level == Some("propose") {
+            assert_eq!(
+                current
+                    .labels
+                    .iter()
+                    .filter(|l| *l == "needs-human")
+                    .count(),
+                1
+            );
+            for label in ticket["labels"].as_array().unwrap() {
+                assert!(current
+                    .labels
+                    .iter()
+                    .any(|l| Some(l.as_str()) == label.as_str()));
+            }
+        }
+        return;
+    }
     assert!(
         approval["approved_by"]
             .as_str()
@@ -528,13 +613,6 @@ async fn a_standing_policy_approves_the_proposed_plan() {
         "{view}"
     );
     assert_eq!(approval["policy_hash"], policy["hash"], "{view}");
-    let (_, plan) = harness
-        .request(
-            "GET",
-            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
-            None,
-        )
-        .await;
     assert_eq!(plan["budgets"]["cost_usd_micros"], 500_000);
     assert_eq!(plan["budgets"]["max_attempts"], 1);
     assert!(approval["rules"]
