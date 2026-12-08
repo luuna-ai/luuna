@@ -650,13 +650,16 @@ async fn offer(
         }
     }
     if setting.level != Level::Run {
-        record(
+        needs_human(
             state,
             project,
-            "autonomy.needs_human",
-            json!({"ticket": ticket, "plan": plan_id, "plan_revision": revision, "failing": [],
-                "reason": "level propose: the plan waits for a person's approval"}),
-        );
+            ticket,
+            plan_id,
+            revision,
+            json!([]),
+            "level propose: the plan waits for a person's approval",
+        )
+        .await;
         return;
     }
     let latest = state
@@ -796,7 +799,7 @@ async fn start_baseline(state: &AppState, project: &str, repository: &str, commi
 
 /// Hand the ticket to a person: the `needs-human` label and an event naming
 /// the failing rules.
-async fn needs_human(
+pub(crate) async fn needs_human(
     state: &AppState,
     project: &str,
     ticket: &str,

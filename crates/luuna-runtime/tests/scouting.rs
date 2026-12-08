@@ -485,7 +485,13 @@ async fn an_unknown_scouting_run_is_not_found() {
 }
 
 #[tokio::test]
-async fn a_standing_policy_approves_the_proposed_plan() {
+async fn only_run_offers_manually_scouted_plans_to_the_standing_policy() {
+    for level in [None, Some("off"), Some("ask"), Some("propose"), Some("run")] {
+        check_manual_scouting_level(level).await;
+    }
+}
+
+async fn check_manual_scouting_level(level: Option<&str>) {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     let ticket = harness.ready(repo.path()).await;
@@ -511,6 +517,19 @@ async fn a_standing_policy_approves_the_proposed_plan() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{policy}");
+    if let Some(level) = level {
+        let (status, setting) = harness
+            .request(
+                "PUT",
+                "/api/v1/projects/fixture/autonomy",
+                Some(
+                    json!({"expected_revision": 0, "acknowledged_by": "Fixture Owner",
+                    "setting": {"schema": "luuna-autonomy/1", "enabled": true, "level": level}}),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{setting}");
+    }
     let (status, view) = harness
         .start(
             ticket["id"].as_str().unwrap(),
@@ -520,7 +539,40 @@ async fn a_standing_policy_approves_the_proposed_plan() {
     assert_eq!(status, StatusCode::ACCEPTED, "{view}");
     let view = harness.settled(view["id"].as_str().unwrap()).await;
     assert_eq!(view["state"], "settled", "{view}");
+    assert!(view["plan_revision"].is_number(), "{view}");
+    assert!(view["plan_hash"].is_string(), "{view}");
+    assert!(view["provenance"].is_object(), "{view}");
     let approval = &view["approval"];
+    if level != Some("run") {
+        assert!(approval.is_null(), "{view}");
+        let store = harness.state.store.lock().unwrap();
+        for run in store.runs().unwrap() {
+            if run.metadata["plan_id"] == view["plan_id"] {
+                assert_eq!(run.state, luuna_domain::RunState::PlanReady);
+            }
+        }
+        let current = store
+            .get_ticket(ticket["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        if level == Some("propose") {
+            assert_eq!(
+                current
+                    .labels
+                    .iter()
+                    .filter(|l| *l == "needs-human")
+                    .count(),
+                1
+            );
+            for label in ticket["labels"].as_array().unwrap() {
+                assert!(current
+                    .labels
+                    .iter()
+                    .any(|l| Some(l.as_str()) == label.as_str()));
+            }
+        }
+        return;
+    }
     assert!(
         approval["approved_by"]
             .as_str()
