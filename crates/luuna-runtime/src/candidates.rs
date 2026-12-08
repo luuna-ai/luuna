@@ -696,7 +696,7 @@ async fn validate_or_resume(
     if active.contains_key(&id) {
         return Err(conflict("workflow already has active work"));
     }
-    if active.len() >= 4 {
+    if active.len() >= crate::active_run_limit() {
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "four runs are already active".into(),

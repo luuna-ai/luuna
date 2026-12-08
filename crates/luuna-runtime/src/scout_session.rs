@@ -396,7 +396,7 @@ pub async fn start(
                 other.id
             )));
         }
-        if active.len() >= 4 {
+        if active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),
@@ -1048,58 +1048,6 @@ fn baseline_seconds(started: &str, finished: &str) -> u64 {
     }
 }
 
-#[cfg(test)]
-mod plan_budget_tests {
-    use super::*;
-    use luuna_domain::AutonomySetting;
-
-    #[test]
-    fn ten_minute_baseline_has_validation_and_repair_headroom() {
-        let seconds = baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:10:00Z");
-        assert_eq!(seconds, 600);
-        let setting = AutonomySetting::default();
-        assert_eq!(plan_timeout(&setting, seconds), 3600);
-        assert!(plan_timeout(&setting, seconds) >= seconds * 3 + 1800);
-        assert_eq!(plan_timeout(&setting, u64::MAX), 86_400);
-        let explicit = AutonomySetting {
-            plan_timeout_seconds: Some(7200),
-            ..setting
-        };
-        assert_eq!(plan_timeout(&explicit, seconds), 7200);
-    }
-
-    #[test]
-    fn unusable_or_absent_timing_has_one_hour_fallback() {
-        assert_eq!(plan_timeout(&AutonomySetting::default(), 0), 3600);
-        assert_eq!(baseline_seconds("bad", "bad"), 0);
-        assert_eq!(
-            baseline_seconds("2026-12-06T00:10:00Z", "2026-12-06T00:00:00Z"),
-            0
-        );
-        assert_eq!(
-            baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:00:00Z"),
-            0
-        );
-    }
-
-    #[test]
-    fn policy_caps_use_rounded_microdollars_and_leave_timeout_alone() {
-        let mut budgets = crate::writer::BudgetRequest {
-            max_workers: 1,
-            max_attempts: 3,
-            timeout_seconds: 3600,
-            cost_usd_micros: 1_000_000,
-        };
-        clamp_plan_policy(&mut budgets, 0.1234567, 1);
-        assert_eq!(budgets.cost_usd_micros, 123_457);
-        assert_eq!(budgets.max_attempts, 1);
-        assert_eq!(budgets.timeout_seconds, 3600);
-        clamp_plan_policy(&mut budgets, 10.0, 10);
-        assert_eq!(budgets.cost_usd_micros, 123_457);
-        assert_eq!(budgets.max_attempts, 1);
-    }
-}
-
 /// Open the ticket's next plan revision from the valid results, refusing
 /// with `conflict` if the ticket moved, then offer it to the standing policy.
 async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domain::Ticket) {
@@ -1220,4 +1168,56 @@ async fn try_approve(state: &AppState, document: &Document, plan_id: &str) -> Op
         "policy_hash": outcome.policy_hash,
         "rules": outcome.rules,
     }))
+}
+
+#[cfg(test)]
+mod plan_budget_tests {
+    use super::*;
+    use luuna_domain::AutonomySetting;
+
+    #[test]
+    fn ten_minute_baseline_has_validation_and_repair_headroom() {
+        let seconds = baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:10:00Z");
+        assert_eq!(seconds, 600);
+        let setting = AutonomySetting::default();
+        assert_eq!(plan_timeout(&setting, seconds), 3600);
+        assert!(plan_timeout(&setting, seconds) >= seconds * 3 + 1800);
+        assert_eq!(plan_timeout(&setting, u64::MAX), 86_400);
+        let explicit = AutonomySetting {
+            plan_timeout_seconds: Some(7200),
+            ..setting
+        };
+        assert_eq!(plan_timeout(&explicit, seconds), 7200);
+    }
+
+    #[test]
+    fn unusable_or_absent_timing_has_one_hour_fallback() {
+        assert_eq!(plan_timeout(&AutonomySetting::default(), 0), 3600);
+        assert_eq!(baseline_seconds("bad", "bad"), 0);
+        assert_eq!(
+            baseline_seconds("2026-12-06T00:10:00Z", "2026-12-06T00:00:00Z"),
+            0
+        );
+        assert_eq!(
+            baseline_seconds("2026-12-06T00:00:00Z", "2026-12-06T00:00:00Z"),
+            0
+        );
+    }
+
+    #[test]
+    fn policy_caps_use_rounded_microdollars_and_leave_timeout_alone() {
+        let mut budgets = crate::writer::BudgetRequest {
+            max_workers: 1,
+            max_attempts: 3,
+            timeout_seconds: 3600,
+            cost_usd_micros: 1_000_000,
+        };
+        clamp_plan_policy(&mut budgets, 0.1234567, 1);
+        assert_eq!(budgets.cost_usd_micros, 123_457);
+        assert_eq!(budgets.max_attempts, 1);
+        assert_eq!(budgets.timeout_seconds, 3600);
+        clamp_plan_policy(&mut budgets, 10.0, 10);
+        assert_eq!(budgets.cost_usd_micros, 123_457);
+        assert_eq!(budgets.max_attempts, 1);
+    }
 }
