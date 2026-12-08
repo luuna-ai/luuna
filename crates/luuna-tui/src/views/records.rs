@@ -41,7 +41,10 @@ pub fn scoped_home(app: &AppState) -> Value {
     let locked = scope.locked().unwrap_or_default().to_string();
     let keep = |list: &mut Value, key: &str| {
         if let Some(items) = list.as_array_mut() {
-            items.retain(|item| !locked.is_empty() && text(item, key) == locked);
+            items.retain(|item| {
+                (key == "project_id" && text(item, "kind") == "runtime")
+                    || (!locked.is_empty() && text(item, key) == locked)
+            });
         }
     };
     if home.is_object() {

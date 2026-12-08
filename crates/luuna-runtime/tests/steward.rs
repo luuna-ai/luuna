@@ -491,6 +491,37 @@ async fn steward_plan_budgets_use_completed_baseline_durations() {
 }
 
 #[tokio::test]
+async fn propose_hands_the_drafted_plan_to_a_person_despite_a_passing_policy() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.prepared(repo.path(), &["secrets/**"]).await;
+    let mut setting = run_setting();
+    setting["level"] = json!("propose");
+    harness.autonomy(setting).await;
+    let event = harness.wait_project_event("autonomy.needs_human").await;
+    assert_eq!(event["payload"]["labelled"], true, "{event}");
+    let ticket = harness
+        .ticket(event["payload"]["ticket"].as_str().unwrap())
+        .await;
+    let labels = ticket["labels"].as_array().unwrap();
+    assert_eq!(labels.iter().filter(|l| *l == "needs-human").count(), 1);
+    assert!(labels.iter().any(|l| l == "jev"), "{ticket}");
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let plan_id = event["payload"]["plan"].as_str().unwrap();
+    let plan = store.latest_plan(plan_id).unwrap().unwrap();
+    assert_eq!(
+        Some(plan.revision),
+        event["payload"]["plan_revision"].as_u64()
+    );
+    for run in store.runs().unwrap() {
+        if run.metadata["plan_id"] == plan_id {
+            assert_eq!(run.state, luuna_domain::RunState::PlanReady);
+        }
+    }
+    assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 0);
+}
+
+#[tokio::test]
 async fn a_policy_refusal_labels_the_ticket_needs_human() {
     let harness = Harness::new().await;
     let repo = Repo::new();

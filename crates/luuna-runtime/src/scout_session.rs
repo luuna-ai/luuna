@@ -11,8 +11,8 @@
 //! When the scouts settle, the runtime opens the ticket's next plan revision
 //! through the ordinary plan-create handler (`writer::create_plan`), keyed by
 //! the run so a retry never opens a second one, and refuses with `conflict`
-//! when the ticket revision moved. The plan is then offered to the project's
-//! standing approval policy; nothing here approves anything itself.
+//! when the ticket revision moved. Only at autonomy level `run` is the plan
+//! offered to the project's standing approval policy; `propose` hands it to a person.
 //!
 //! The file under `scouting/` is the authority for the run; SQLite holds
 //! its run record and events. A run the runtime no longer owns (a restart)
@@ -270,7 +270,7 @@ pub async fn start(
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "an explicit provider and model are required".into(),
+            crate::defaults::GUIDANCE.into(),
         ));
     }
     let hash = request_hash(&budgets, &provider, &model);
@@ -1139,7 +1139,34 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         settle(state, document, "conflict", Some(reason));
         return;
     }
-    document.approval = try_approve(state, document, &plan.id).await;
+    // Read the current level at settlement, not the level when scouting started.
+    // Missing settings and failed reads must never authorize policy approval.
+    let level = state.store.lock().ok().and_then(|store| {
+        store
+            .autonomy(&document.project_id)
+            .ok()
+            .flatten()
+            .and_then(|record| record.setting)
+            .map(|setting| setting.level)
+    });
+    match level {
+        Some(luuna_domain::AutonomyLevel::Run) => {
+            document.approval = try_approve(state, document, &plan.id).await;
+        }
+        Some(luuna_domain::AutonomyLevel::Propose) => {
+            crate::steward::needs_human(
+                state,
+                &document.project_id,
+                &document.ticket_id,
+                &plan.id,
+                plan.revision,
+                json!([]),
+                "level propose: the plan waits for a person's approval",
+            )
+            .await;
+        }
+        _ => {}
+    }
     settle(state, document, "settled", None);
 }
 

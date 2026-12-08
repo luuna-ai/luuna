@@ -26,6 +26,72 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "synthetic-test-token-with-at-least-32-bytes";
 
+#[tokio::test]
+async fn startup_resolves_persisted_defaults_and_health_uses_runtime_not_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime.json");
+    fs::write(
+        &path,
+        r#"{"provider":"persisted-provider","model":"persisted-model"}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let settings = ServiceSettings::from_env(environment(Some(dir.path().into()))).unwrap();
+    assert_eq!(
+        settings.runtime.provider.as_deref(),
+        Some("persisted-provider")
+    );
+    assert_eq!(settings.runtime.model.as_deref(), Some("persisted-model"));
+    let app = router(AppState::open(settings.runtime).unwrap());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let health: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(health["status"], "ok");
+
+    // A new startup with an explicit blank environment model clears the stored one.
+    // The response is based on that runtime's config, not the request's shell.
+    let base = environment(Some(dir.path().into()));
+    let settings = ServiceSettings::from_env(|name| {
+        if name == "LUUNA_PI_MODEL" {
+            Some("  ".into())
+        } else {
+            base(name)
+        }
+    })
+    .unwrap();
+    assert!(settings.runtime.model.is_none());
+    let app = router(AppState::open(settings.runtime).unwrap());
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let health: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let status = health["status"].as_str().unwrap();
+    assert_ne!(status, "ok");
+    assert!(status.contains("no default provider/model"));
+    assert!(status.contains("runtime.json"));
+    assert!(status.contains("LUUNA_PI_MODEL"));
+    assert!(status.contains("restart"));
+}
+
 /// The variable lookup of a service whose only settings are `value` for the
 /// data folder (`None` leaves it unset) and the API token.
 fn environment(value: Option<OsString>) -> impl Fn(&str) -> Option<OsString> {

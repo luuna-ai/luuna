@@ -283,7 +283,7 @@ pub async fn start(
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "an explicit provider and model are required".into(),
+            crate::defaults::GUIDANCE.into(),
         ));
     }
     let (registrations, manifest) = {
