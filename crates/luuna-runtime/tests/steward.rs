@@ -408,7 +408,7 @@ fn bare_path(dir: &Path) -> String {
 
 #[tokio::test]
 async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
-    let harness = Harness::new().await;
+    let mut harness = Harness::new().await;
     let repo = Repo::new();
     let issue = harness.prepared(repo.path(), &["secrets/**"]).await;
     harness.autonomy(run_setting()).await;
@@ -429,6 +429,19 @@ async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
         let event = events.iter().find(|e| e["type"] == kind).unwrap();
         assert!(event["payload"]["reason"].is_string(), "{event}");
     }
+    // Compare the complete project stream, which also mirrors workflow events,
+    // rather than merely checking that adopt_refused disappeared.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+
+    harness.restart().await;
+    // Startup lifecycle events are allowed; idle ticks after startup are not.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
 }
 
 #[tokio::test]

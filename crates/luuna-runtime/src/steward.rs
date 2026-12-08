@@ -277,6 +277,11 @@ fn ledger(state: &AppState, project: &str) -> Ledger {
                 track.published = true;
                 consecutive_failures = 0;
             }
+            "autonomy.workflow_abandoned" => {
+                if track.workflow.as_deref() == p["run"].as_str() {
+                    track.workflow = None;
+                }
+            }
             "autonomy.cycle_failed" => {
                 track.scouting = None;
                 track.waiting_plan = None;
@@ -326,10 +331,11 @@ async fn run_tick(state: &AppState, project: &str, setting: &Setting, memory: &m
         return;
     }
     adopt(state, project, setting, &ledger).await;
-    follow(state, project, setting, &mut ledger, memory).await;
     if setting.level == Level::Run {
         nudge(state, project, memory).await;
     }
+    ledger = self::ledger(state, project);
+    follow(state, project, setting, &mut ledger, memory).await;
     start_new(state, project, setting, &ledger).await;
 }
 
@@ -389,20 +395,18 @@ async fn adopt(state: &AppState, project: &str, setting: &Setting, ledger: &Ledg
             continue;
         }
         let labels = crate::missions::source_labels(&issue);
-        // Luuna's own tickets carry a reserved marker label and are not issues to adopt.
-        if labels.iter().any(|l| l.starts_with("luuna:")) || !picked(&setting.pick_up, &labels) {
+        if !picked(&setting.pick_up, &labels) {
             continue;
+        }
+        match crate::missions::issue_is_bound(state, project, &issue) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(ApiError(_, error)) => {
+                eprintln!("luuna-runtime: steward could not check issue ownership: {error}");
+                return;
+            }
         }
         let ticket_id = crate::missions::adopted_ticket_id(project, issue_id);
-        let exists = state
-            .store
-            .lock()
-            .ok()
-            .and_then(|s| s.get_ticket(&ticket_id).ok().flatten())
-            .is_some();
-        if exists {
-            continue;
-        }
         let request: crate::missions::AdoptIssues =
             match serde_json::from_value(json!({"issue_id": issue_id})) {
                 Ok(request) => request,
@@ -947,6 +951,7 @@ fn has_current_work(state: &AppState, ticket: &Ticket, track: &Track) -> bool {
         run.metadata["kind"] == "workflow"
             && run.metadata["plan_id"] == plan.id.as_str()
             && run.state != RunState::PlanReady
+            && !dismissed(run)
             && !matches!(
                 run.state,
                 RunState::Failed | RunState::Cancelled | RunState::Interrupted
@@ -1013,9 +1018,38 @@ async fn nudge(state: &AppState, project: &str, memory: &mut Memory) {
     if writing {
         return;
     }
-    if let Some(run) = runs.iter().rev().find(|r| r.state == RunState::Paused) {
+    for run in runs
+        .iter()
+        .rev()
+        .filter(|r| r.state == RunState::Paused && !dismissed(r))
+    {
+        if let Some((ticket, reason)) = stale_reason(state, run) {
+            let recorded = state.store.lock().ok().and_then(|mut store| {
+                let events = store.project_events_after(project, 0).ok()?;
+                let already = events.iter().any(|event| {
+                    event.event_type == "autonomy.workflow_abandoned"
+                        && event.payload["run"] == run.id
+                        && event.payload["revision"].as_u64() == Some(run.revision)
+                });
+                if !already {
+                    store
+                        .record_project_event(
+                            project,
+                            "autonomy.workflow_abandoned",
+                            json!({"ticket": ticket, "run": run.id,
+                                "revision": run.revision, "reason": reason}),
+                        )
+                        .ok()?;
+                }
+                store.dismiss_run(&run.id).ok()
+            });
+            if recorded.is_none() {
+                eprintln!("luuna-runtime: steward could not abandon {}", run.id);
+            }
+            continue;
+        }
         let Some(hash) = candidate_hash(state, &run.id) else {
-            return;
+            continue;
         };
         let request = crate::candidates::CandidateRequest {
             candidate_hash: hash,
@@ -1033,6 +1067,111 @@ async fn nudge(state: &AppState, project: &str, memory: &mut Memory) {
                 "reason": result.err().map(|ApiError(_, e)| e)
                     .unwrap_or_else(|| "the writer slot is free; the paused repair continues".into())}),
         );
+        break;
+    }
+}
+
+/// Dismissal applies only to the exact stopped state and revision.
+fn dismissed(run: &luuna_storage::RunRecord) -> bool {
+    let marker = &run.metadata["dismissed"];
+    marker["state"] == serde_json::to_value(run.state).unwrap_or(Value::Null)
+        && marker["revision"].as_u64() == Some(run.revision)
+}
+
+/// Missing records and failed reads are uncertain, not proof of staleness.
+/// Use the durable plan.ready binding, not caller-supplied run metadata.
+fn stale_reason(state: &AppState, run: &luuna_storage::RunRecord) -> Option<(String, String)> {
+    let store = state.store.lock().ok()?;
+    let events = store.events_after(&run.id, 0).ok()?;
+    let binding = events.iter().rev().find(|e| e.event_type == "plan.ready")?;
+    let id = binding.payload["plan_id"].as_str()?;
+    let revision = binding.payload["plan_revision"].as_u64()?;
+    let plan = store.get_plan(id, revision).ok()??;
+    let latest = store.latest_plan(id).ok()??;
+    let ticket = store.get_ticket(&plan.ticket_id).ok()??;
+    let project = store.get_project(&plan.project_id).ok()??;
+    let reason = stale_binding_reason(
+        &plan,
+        latest.revision,
+        ticket.revision,
+        project.manifest_hash.as_deref(),
+    )?;
+    Some((plan.ticket_id, reason))
+}
+
+fn stale_binding_reason(
+    plan: &luuna_domain::PlanRevision,
+    latest_revision: u64,
+    ticket_revision: u64,
+    manifest_hash: Option<&str>,
+) -> Option<String> {
+    if latest_revision != plan.revision {
+        Some(format!(
+            "plan {} revision {} was superseded by revision {latest_revision}; re-plan before repair",
+            plan.id, plan.revision
+        ))
+    } else if ticket_revision != plan.ticket_revision {
+        Some(format!(
+            "ticket {} changed from revision {} to {ticket_revision}; re-plan before repair",
+            plan.ticket_id, plan.ticket_revision
+        ))
+    } else if manifest_hash != Some(plan.manifest_hash.as_str()) {
+        Some("the project manifest changed after the bound plan; re-plan before repair".into())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_staleness_requires_a_changed_binding() {
+        let plan: luuna_domain::PlanRevision =
+            serde_json::from_str(include_str!("../../../fixtures/domain/plan.valid.json")).unwrap();
+        let reason = |revision, ticket, hash| stale_binding_reason(&plan, revision, ticket, hash);
+        assert!(reason(
+            plan.revision,
+            plan.ticket_revision,
+            Some(plan.manifest_hash.as_str())
+        )
+        .is_none());
+        for changed in [
+            reason(
+                plan.revision + 1,
+                plan.ticket_revision,
+                Some(plan.manifest_hash.as_str()),
+            ),
+            reason(
+                plan.revision,
+                plan.ticket_revision + 1,
+                Some(plan.manifest_hash.as_str()),
+            ),
+            reason(plan.revision, plan.ticket_revision, Some("changed")),
+            reason(plan.revision, plan.ticket_revision, None),
+        ] {
+            assert!(changed.unwrap().contains("re-plan before repair"));
+        }
+    }
+
+    #[test]
+    fn dismissal_is_scoped_to_state_and_revision() {
+        let mut run = luuna_storage::RunRecord {
+            id: "paused".into(),
+            project_id: "project".into(),
+            state: RunState::Paused,
+            revision: 7,
+            metadata: json!({"dismissed": {"state": "paused", "revision": 7}}),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        assert!(dismissed(&run));
+        run.revision += 1;
+        assert!(!dismissed(&run));
+        run.revision = 7;
+        run.state = RunState::Failed;
+        assert!(!dismissed(&run));
     }
 }
 
