@@ -495,6 +495,14 @@ async fn check_manual_scouting_level(level: Option<&str>) {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     let ticket = harness.ready(repo.path()).await;
+    let (status, ticket) = harness
+        .request(
+            "PUT",
+            &format!("/api/v1/tickets/{}", ticket["id"].as_str().unwrap()),
+            Some(json!({"expected_revision": ticket["revision"], "labels": ["owner-context"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ticket}");
     let (status, policy) = harness
         .request(
             "PUT",
@@ -539,9 +547,34 @@ async fn check_manual_scouting_level(level: Option<&str>) {
     assert_eq!(status, StatusCode::ACCEPTED, "{view}");
     let view = harness.settled(view["id"].as_str().unwrap()).await;
     assert_eq!(view["state"], "settled", "{view}");
-    assert!(view["plan_revision"].is_number(), "{view}");
     assert!(view["plan_hash"].is_string(), "{view}");
-    assert!(view["provenance"].is_object(), "{view}");
+    // Revision and provenance are carried by the proposal event, not the
+    // scouting API view. Check the retained draft through the ordinary API too.
+    let events = harness.events(view["id"].as_str().unwrap()).await;
+    let proposed = of_type(&events, "scouting.plan_proposed");
+    assert_eq!(proposed.len(), 1, "{events:?}");
+    let proposal = &proposed[0]["payload"];
+    assert_eq!(proposal["plan_id"], view["plan_id"]);
+    assert_eq!(proposal["plan_hash"], view["plan_hash"]);
+    assert!(proposal["plan_revision"].is_number(), "{proposal}");
+    assert_eq!(proposal["provenance"]["scouting_id"], view["id"]);
+    assert_eq!(
+        proposal["provenance"]["result_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (status, plan) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["revision"], proposal["plan_revision"]);
+    assert_eq!(plan["hash"], view["plan_hash"]);
     let approval = &view["approval"];
     if level != Some("run") {
         assert!(approval.is_null(), "{view}");
@@ -580,13 +613,6 @@ async fn check_manual_scouting_level(level: Option<&str>) {
         "{view}"
     );
     assert_eq!(approval["policy_hash"], policy["hash"], "{view}");
-    let (_, plan) = harness
-        .request(
-            "GET",
-            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
-            None,
-        )
-        .await;
     assert_eq!(plan["budgets"]["cost_usd_micros"], 500_000);
     assert_eq!(plan["budgets"]["max_attempts"], 1);
     assert!(approval["rules"]
