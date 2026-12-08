@@ -545,7 +545,7 @@ async fn check_manual_scouting_level(level: Option<&str>) {
     let approval = &view["approval"];
     if level != Some("run") {
         assert!(approval.is_null(), "{view}");
-        let store = harness.state.store.lock().unwrap();
+        let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
         for run in store.runs().unwrap() {
             if run.metadata["plan_id"] == view["plan_id"] {
                 assert_eq!(run.state, luuna_domain::RunState::PlanReady);
