@@ -861,10 +861,10 @@ fn first_item(value: &J) -> J {
 /// The Home summary: projects, validation health per repository, blockers and the create-ticket shortcut.
 pub fn format_home(summary: &J, colour: bool) -> R<String> {
     let projects = f(summary, "projects")?;
-    if !len(projects)?.truthy() {
-        return Ok("No projects registered. Register a repository (register <name> <repository-id> <path>) to start.".into());
-    }
     let mut lines = Vec::new();
+    if !len(projects)?.truthy() {
+        lines.push("No projects registered. Register a repository (register <name> <repository-id> <path>) to start.".into());
+    }
     for project in iterate(projects)? {
         lines.push(format!(
             "{} ({})  {} · {} ticket(s) · {} active workflow(s)",
