@@ -75,6 +75,25 @@ pub(crate) fn write_mode(check: &ManifestCheck) -> Option<ManifestCheck> {
         {
             replace(&["--check", "--list-different"], "--write")
         }
+        // `swift format lint …` / `swift format --lint …` → `swift format format --in-place …`.
+        "swift" if args.first().is_some_and(|a| a == "format") => swift_format_write(&args[1..])
+            .map(|rest| std::iter::once("format".to_owned()).chain(rest).collect())?,
+        // `swift-format lint …` / `swift-format --lint …` → `swift-format format --in-place …`.
+        "swift-format" => swift_format_write(args)?,
+        // `swiftlint lint --strict …` / `swiftlint --strict …` → `swiftlint --fix …`.
+        "swiftlint"
+            if args.first().is_some_and(|a| a == "lint")
+                || (has("--strict") && !has("analyze")) =>
+        {
+            let mut out = vec!["--fix".to_owned()];
+            out.extend(
+                args.iter()
+                    .enumerate()
+                    .filter(|(i, a)| !(*i == 0 && *a == "lint") && *a != "--strict")
+                    .map(|(_, a)| a.clone()),
+            );
+            out
+        }
         _ => return None,
     };
     Some(ManifestCheck {
@@ -82,6 +101,28 @@ pub(crate) fn write_mode(check: &ManifestCheck) -> Option<ManifestCheck> {
         args: new_args,
         ..check.clone()
     })
+}
+
+/// Rewrites swift-format check-mode arguments (after any `swift format`
+/// prefix) into `format --in-place …`, keeping paths and options such as
+/// `--recursive` and `--configuration`; `None` when they are not a lint run.
+fn swift_format_write(args: &[String]) -> Option<Vec<String>> {
+    let lint_subcommand = args.first().is_some_and(|a| a == "lint");
+    let lint_flag = args.iter().any(|a| a == "--lint");
+    if !lint_subcommand && !lint_flag {
+        return None;
+    }
+    let mut out = vec!["format".to_owned(), "--in-place".to_owned()];
+    out.extend(
+        args.iter()
+            .enumerate()
+            .filter(|(i, a)| {
+                !(*i == 0 && (*a == "lint" || *a == "format"))
+                    && !matches!(a.as_str(), "--lint" | "--strict" | "--in-place" | "-i")
+            })
+            .map(|(_, a)| a.clone()),
+    );
+    Some(out)
 }
 
 fn touched(changes: &[ChangedPath]) -> BTreeSet<String> {
@@ -259,5 +300,82 @@ mod tests {
         assert!(write_mode(&check("cargo", &["clippy", "--", "--check"])).is_none());
         assert!(write_mode(&check("npm", &["test"])).is_none());
         assert!(write_mode(&check("npx", &["eslint", "--check"])).is_none());
+    }
+
+    fn strs(v: &[&str]) -> Option<Vec<String>> {
+        Some(v.iter().map(|a| (*a).to_owned()).collect())
+    }
+
+    #[test]
+    fn maps_swift_formatters_to_write_mode() {
+        assert_eq!(
+            args(write_mode(&check(
+                "swift",
+                &[
+                    "format",
+                    "lint",
+                    "--strict",
+                    "--recursive",
+                    "--configuration",
+                    ".swift-format",
+                    "Sources"
+                ]
+            ))),
+            strs(&[
+                "format",
+                "format",
+                "--in-place",
+                "--recursive",
+                "--configuration",
+                ".swift-format",
+                "Sources"
+            ])
+        );
+        assert_eq!(
+            args(write_mode(&check(
+                "swift",
+                &["format", "--lint", "-r", "."]
+            ))),
+            strs(&["format", "format", "--in-place", "-r", "."])
+        );
+        assert_eq!(
+            args(write_mode(&check(
+                "/usr/bin/swift-format",
+                &["lint", "-r", "Sources"]
+            ))),
+            strs(&["format", "--in-place", "-r", "Sources"])
+        );
+        assert_eq!(
+            args(write_mode(&check("swift-format", &["--lint", "Sources"]))),
+            strs(&["format", "--in-place", "Sources"])
+        );
+        assert_eq!(
+            args(write_mode(&check(
+                "swiftlint",
+                &["lint", "--strict", "--config", ".swiftlint.yml"]
+            ))),
+            strs(&["--fix", "--config", ".swiftlint.yml"])
+        );
+        assert_eq!(
+            args(write_mode(&check("swiftlint", &["--strict"]))),
+            strs(&["--fix"])
+        );
+        assert_eq!(
+            write_mode(&check("swiftlint", &["--strict"])).unwrap().id,
+            "fmt:write"
+        );
+    }
+
+    #[test]
+    fn refuses_swift_non_formatters_and_aggregates() {
+        assert!(write_mode(&check("swift", &["test"])).is_none());
+        assert!(write_mode(&check("swift", &["build", "--lint"])).is_none());
+        assert!(write_mode(&check("swift", &["format", "Sources"])).is_none());
+        assert!(write_mode(&check("swift-format", &["format", "-i", "Sources"])).is_none());
+        assert!(write_mode(&check("swiftlint", &["analyze", "--strict"])).is_none());
+        assert!(write_mode(&check("swiftlint", &["--fix"])).is_none());
+        assert!(write_mode(&check("just", &["check"])).is_none());
+        assert!(write_mode(&check("just", &["lint"])).is_none());
+        assert!(write_mode(&check("make", &["format-check"])).is_none());
     }
 }

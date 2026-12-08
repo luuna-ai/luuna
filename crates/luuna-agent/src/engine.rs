@@ -1,15 +1,9 @@
 //! The model engine behind the turn loop.
 //!
-//! [`AgentEngine`] takes one complete request and returns the provider's assistant message as the
-//! exact bytes it sent. [`MessagesEngine`] speaks the Messages API (non-streaming) to one of two
-//! providers ([`Provider`]): Anthropic, or OpenRouter's Anthropic-compatible endpoint (A13). Pi
-//! Durable or the Agent SDK can be added behind the same trait.
-//!
-//! Content is carried as [`RawValue`] from the journal to the request body. For Anthropic every
-//! content block (thinking blocks and their signatures included) is replayed exactly as it was
-//! received. For OpenRouter, thinking is never requested and any `thinking` or
-//! `redacted_thinking` block is left out of what is replayed: the models behind OpenRouter do not
-//! all return signed thinking, and an unsigned block sent back would be refused.
+//! [`AgentEngine`] returns exact provider response bytes. [`MessagesEngine`] serves Anthropic
+//! Messages and OpenRouter's non-streaming OpenAI-compatible chat completions. Content travels
+//! through [`RawValue`]: Anthropic content blocks and OpenRouter assistant message objects
+//! (including reasoning metadata) are replayed without reconstruction.
 
 use crate::{AgentError, Code};
 use serde::{Deserialize, Serialize};
@@ -84,8 +78,42 @@ struct ProviderRouting {
     data_collection: &'static str,
 }
 
-/// Assistant content block types that are never replayed to OpenRouter.
-const THINKING_BLOCKS: &[&str] = &["thinking", "redacted_thinking"];
+/// Convert the protocol's Anthropic-shaped media blocks to chat content parts.
+fn chat_content(content: &Value) -> Result<Value, AgentError> {
+    let Some(blocks) = content.as_array() else {
+        return Ok(content.clone());
+    };
+    let mut parts = Vec::new();
+    for block in blocks {
+        let unsupported =
+            || AgentError::new(Code::ProviderError, "unsupported OpenRouter content block");
+        let source = &block["source"];
+        let url = || -> Result<String, AgentError> {
+            match source["type"].as_str() {
+                Some("url") => Ok(source["url"].as_str().ok_or_else(unsupported)?.into()),
+                Some("base64") => Ok(format!(
+                    "data:{};base64,{}",
+                    source["media_type"].as_str().ok_or_else(unsupported)?,
+                    source["data"].as_str().ok_or_else(unsupported)?
+                )),
+                _ => Err(unsupported()),
+            }
+        };
+        parts.push(match block["type"].as_str() {
+            Some("text") => serde_json::json!({"type":"text","text":block["text"]}),
+            Some("image") => serde_json::json!({"type":"image_url","image_url":{"url":url()?}}),
+            Some("document") if source["type"] == "text" => {
+                serde_json::json!({"type":"text","text":source["data"]})
+            }
+            Some("document") => serde_json::json!({"type":"file","file":{
+                "filename":block.get("title").and_then(Value::as_str).unwrap_or("document.pdf"),
+                "file_data":url()?
+            }}),
+            _ => return Err(unsupported()),
+        });
+    }
+    Ok(Value::Array(parts))
+}
 
 impl ModelRequest {
     /// The request body for `provider`.
@@ -96,61 +124,90 @@ impl ModelRequest {
         }
     }
 
-    /// OpenRouter's Messages body: no `thinking` and no `output_config` (Claude-only controls,
-    /// as Daily Workspace's own OpenRouter client), and no thinking blocks in replayed assistant
-    /// messages. Every other block is written unchanged.
+    /// OpenAI-compatible chat completions. Assistant objects are replayed as raw JSON,
+    /// including reasoning and provider-specific metadata.
     pub fn openrouter_body(&self) -> Result<Vec<u8>, AgentError> {
-        let mut messages = Vec::with_capacity(self.messages.len());
-        for message in &self.messages {
-            if message.role != "assistant" {
-                messages.push(RequestMessage {
-                    role: message.role,
-                    content: message.content.to_owned(),
-                });
-                continue;
-            }
-            let blocks: Vec<&RawValue> = serde_json::from_str(message.content.get())
-                .map_err(|_| AgentError::internal("a stored assistant message is not a list"))?;
-            let kept: Vec<&RawValue> = blocks
-                .into_iter()
-                .filter(|block| {
-                    #[derive(Deserialize)]
-                    struct Kind<'a> {
-                        #[serde(rename = "type", borrow)]
-                        kind: Option<&'a str>,
-                    }
-                    let kind = serde_json::from_str::<Kind>(block.get())
-                        .ok()
-                        .and_then(|k| k.kind);
-                    !kind.is_some_and(|k| THINKING_BLOCKS.contains(&k))
-                })
-                .collect();
-            if kept.is_empty() {
-                // A message that held only thinking says nothing to replay.
-                continue;
-            }
-            let content = serde_json::value::to_raw_value(&kept)
-                .map_err(|error| AgentError::internal(error.to_string()))?;
-            messages.push(RequestMessage {
-                role: "assistant",
-                content,
-            });
+        let encode = |value: Value| {
+            serde_json::value::to_raw_value(&value)
+                .map_err(|error| AgentError::internal(error.to_string()))
+        };
+        let mut messages = Vec::new();
+        if !self.system.is_empty() {
+            messages.push(encode(
+                serde_json::json!({"role":"system","content":self.system}),
+            )?);
         }
-        let body = AnthropicBody {
+        for message in &self.messages {
+            if message.role == "assistant" {
+                messages.push(message.content.to_owned());
+                continue;
+            }
+            let content: Value = serde_json::from_str(message.content.get())
+                .map_err(|_| AgentError::internal("invalid stored user content"))?;
+            if let Some(blocks) = content.as_array() {
+                let mut text = Vec::new();
+                for block in blocks {
+                    if block["type"] == "tool_result" {
+                        messages.push(encode(serde_json::json!({
+                            "role":"tool", "tool_call_id":block["tool_use_id"],
+                            "content":chat_content(&block["content"])?
+                        }))?);
+                    } else {
+                        text.push(block.clone());
+                    }
+                }
+                if !text.is_empty() {
+                    let content = chat_content(&Value::Array(text))?;
+                    messages.push(encode(
+                        serde_json::json!({"role":"user","content":content}),
+                    )?);
+                }
+            } else {
+                messages.push(encode(
+                    serde_json::json!({"role":"user","content":content}),
+                )?);
+            }
+        }
+        let tools: Result<Vec<Value>, AgentError> = self
+            .tools
+            .iter()
+            .map(|raw| {
+                let tool: Value = serde_json::from_str(raw.get())
+                    .map_err(|_| AgentError::internal("invalid tool definition"))?;
+                let mut function = serde_json::Map::new();
+                for name in ["name", "description"] {
+                    if let Some(value) = tool.get(name) {
+                        function.insert(name.into(), value.clone());
+                    }
+                }
+                function.insert("parameters".into(), tool["input_schema"].clone());
+                Ok(serde_json::json!({"type":"function","function":function}))
+            })
+            .collect();
+        #[derive(Serialize)]
+        struct Body<'a> {
+            model: &'a str,
+            max_tokens: u64,
+            stream: bool,
+            messages: Vec<Box<RawValue>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            tools: Vec<Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tool_choice: Option<&'static str>,
+            provider: ProviderRouting,
+        }
+        serde_json::to_vec(&Body {
             model: &self.model,
             max_tokens: self.max_tokens,
-            system: &self.system,
-            tools: &self.tools,
-            tool_choice: (self.tools_disabled && !self.tools.is_empty())
-                .then_some(ToolChoice { kind: "none" }),
-            messages: &messages,
-            thinking: None,
-            output_config: None,
-            provider: Some(ProviderRouting {
+            stream: false,
+            messages,
+            tools: tools?,
+            tool_choice: self.tools_disabled.then_some("none"),
+            provider: ProviderRouting {
                 data_collection: "deny",
-            }),
-        };
-        serde_json::to_vec(&body).map_err(|error| AgentError::internal(error.to_string()))
+            },
+        })
+        .map_err(|error| AgentError::internal(error.to_string()))
     }
 
     /// The Messages API request body. Raw content is written unchanged.
@@ -206,8 +263,78 @@ struct Envelope {
     role: Option<String>,
 }
 
-/// Reads an assistant message (a Messages API response body) without changing its bytes.
+/// Reads a provider response without changing its bytes. Completion `content` is the raw
+/// first-choice assistant object; Messages `content` is the raw content block list.
 pub fn parse_message(raw: &RawValue) -> Result<Parsed, AgentError> {
+    #[derive(Deserialize)]
+    struct Completion {
+        choices: Vec<Choice>,
+        #[serde(default)]
+        usage: Value,
+    }
+    #[derive(Deserialize)]
+    struct Choice {
+        message: Box<RawValue>,
+        finish_reason: String,
+    }
+    let value: Value = serde_json::from_str(raw.get())
+        .map_err(|_| AgentError::new(Code::ProviderError, "invalid provider JSON"))?;
+    if value.get("choices").is_some() {
+        let completion: Completion = serde_json::from_str(raw.get())
+            .map_err(|_| AgentError::new(Code::ProviderError, "invalid completion"))?;
+        let choice = completion
+            .choices
+            .into_iter()
+            .next()
+            .ok_or_else(|| AgentError::new(Code::ProviderError, "completion has no choices"))?;
+        let message: Value = serde_json::from_str(choice.message.get())
+            .map_err(|_| AgentError::new(Code::ProviderError, "invalid assistant message"))?;
+        if message["role"] != "assistant" {
+            return Err(AgentError::new(
+                Code::ProviderError,
+                "invalid assistant role",
+            ));
+        }
+        let mut tool_uses = Vec::new();
+        if let Some(calls) = message.get("tool_calls").filter(|calls| !calls.is_null()) {
+            let calls = calls
+                .as_array()
+                .ok_or_else(|| AgentError::new(Code::ProviderError, "invalid tool_calls"))?;
+            for call in calls {
+                let invalid = || AgentError::new(Code::ProviderError, "invalid function tool call");
+                if call["type"] != "function" {
+                    return Err(invalid());
+                }
+                let id = call["id"].as_str().ok_or_else(invalid)?.to_string();
+                let name = call["function"]["name"]
+                    .as_str()
+                    .ok_or_else(invalid)?
+                    .to_string();
+                let arguments = call["function"]["arguments"].as_str().ok_or_else(invalid)?;
+                let input: Value = serde_json::from_str(arguments).map_err(|_| invalid())?;
+                if !input.is_object() {
+                    return Err(invalid());
+                }
+                tool_uses.push(ToolUse { id, name, input });
+            }
+        }
+        return Ok(Parsed {
+            content: choice.message,
+            stop_reason: match choice.finish_reason.as_str() {
+                "stop" => "end_turn".into(),
+                "tool_calls" => "tool_use".into(),
+                "length" => "max_tokens".into(),
+                "content_filter" => "refusal".into(),
+                other => other.into(),
+            },
+            usage: serde_json::json!({
+                "input_tokens": completion.usage["prompt_tokens"].as_u64().unwrap_or(0),
+                "output_tokens": completion.usage["completion_tokens"].as_u64().unwrap_or(0)
+            }),
+            text: message["content"].as_str().unwrap_or("").to_string(),
+            tool_uses,
+        });
+    }
     let envelope: Envelope = serde_json::from_str(raw.get()).map_err(|_| {
         AgentError::new(Code::ProviderError, "the provider's message has no content")
     })?;
@@ -319,7 +446,7 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 pub enum Provider {
     /// Anthropic's Messages API (`x-api-key`, `anthropic-version`).
     Anthropic,
-    /// OpenRouter's Anthropic-compatible Messages API (`Authorization: Bearer`), A13.
+    /// OpenRouter's OpenAI-compatible chat completions (`Authorization: Bearer`).
     OpenRouter,
 }
 
@@ -401,8 +528,8 @@ impl std::fmt::Debug for MessagesEngine {
 /// The public Messages API endpoint.
 pub const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
-/// OpenRouter's Anthropic-compatible Messages endpoint.
-pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/messages";
+/// OpenRouter's non-streaming chat completions endpoint.
+pub const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 fn install_crypto_provider() {
     static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -468,7 +595,8 @@ impl MessagesEngine {
         let label = self.provider.label();
         let key = self.api_key.as_deref().ok_or_else(|| {
             Failure::Final(format!(
-                "no {label} API key is configured for the runtime ({})",
+                "no {label} API key is configured for the runtime ({}); run `lu auth set {}` and restart the runtime",
+                self.provider.key_variables()[1],
                 self.provider.key_variables()[1]
             ))
         })?;
@@ -489,12 +617,11 @@ impl MessagesEngine {
                 if error.is_timeout() {
                     return timed_out(label);
                 }
-                let kind = if error.is_connect() {
-                    "could not connect"
+                if error.is_connect() {
+                    Failure::Retry(format!("the {label} request could not connect"), None)
                 } else {
-                    "failed"
-                };
-                Failure::Retry(format!("the {label} request {kind}"), None)
+                    Failure::Final(format!("the {label} request failed (not retried)"))
+                }
             })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
@@ -502,7 +629,7 @@ impl MessagesEngine {
             if error.is_timeout() {
                 timed_out(label)
             } else {
-                Failure::Retry(format!("the {label} response was cut off"), None)
+                Failure::Final(format!("the {label} response was cut off (not retried)"))
             }
         })?;
         if (200..300).contains(&status) {
@@ -510,6 +637,13 @@ impl MessagesEngine {
                 .map_err(|_| Failure::Final(format!("the {label} response is not UTF-8")))?;
             let raw = RawValue::from_string(text)
                 .map_err(|_| Failure::Final(format!("the {label} response is not JSON")))?;
+            let value: Value = serde_json::from_str(raw.get())
+                .map_err(|_| Failure::Final(format!("invalid {label} response")))?;
+            if (self.provider == Provider::OpenRouter) != value.get("choices").is_some() {
+                return Err(Failure::Final(format!(
+                    "unexpected {label} response format"
+                )));
+            }
             parse_message(&raw).map_err(|e| Failure::Final(e.message))?;
             return Ok(ModelResponse { raw });
         }
@@ -520,11 +654,10 @@ impl MessagesEngine {
             .get("x-should-retry")
             .and_then(|v| v.to_str().ok())
             .map(|v| v.eq_ignore_ascii_case("true"));
-        let retry = match should {
-            Some(flag) => flag,
-            None if status == 429 && advice.is_none() => false,
-            None => retryable_status(status),
-        };
+        let retry = retryable_status(status)
+            && should != Some(false)
+            && !(status == 429 && advice.is_none())
+            && advice.is_none_or(|wait| wait <= self.policy.max_retry_after);
         if retry {
             Err(Failure::Retry(message, advice))
         } else {
@@ -570,9 +703,6 @@ impl AgentEngine for MessagesEngine {
                             ));
                         }
                         let wait = match advice {
-                            Some(wait) if wait > self.policy.max_retry_after => {
-                                return Err(AgentError::new(Code::ProviderError, message))
-                            }
                             Some(wait) => wait,
                             None => self
                                 .policy
@@ -622,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_body_drops_thinking_and_claude_controls_only() {
+    fn openrouter_body_preserves_reasoning_and_omits_claude_controls() {
         let assistant = |text: &str| RequestMessage {
             role: "assistant",
             content: RawValue::from_string(text.to_string()).unwrap(),
@@ -635,12 +765,10 @@ mod tests {
             messages: vec![
                 RequestMessage {
                     role: "user",
-                    content: RawValue::from_string(r#"[{"type":"thinking","x":1}]"#.into())
-                        .unwrap(),
+                    content: RawValue::from_string(r#""hi""#.into()).unwrap(),
                 },
-                assistant(r#"[{"type":"redacted_thinking","data":"z"}]"#),
                 assistant(
-                    r#"[{"type":"thinking","thinking":"t","signature":"s"},{"type":"text","text":"é"}]"#,
+                    r#"{"role":"assistant", "content":"é","reasoning":"t","reasoning_details":[{"signature":"s"}]}"#,
                 ),
             ],
             effort: Some("high".into()),
@@ -648,12 +776,42 @@ mod tests {
             tools_disabled: false,
         };
         let body = String::from_utf8(request.openrouter_body().unwrap()).unwrap();
-        assert_eq!(
-            body,
-            r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":10,"messages":[{"role":"user","content":[{"type":"thinking","x":1}]},{"role":"assistant","content":[{"type":"text","text":"é"}]}],"provider":{"data_collection":"deny"}}"#,
-            "user content unchanged, a thinking-only message dropped, no thinking or effort, \
-             only providers that don't collect data (A14)"
-        );
+        assert!(body.contains(r#"{"role":"assistant", "content":"é","reasoning":"t","reasoning_details":[{"signature":"s"}]}"#));
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["stream"], false);
+        assert_eq!(value["provider"]["data_collection"], "deny");
+        assert!(value.get("thinking").is_none());
+        assert!(value.get("output_config").is_none());
+    }
+
+    #[test]
+    fn completion_parsing_preserves_message_and_normalizes_metadata() {
+        let message = r#"{"role":"assistant", "content":null,"reasoning_content":"é\\/x","reasoning_details":[{"data":"sig"}],"tool_calls":[{"type":"function","id":"t","function":{"name":"search","arguments":"{\"q\":1}"}}]}"#;
+        for (reason, expected) in [
+            ("tool_calls", "tool_use"),
+            ("stop", "end_turn"),
+            ("length", "max_tokens"),
+            ("content_filter", "refusal"),
+        ] {
+            let raw = RawValue::from_string(format!(r#"{{"choices":[{{"message":{message},"finish_reason":"{reason}"}}],"usage":{{"prompt_tokens":3,"completion_tokens":4,"completion_tokens_details":{{"reasoning_tokens":2}}}}}}"#)).unwrap();
+            let parsed = parse_message(&raw).unwrap();
+            assert_eq!(parsed.content.get(), message);
+            assert_eq!(parsed.stop_reason, expected);
+            assert_eq!(
+                parsed.usage,
+                serde_json::json!({"input_tokens":3,"output_tokens":4})
+            );
+            assert_eq!(parsed.tool_uses[0].input, serde_json::json!({"q":1}));
+            assert!(parsed.text.is_empty());
+        }
+        for arguments in ["not JSON", "[]", "null"] {
+            let raw = serde_json::value::to_raw_value(&serde_json::json!({
+                "choices":[{"finish_reason":"tool_calls","message":{
+                    "role":"assistant", "tool_calls":[{"id":"t","type":"function","function":{"name":"search","arguments":arguments}}]
+                }}]
+            })).unwrap();
+            assert!(parse_message(&raw).is_err());
+        }
     }
 
     #[test]

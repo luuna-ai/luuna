@@ -92,11 +92,42 @@ fn kind(kind: ToolKind) -> &'static str {
     }
 }
 
-fn describe(profile: &Profile) -> Value {
+/// Chain-only evidence: this never claims a running host has reloaded a saved key.
+fn provider_presence() -> std::collections::BTreeMap<String, bool> {
+    use crate::credentials;
+    use luuna_agent::engine::Provider;
+    let vars = crate::setup::directory()
+        .and_then(|dir| crate::setup::load(&dir.join("environment.json")))
+        .unwrap_or_default();
+    let keychain = credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
+    let stored = credentials::from_keychain(&env, &vars, keychain.as_deref());
+    Provider::ALL
+        .into_iter()
+        .map(|provider| {
+            let present = provider.key_variables().iter().any(|name| {
+                env(name)
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| stored.get(*name).cloned())
+                    .or_else(|| vars.get(*name).cloned())
+                    .is_some_and(|v| !v.trim().is_empty())
+            });
+            (provider.name().to_owned(), present)
+        })
+        .collect()
+}
+
+fn describe(profile: &Profile, presence: &std::collections::BTreeMap<String, bool>) -> Value {
     json!({
         "profile": profile.name,
         "valid": true,
         "providers": profile.providers,
+        "credentials": profile.providers.iter().map(|provider| json!({
+            "provider": provider,
+            "present": presence.get(provider).copied().unwrap_or(false),
+            "source": "credential_chain",
+        })).collect::<Vec<_>>(),
+        "credential_note": "Running runtime readiness is unknown; after saving a key, restart the runtime. For Anthropic run `lu auth set ANTHROPIC_API_KEY`.",
         "models": profile.models,
         "max_tool_rounds": profile.max_tool_rounds,
         "max_output_tokens": profile.max_output_tokens,
@@ -241,19 +272,28 @@ pub fn main(args: &[String], data_dir: Option<PathBuf>, program: &str) -> Report
                     )
                 }
             };
+            let presence = provider_presence();
             let mut text = String::new();
             let mut values = Vec::new();
             for (name, loaded) in listed {
                 match loaded {
                     Ok(profile) => {
                         text.push_str(&format!(
-                            "{name}  {} tool rule(s); models {}; {} tool rounds, {} output tokens\n",
+                            "{name}  {} tool rule(s); providers {}; models {}; {} tool rounds, {} output tokens\n",
                             profile.rules.len(),
+                            profile.providers.join(", "),
                             profile.models.join(", "),
                             profile.max_tool_rounds,
                             profile.max_output_tokens
                         ));
-                        values.push(describe(&profile));
+                        for provider in &profile.providers {
+                            text.push_str(&format!(
+                                "  {provider}: key {} (credential chain; running runtime readiness unknown)\n",
+                                if presence.get(provider).copied().unwrap_or(false) { "present" } else { "missing" }
+                            ));
+                        }
+                        text.push_str("  After saving a key, restart the runtime. For Anthropic run `lu auth set ANTHROPIC_API_KEY`.\n");
+                        values.push(describe(&profile, &presence));
                     }
                     Err(error) => {
                         text.push_str(&format!("{name}  does not load: {}\n", error.message));
@@ -311,6 +351,14 @@ mod tests {
         assert_eq!(profiles[0]["valid"], false);
         assert_eq!(profiles[0]["error"]["code"], "profile_invalid");
         assert_eq!(profiles[1]["profile"], "daily-workspace");
+        assert_eq!(profiles[1]["providers"], json!(["anthropic", "openrouter"]));
+        assert!(profiles[1]["models"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("deepseek/deepseek-v4-flash")));
+        let plain = run("profiles", Some(dir.path()));
+        assert!(plain.stdout.contains("providers anthropic, openrouter"));
+        assert!(plain.stdout.contains("deepseek/deepseek-v4-flash"));
         // The built-in profile lists its tools by name (protocol amendment A8).
         let tools = profiles[1]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 16);
