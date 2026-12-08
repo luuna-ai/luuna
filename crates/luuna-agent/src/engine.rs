@@ -489,12 +489,11 @@ impl MessagesEngine {
                 if error.is_timeout() {
                     return timed_out(label);
                 }
-                let kind = if error.is_connect() {
-                    "could not connect"
+                if error.is_connect() {
+                    Failure::Retry(format!("the {label} request could not connect"), None)
                 } else {
-                    "failed"
-                };
-                Failure::Retry(format!("the {label} request {kind}"), None)
+                    Failure::Final(format!("the {label} request failed"))
+                }
             })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
@@ -502,7 +501,7 @@ impl MessagesEngine {
             if error.is_timeout() {
                 timed_out(label)
             } else {
-                Failure::Retry(format!("the {label} response was cut off"), None)
+                Failure::Final(format!("the {label} response was cut off"))
             }
         })?;
         if (200..300).contains(&status) {
@@ -520,11 +519,10 @@ impl MessagesEngine {
             .get("x-should-retry")
             .and_then(|v| v.to_str().ok())
             .map(|v| v.eq_ignore_ascii_case("true"));
-        let retry = match should {
-            Some(flag) => flag,
-            None if status == 429 && advice.is_none() => false,
-            None => retryable_status(status),
-        };
+        let retry = retryable_status(status)
+            && should != Some(false)
+            && !(status == 429 && advice.is_none())
+            && advice.is_none_or(|wait| wait <= self.policy.max_retry_after);
         if retry {
             Err(Failure::Retry(message, advice))
         } else {
@@ -570,9 +568,6 @@ impl AgentEngine for MessagesEngine {
                             ));
                         }
                         let wait = match advice {
-                            Some(wait) if wait > self.policy.max_retry_after => {
-                                return Err(AgentError::new(Code::ProviderError, message))
-                            }
                             Some(wait) => wait,
                             None => self
                                 .policy
