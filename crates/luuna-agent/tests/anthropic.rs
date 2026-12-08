@@ -1,6 +1,5 @@
-//! The Messages engines (Anthropic and OpenRouter, A13) against a fake HTTP provider on loopback
-//! (no real network): request shape, retries, byte-exact replay through the whole loop, and
-//! OpenRouter's replay without thinking blocks.
+//! Anthropic Messages and OpenRouter chat completions against loopback providers:
+//! request mapping, retries, final transport failures and byte-exact durable replay.
 mod support;
 
 use luuna_agent::engine::{
@@ -236,7 +235,7 @@ async fn a_disconnect_after_receiving_the_request_is_final() {
     let (provider, url) = Provider::start_raw(vec![], Some("")).await;
     let error = engine(&url, Some("k")).send(&request()).await.unwrap_err();
     assert_eq!(error.code, Code::ProviderError, "{error}");
-    assert_eq!(error.message, "the Anthropic request failed");
+    assert_eq!(error.message, "the Anthropic request failed (not retried)");
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
 }
 
@@ -360,10 +359,72 @@ async fn a_timeout_is_final_and_never_retried() {
     );
 }
 
+fn completion(text: &str) -> String {
+    serde_json::json!({
+        "id":"gen-test", "choices":[{"message":{"role":"assistant","content":text},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":3,"completion_tokens":4}
+    }).to_string()
+}
+
+#[tokio::test]
+async fn openrouter_retries_statuses_but_respects_final_advice() {
+    for (status, headers, count) in [
+        (529, vec![], 2),
+        (408, vec![], 2),
+        (409, vec![], 2),
+        (429, vec![("retry-after-ms", "0")], 2),
+        (429, vec![], 1),
+        (503, vec![("retry-after", "61")], 1),
+        (500, vec![("x-should-retry", "false")], 1),
+    ] {
+        let (provider, url) = Provider::start(vec![
+            (status, headers, "{}".into()),
+            (200, vec![], completion("ok")),
+        ])
+        .await;
+        let result = openrouter(&url, Some("k")).send(&request()).await;
+        assert_eq!(result.is_ok(), count == 2);
+        assert_eq!(provider.requests.lock().unwrap().len(), count);
+    }
+}
+
+#[tokio::test]
+async fn openrouter_timeout_and_ambiguous_disconnect_are_final() {
+    for stall in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut bytes = [0; 8192];
+                let _ = stream.read(&mut bytes).await;
+                if stall {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        });
+        let engine = MessagesEngine::for_provider(
+            Kind::OpenRouter,
+            &url,
+            Some("k".into()),
+            fast(),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let error = engine.send(&request()).await.unwrap_err();
+        assert_eq!(error.code, Code::ProviderError);
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+        server.abort();
+    }
+}
+
 fn openrouter(url: &str, key: Option<&str>) -> MessagesEngine {
     MessagesEngine::for_provider(
         Kind::OpenRouter,
-        url,
+        &url.replace("/v1/messages", "/api/v1/chat/completions"),
         key.map(String::from),
         fast(),
         Duration::from_secs(10),
@@ -389,7 +450,7 @@ fn both_token(fixture: &Fixture) -> String {
 
 #[tokio::test]
 async fn openrouter_sends_a_bearer_key_and_no_claude_controls() {
-    let (provider, url) = Provider::start(vec![(200, vec![], text_reply("hello"))]).await;
+    let (provider, url) = Provider::start(vec![(200, vec![], completion("hello"))]).await;
     let mut request = request();
     request.model = "deepseek/deepseek-v4-flash".into();
     request.effort = Some("high".into());
@@ -403,12 +464,21 @@ async fn openrouter_sends_a_bearer_key_and_no_claude_controls() {
         head.contains("authorization: bearer sk-or-test-not-real"),
         "{head}"
     );
+    assert!(head.starts_with("post /api/v1/chat/completions"));
     assert!(!head.contains("x-api-key"));
     assert!(!head.contains("anthropic-version"));
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["model"], "deepseek/deepseek-v4-flash");
+    assert_eq!(body["stream"], false);
     assert_eq!(
-        body,
-        r#"{"model":"deepseek/deepseek-v4-flash","max_tokens":100,"system":"sys","messages":[{"role":"user","content":"hi"}],"provider":{"data_collection":"deny"}}"#
+        body["messages"],
+        serde_json::json!([
+            {"role":"system","content":"sys"}, {"role":"user","content":"hi"}
+        ])
     );
+    assert_eq!(body["provider"]["data_collection"], "deny");
+    assert!(body.get("thinking").is_none());
+    assert!(body.get("output_config").is_none());
 }
 
 #[tokio::test]
@@ -422,16 +492,15 @@ async fn a_missing_openrouter_key_names_its_variable() {
 }
 
 #[tokio::test]
-async fn openrouter_replays_everything_but_thinking_through_the_loop() {
-    // A model that returns a thinking block without a signature: replaying it would be refused.
-    let content = r#"[{"type":"thinking","thinking":"unsigned"},{"type":"text","text":"Let me look."},  {"type":"tool_use","id":"call_9","name":"search","input":{"q":"x"}}]"#;
+async fn openrouter_replays_raw_assistant_and_reasoning_through_the_loop() {
+    let content = r#"{"role":"assistant", "content":null,"reasoning":"hmm \\/ é","reasoning_details":[{"type":"reasoning.encrypted","data":"sig=="}], "tool_calls":[{"id":"call_9","type":"function","function":{"name":"search","arguments":"{\"q\":\"x\"}"}}]}"#;
     let first = format!(
-        r#"{{"id":"gen-1","type":"message","role":"assistant","model":"deepseek/deepseek-v4-flash","content":{content},"stop_reason":"tool_use","usage":{{"input_tokens":5,"output_tokens":6}}}}"#
+        r#"{{"id":"gen-1", "choices":[{{"message":{content},"finish_reason":"tool_calls"}}],"usage":{{"prompt_tokens":5,"completion_tokens":6}}}}"#
     );
     let (anthropic, anthropic_url) = Provider::start(vec![]).await;
     let (provider, url) = Provider::start(vec![
-        (200, vec![], first),
-        (200, vec![], text_reply("answer")),
+        (200, vec![], first.clone()),
+        (200, vec![], completion("answer")),
     ])
     .await;
     let fixture = Fixture::new("test-app");
@@ -448,7 +517,7 @@ async fn openrouter_replays_everything_but_thinking_through_the_loop() {
     let (mut session, mut events) = hello(&host, &token, &KEY);
     let mut request = open_request(None, &["search"]);
     request.model = "deepseek/deepseek-v4-flash".into();
-    request.provider = Some("openrouter".into());
+    // Model-only clients select OpenRouter, never Anthropic.
     request.thinking = Some(serde_json::json!({"type": "adaptive"}));
     let (reply, _) = host.open(&mut session, request).unwrap();
     let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
@@ -456,7 +525,43 @@ async fn openrouter_replays_everything_but_thinking_through_the_loop() {
         .unwrap()
         .to_string();
     submit(&host, &session, &id, "r1", "q");
-    let call = until(&mut events, "tool_call").await.pop().unwrap();
+    let call = loop {
+        let line = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("OpenRouter tool event timed out")
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if event["type"] == "assistant_message" {
+            assert!(line.contains(&format!("\"message\":{first}")), "{line}");
+            assert_eq!(
+                event["usage"],
+                serde_json::json!({"input_tokens":5,"output_tokens":6})
+            );
+            assert_eq!(event["stop_reason"], "tool_use");
+        }
+        if event["type"] == "tool_call" {
+            break event;
+        }
+    };
+    assert!(host.history(&session, &id).unwrap().contains(&first));
+    assert!(!contains(&fixture.journal_bytes(), content.as_bytes()));
+    // Existing explicit-provider clients reconnect to model-only conversations.
+    let mut reconnect = open_request(Some(&id), &["search"]);
+    reconnect.model = "deepseek/deepseek-v4-flash".into();
+    reconnect.provider = Some("openrouter".into());
+    let (opened, _) = host.open(&mut session, reconnect).unwrap();
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(opened["pending_tool_calls"][0]["call_id"], "call_9");
+    assert_eq!(
+        opened["pending_tool_calls"][0]["input"],
+        serde_json::json!({"q":"x"})
+    );
+    let mut changed = open_request(Some(&id), &["search"]);
+    changed.model = "claude-sonnet-5-5".into();
+    assert_eq!(
+        host.open(&mut session, changed).unwrap_err().code,
+        Code::ContextChanged
+    );
     tool_result(
         &host,
         &session,
@@ -473,16 +578,12 @@ async fn openrouter_replays_everything_but_thinking_through_the_loop() {
     );
     let requests = provider.requests.lock().unwrap();
     let second = &requests[1].1;
-    assert!(
-        second.contains(
-            r#"{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"call_9","name":"search","input":{"q":"x"}}]}"#
-        ),
-        "{second}"
-    );
-    assert!(!second.contains("unsigned"), "{second}");
-    assert!(!second.contains(r#""thinking""#), "{second}");
-    assert!(second.contains(
-        r#"{"type":"tool_result","tool_use_id":"call_9","content":"found","is_error":false}"#
+    assert!(second.contains(content), "{second}");
+    let body: serde_json::Value = serde_json::from_str(second).unwrap();
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["function"]["name"], "search");
+    assert!(body["messages"].as_array().unwrap().iter().any(
+        |m| m == &serde_json::json!({"role":"tool","tool_call_id":"call_9","content":"found"})
     ));
 }
 
@@ -516,11 +617,13 @@ async fn a_provider_must_be_allowed_and_match_the_model() {
     );
     let mut request = open_request(None, &[]);
     request.model = "deepseek/deepseek-v4-flash".into();
-    let error = host.open(&mut session, request).unwrap_err();
+    host.open(&mut session, request).unwrap();
+    let mut request = open_request(None, &[]);
+    request.model = "deepseek/deepseek-v4-flash".into();
+    request.provider = Some("anthropic".into());
     assert_eq!(
-        error.code,
-        Code::BadRequest,
-        "an OpenRouter slug without the provider"
+        host.open(&mut session, request).unwrap_err().code,
+        Code::BadRequest
     );
     let mut request = open_request(None, &[]);
     request.model = "deepseek/deepseek-v4-flash".into();
