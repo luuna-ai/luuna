@@ -86,6 +86,8 @@ pub struct DoctorProbes {
     /// Provider credential variable names that are set but empty: present in
     /// the environment, yet no model run can use them.
     pub empty_provider_keys: Vec<String>,
+    /// App-profile readiness in this runtime's data directory (advisory only).
+    pub app_agent_host: Probe<Result<String, String>>,
     pub port: Probe<PortStatus>,
     /// Whether agents run in the OS sandbox here (ADR 0072).
     pub agent_sandbox: Probe<Result<String, String>>,
@@ -225,6 +227,7 @@ pub fn doctor_report(probes: &DoctorProbes) -> DoctorReport {
         item("node", false, (probes.node)()),
         item("pi", true, (probes.pi)().map_err(pi_remedy)),
         item("data_dir", true, (probes.data_dir)()),
+        item("app-agent-host", false, (probes.app_agent_host)()),
         database,
         presence(
             "api_token",
@@ -507,6 +510,33 @@ pub struct Host {
     pub github_token_configured: bool,
 }
 
+/// Inspect only successfully loaded profiles; invalid files are not permissions.
+/// The route uses the runtime environment, not credentials subsequently saved by a CLI.
+fn app_agent_host_detail(data_dir: &Path, anthropic_present: bool) -> Result<String, String> {
+    let paths = luuna_agent::paths::AgentPaths::new(data_dir);
+    let listed = luuna_agent::profile::list(&paths.profiles)
+        .map_err(|_| "could not inspect app agent profiles".to_owned())?;
+    let affected: Vec<String> = listed
+        .into_iter()
+        .filter_map(|(name, loaded)| {
+            loaded
+                .ok()
+                .filter(|profile| profile.providers.iter().any(|p| p == "anthropic"))
+                .map(|_| name)
+        })
+        .collect();
+    if affected.is_empty() {
+        Ok("no loaded profiles allow Anthropic".into())
+    } else if anthropic_present {
+        Ok(format!(
+            "Anthropic key present in runtime environment; profiles: {} (value not shown)",
+            affected.join(", ")
+        ))
+    } else {
+        Err(format!("profiles {} allow Anthropic but this runtime has no usable Anthropic key; run `lu auth set ANTHROPIC_API_KEY` and restart the runtime", affected.join(", ")))
+    }
+}
+
 /// The probes of a real host. Only presence is read from credentials.
 pub fn host_probes(host: Host) -> DoctorProbes {
     let Host {
@@ -528,7 +558,10 @@ pub fn host_probes(host: Host) -> DoctorProbes {
             .map_err(|error| error.to_string()),
     };
     let keys = provider_keys();
+    let agent_data_dir = data_dir.clone();
+    let anthropic_present = luuna_agent::engine::MessagesEngine::key_from_env().is_some();
     DoctorProbes {
+        app_agent_host: Box::new(move || app_agent_host_detail(&agent_data_dir, anthropic_present)),
         git: Box::new(move || version_of(&git_program.to_string_lossy(), "--version")),
         python: Box::new(move || version_of(python, "--version")),
         node: Box::new(|| version_of("node", "--version")),
@@ -598,6 +631,55 @@ pub async fn doctor(State(state): State<AppState>) -> Result<Json<DoctorReport>,
 mod tests {
     use super::*;
 
+    #[test]
+    fn app_agent_readiness_is_provider_specific_and_advisory() {
+        let root =
+            std::env::temp_dir().join(format!("luuna-agent-doctor-{}", uuid::Uuid::new_v4()));
+        let paths = luuna_agent::paths::AgentPaths::new(&root);
+        std::fs::create_dir_all(&paths.profiles).unwrap();
+        std::fs::write(
+            paths.profiles.join("daily-workspace.toml"),
+            luuna_agent::profile::DAILY_WORKSPACE,
+        )
+        .unwrap();
+        std::fs::write(paths.profiles.join("broken.toml"), "broken").unwrap();
+        let detail = app_agent_host_detail(&root, false).unwrap_err();
+        assert_eq!(detail, "profiles daily-workspace allow Anthropic but this runtime has no usable Anthropic key; run `lu auth set ANTHROPIC_API_KEY` and restart the runtime");
+        assert!(!detail.contains("broken"));
+        assert!(app_agent_host_detail(&root, true).is_ok());
+        let mut probes = probes(Ok("pi".into()), Ok("data".into()));
+        // This fixture already has an OpenRouter credential; it cannot satisfy Anthropic.
+        probes.app_agent_host = Box::new(move || Err(detail.clone()));
+        let report = doctor_report(&probes);
+        assert!(report.ok);
+        let agent = report
+            .items
+            .iter()
+            .find(|item| item.name == "app-agent-host")
+            .unwrap();
+        assert_eq!(agent.status, "warning");
+        assert!(!agent.required);
+        let diagnostic = DoctorReport {
+            ok: true,
+            items: vec![agent.clone()],
+            data_dir: None,
+        };
+        assert_eq!(
+            diagnostic.table(),
+            "warning  app-agent-host       profiles daily-workspace allow Anthropic but this runtime has no usable Anthropic key; run `lu auth set ANTHROPIC_API_KEY` and restart the runtime\ndoctor: ok"
+        );
+        let only_openrouter = luuna_agent::profile::DAILY_WORKSPACE.replace(
+            "providers = [\"anthropic\", \"openrouter\"]",
+            "providers = [\"openrouter\"]",
+        );
+        std::fs::write(paths.profiles.join("daily-workspace.toml"), only_openrouter).unwrap();
+        assert_eq!(
+            app_agent_host_detail(&root, false).unwrap(),
+            "no loaded profiles allow Anthropic"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn probes(pi: Result<String, String>, data_dir: Result<String, String>) -> DoctorProbes {
         DoctorProbes {
             git: Box::new(|| Ok("git version 2.55.0".into())),
@@ -610,6 +692,7 @@ mod tests {
             github_token_configured: false,
             provider_keys: vec!["OPENROUTER_API_KEY".into()],
             empty_provider_keys: vec![],
+            app_agent_host: Box::new(|| Ok("no loaded profiles allow Anthropic".into())),
             port: Box::new(|| PortStatus::LuunaRunning(4242)),
             agent_sandbox: Box::new(|| Ok("agents run in the OS sandbox (bubblewrap)".into())),
             components: Box::new(|| Err("native components unavailable".into())),

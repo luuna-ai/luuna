@@ -20,6 +20,7 @@ async fn the_doctor_route_needs_the_token_and_reports_presence_without_values() 
     // test binary runs no other test, so the variables affect nothing else.
     std::env::set_var("OPENROUTER_API_KEY", PROVIDER_VALUE);
     std::env::set_var("ANTHROPIC_API_KEY", "");
+    std::env::remove_var("LUUNA_PI_ANTHROPIC_API_KEY");
     let root: PathBuf =
         std::env::temp_dir().join(format!("luuna-doctor-test-{}", uuid::Uuid::new_v4()));
     let state = AppState::open(RuntimeConfig {
@@ -34,6 +35,8 @@ async fn the_doctor_route_needs_the_token_and_reports_presence_without_values() 
     })
     .unwrap()
     .with_listen_port(43121);
+    let paths = luuna_agent::paths::AgentPaths::new(&root);
+    paths.prepare().unwrap();
     let app = router(state.clone());
 
     let anonymous = app
@@ -74,6 +77,7 @@ async fn the_doctor_route_needs_the_token_and_reports_presence_without_values() 
             "node",
             "pi",
             "data_dir",
+            "app-agent-host",
             "database",
             "api_token",
             "github_token",
@@ -93,6 +97,16 @@ async fn the_doctor_route_needs_the_token_and_reports_presence_without_values() 
         assert!(["ok", "warning", "missing"].contains(&item["status"].as_str().unwrap()));
         assert!(item["required"].is_boolean());
     }
+    // Deterministic diagnostic snapshot: no paths or credential values.
+    assert_eq!(
+        by_name("app-agent-host"),
+        &serde_json::json!({
+            "name": "app-agent-host",
+            "required": false,
+            "status": "warning",
+            "detail": "profiles daily-workspace, daily-workspace-sentinel allow Anthropic but this runtime has no usable Anthropic key; run `lu auth set ANTHROPIC_API_KEY` and restart the runtime"
+        })
+    );
     assert_eq!(by_name("git")["status"], "ok");
     assert_eq!(by_name("git")["required"], true);
     assert_eq!(by_name("api_token")["status"], "ok");

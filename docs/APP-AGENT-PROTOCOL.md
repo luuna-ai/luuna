@@ -13,6 +13,27 @@ The contract includes the amendments of 2026-12-05 (A1 to A10, made after an ind
 - Transcripts at rest are sealed with a key only the app holds.
 - Opt-in only. Daily Workspace's Swift loop stays the default engine.
 
+## Credential diagnostics and remediation
+
+`lu doctor` includes an advisory `app-agent-host` item. It checks successfully loaded
+profiles in the reporting runtime's own data directory and warns when any allows
+Anthropic but that runtime's environment has no usable Anthropic key. Other
+providers, including OpenAI OAuth, do not satisfy that requirement. Invalid profiles
+are not treated as loaded permissions.
+
+`lu agent profiles` remains an offline inspection command. Structural `valid` is
+independent of `credentials`, which lists each allowed provider with a boolean
+`present` and `source: "credential_chain"`. Text output labels the same evidence.
+These observations describe the CLI's current credential chain, **not** an
+already-running host; host readiness is unknown here. Only presence is shown,
+never credential values. Provider lookup uses the nonblank `LUUNA_PI_` alias
+before the nonblank canonical variable.
+
+For a missing Anthropic key, run `lu auth set ANTHROPIC_API_KEY` and restart the
+runtime. Saving a key does not update an already-running host. A missing-key turn
+still fails with `provider_error` before any provider request and includes this
+remedy; it does not prevent unrelated providers from running.
+
 ## Transport
 
 - A Unix domain socket at `<LUUNA_DATA_DIR>/agent/agent.sock` (directory mode 0700, socket 0600). The path is also printed by `lu agent socket --json` → `{"socket": "<abs path>"}`.
