@@ -275,7 +275,8 @@ async fn a_missing_key_fails_without_a_request() {
     let (provider, url) = Provider::start(vec![]).await;
     let error = engine(&url, None).send(&request()).await.unwrap_err();
     assert_eq!(error.code, Code::ProviderError);
-    assert!(error.message.contains("ANTHROPIC_API_KEY"));
+    assert!(error.message.contains("lu auth set ANTHROPIC_API_KEY"));
+    assert!(error.message.contains("restart the runtime"));
     assert!(provider.requests.lock().unwrap().is_empty());
 }
 
@@ -525,6 +526,30 @@ async fn a_provider_must_be_allowed_and_match_the_model() {
     request.model = "deepseek/deepseek-v4-flash".into();
     request.provider = Some("openrouter".into());
     host.open(&mut session, request).unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_key_turn_names_the_remedy_without_a_request() {
+    let (provider, url) = Provider::start(vec![]).await;
+    let fixture = Fixture::new("test-app");
+    let host = Host::with_engines(
+        fixture.paths.clone(),
+        vec![Arc::new(engine(&url, None))],
+        None,
+    )
+    .unwrap();
+    let (mut session, mut events) = hello(&host, &fixture.token, &KEY);
+    let (reply, _) = host.open(&mut session, open_request(None, &[])).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(&reply).unwrap()["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    submit(&host, &session, &id, "r1", "q");
+    let failed = until(&mut events, "turn_failed").await.pop().unwrap();
+    assert_eq!(failed["code"], "provider_error", "{failed}");
+    assert!(failed.to_string().contains("lu auth set ANTHROPIC_API_KEY"));
+    assert!(failed.to_string().contains("restart the runtime"));
+    assert!(provider.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

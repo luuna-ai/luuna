@@ -468,7 +468,8 @@ impl MessagesEngine {
         let label = self.provider.label();
         let key = self.api_key.as_deref().ok_or_else(|| {
             Failure::Final(format!(
-                "no {label} API key is configured for the runtime ({})",
+                "no {label} API key is configured for the runtime ({}); run `lu auth set {}` and restart the runtime",
+                self.provider.key_variables()[1],
                 self.provider.key_variables()[1]
             ))
         })?;
