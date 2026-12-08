@@ -522,7 +522,7 @@ impl MessagesEngine {
         let retry = retryable_status(status)
             && should != Some(false)
             && !(status == 429 && advice.is_none())
-            && !advice.is_some_and(|wait| wait > self.policy.max_retry_after);
+            && advice.is_none_or(|wait| wait <= self.policy.max_retry_after);
         if retry {
             Err(Failure::Retry(message, advice))
         } else {
