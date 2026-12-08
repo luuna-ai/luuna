@@ -27,6 +27,7 @@ pub(crate) fn latest(connection: &Connection, project_id: &str) -> Result<Option
 }
 
 /// How a revision changes the setting.
+#[allow(clippy::large_enum_variant)] // one short-lived value per write
 enum Change {
     /// Replace or clear it, when `expected_revision` is current.
     Set {

@@ -288,7 +288,7 @@ pub(crate) async fn implement_graph(
         if active.contains_key(&run.id) {
             return Err(conflict("this workflow already has active work"));
         }
-        if active.len() >= 4 {
+        if active.len() >= crate::active_run_limit() {
             return Err(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
                 "four runs are already active".into(),

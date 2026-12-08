@@ -732,6 +732,20 @@ impl AppState {
     }
 }
 
+/// The runtime-wide cap on active runs (workflows, scoutings, baselines,
+/// explorations): `LUUNA_MAX_ACTIVE_RUNS`, default 4, at least 1. A liquid
+/// limit until it moves into the runtime settings (ticket e0251778).
+pub(crate) fn active_run_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("LUUNA_MAX_ACTIVE_RUNS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(4)
+            .max(1)
+    })
+}
+
 pub fn router(state: AppState) -> Router {
     writer::autopilot::resume_on_start(&state);
     steward::resume_on_start(&state);
@@ -1404,7 +1418,7 @@ async fn start_run(
     let (tx, rx) = watch::channel(false);
     let mut active = state.active.lock().map_err(internal)?;
     // The four slots are shared by demo runs, baselines, writers and validations.
-    if active.len() >= 4 {
+    if active.len() >= crate::active_run_limit() {
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "four runs are already active".into(),
