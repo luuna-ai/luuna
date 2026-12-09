@@ -92,6 +92,49 @@ async fn startup_resolves_persisted_defaults_and_health_uses_runtime_not_caller(
     assert!(status.contains("restart"));
 }
 
+#[test]
+fn startup_resolves_each_default_independently_and_blank_environment_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime.json");
+    fs::write(
+        &path,
+        r#"{"provider":" saved-provider ","model":" saved-model "}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    for (provider, model, expected_provider, expected_model) in [
+        (None, None, Some("saved-provider"), Some("saved-model")),
+        (
+            Some(" env-provider "),
+            None,
+            Some("env-provider"),
+            Some("saved-model"),
+        ),
+        (
+            None,
+            Some(" env-model "),
+            Some("saved-provider"),
+            Some("env-model"),
+        ),
+        (Some("  "), None, None, Some("saved-model")),
+        (None, Some(""), Some("saved-provider"), None),
+    ] {
+        let base = environment(Some(dir.path().into()));
+        let settings = ServiceSettings::from_env(|name| match name {
+            "LUUNA_PI_PROVIDER" => provider.map(OsString::from),
+            "LUUNA_PI_MODEL" => model.map(OsString::from),
+            _ => base(name),
+        })
+        .unwrap();
+        assert_eq!(settings.runtime.provider.as_deref(), expected_provider);
+        assert_eq!(settings.runtime.model.as_deref(), expected_model);
+    }
+}
+
 /// The variable lookup of a service whose only settings are `value` for the
 /// data folder (`None` leaves it unset) and the API token.
 fn environment(value: Option<OsString>) -> impl Fn(&str) -> Option<OsString> {
@@ -428,7 +471,7 @@ mod binary {
 
     /// The service on `LUUNA_DATA_DIR=rel` in `cwd`, stopped again before this
     /// returns. The data folder is complete once the listening line is shown.
-    fn run_service_and_stop(cwd: &Path, home: &Path) {
+    fn run_service_and_stop(cwd: &Path, home: &Path) -> serde_json::Value {
         let mut child = Command::new(BINARY)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -461,6 +504,19 @@ mod binary {
         let result = address.map(|address| {
             assert!(cwd.join("rel/luuna.sqlite3").exists());
             assert!(cwd.join("rel/runtime.lock").exists());
+            let mut health_stream = TcpStream::connect(&address).unwrap();
+            health_stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            write!(
+                health_stream,
+                "GET /health HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut health = String::new();
+            health_stream.read_to_string(&mut health).unwrap();
+            let body = health.split_once("\r\n\r\n").unwrap().1;
+            let health: serde_json::Value = serde_json::from_str(body).unwrap();
             let mut stream = TcpStream::connect(&address).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(30)))
@@ -472,12 +528,54 @@ mod binary {
             .unwrap();
             let mut response = Vec::new();
             let _ = stream.read_to_end(&mut response);
+            health
         });
         if result.is_err() {
             let _ = child.kill();
         }
         let _ = child.wait();
-        result.expect("the runtime reports its loopback address");
+        result.expect("the runtime reports its loopback address")
+    }
+
+    #[test]
+    fn direct_startup_reads_defaults_from_its_resolved_data_directory() {
+        for defaults in [
+            None,
+            Some(r#"{"provider":"saved-provider"}"#),
+            Some(r#"{"model":"saved-model"}"#),
+            Some(r#"{"provider":" saved-provider ","model":" saved-model "}"#),
+        ] {
+            let cwd = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            if let Some(defaults) = defaults {
+                let data = cwd.path().join("rel");
+                std::fs::create_dir(&data).unwrap();
+                let path = data.join("runtime.json");
+                std::fs::write(&path, defaults).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            // The child has a cleared environment: neither provider/model variable
+            // nor a launcher or client settings can supply these defaults.
+            let health = run_service_and_stop(cwd.path(), home.path());
+            let status = health["status"].as_str().unwrap();
+            if defaults.is_some_and(|value| value.contains("provider") && value.contains("model")) {
+                assert_eq!(status, "ok");
+            } else {
+                assert_ne!(status, "ok");
+                for guidance in [
+                    "no default provider/model",
+                    "runtime.json",
+                    "LUUNA_DATA_DIR",
+                    "LUUNA_PI_PROVIDER",
+                    "LUUNA_PI_MODEL",
+                    "restart",
+                    "per request",
+                ] {
+                    assert!(status.contains(guidance), "{status}");
+                }
+            }
+        }
     }
 
     #[test]

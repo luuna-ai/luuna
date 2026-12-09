@@ -1,9 +1,10 @@
 //! A project's standing approval policy (ADR 0103): a hashed, versioned
 //! record only a person writes, and the pure rules the runtime judges a plan
-//! revision against. Matching here is deliberately conservative: a writer
-//! path is a prefix that may hold any file, so a rule that cannot be shown to
-//! hold fails and a person approves instead.
-use crate::{hash_value, DomainError};
+//! revision against. Writer scopes follow [`crate::scope_is_directory`]:
+//! exact-file entries reach only themselves; directory entries may hold any
+//! descendant. Directory coverage remains conservative: a rule that cannot be
+//! shown to hold fails and a person approves instead.
+use crate::{hash_value, scope_is_directory, DomainError};
 use serde::{Deserialize, Serialize};
 
 pub const APPROVAL_POLICY_SCHEMA: &str = "luuna-approval-policy/1";
@@ -282,9 +283,13 @@ pub fn glob_matches(glob: &str, path: &str) -> bool {
     full(&segments(glob), &segments(path))
 }
 
-/// Whether `glob` matches everything a writer may touch under `prefix`: the
-/// prefix itself and every descendant, so it must end in `**` past it.
+/// Whether `glob` matches everything a writer may touch in a scope entry.
+/// Exact-file entries need only an exact glob match; directories need coverage
+/// of the entry itself and every descendant (conservatively probed below).
 pub fn glob_covers(glob: &str, prefix: &str) -> bool {
+    if !scope_is_directory(prefix) {
+        return glob_matches(glob, prefix);
+    }
     let probe = |extra: &[&str]| {
         let mut path = segments(prefix);
         path.extend_from_slice(extra);
@@ -293,11 +298,11 @@ pub fn glob_covers(glob: &str, prefix: &str) -> bool {
     probe(&[]) && probe(&["\u{1}"]) && probe(&["\u{1}", "\u{1}", "\u{1}"])
 }
 
-/// Whether a writer limited to `prefix` could touch a file `glob` matches,
-/// judged from the prefix and the files that exist under it: the glob
-/// matches the prefix or one of its ancestors, one of `existing` (paths under
-/// the prefix), or names a fixed location inside the prefix. The whole
-/// repository (`.`) touches every glob.
+/// Whether a writer limited to a scope entry could touch a file `glob`
+/// matches. Exact-file entries test only the entry and its ancestors (retaining
+/// forbidden-ancestor protections). Directory entries also test `existing`
+/// paths under the entry and fixed glob locations inside it. The whole
+/// repository (`.`) touches every glob. Entry types never depend on existence.
 pub fn glob_touches(glob: &str, prefix: &str, existing: &[String]) -> bool {
     let pattern = segments(glob);
     let path = segments(prefix);
@@ -306,6 +311,11 @@ pub fn glob_touches(glob: &str, prefix: &str, existing: &[String]) -> bool {
     }
     if (1..=path.len()).any(|n| full(&pattern, &path[..n])) {
         return true;
+    }
+    // An exact-file scope cannot reach descendants, even if the filesystem
+    // happens to contain a directory with that name. Keep ancestor protections.
+    if !scope_is_directory(prefix) {
+        return false;
     }
     if existing.iter().any(|file| glob_matches(glob, file)) {
         return true;
@@ -332,6 +342,24 @@ mod tests {
         assert!(!glob_matches("src/*.rs", "src/a/b.rs"));
         assert!(glob_matches("src/*.rs", "src/b.rs"));
         assert!(glob_matches("**/.env.*", "app/.env.local"));
+    }
+
+    #[test]
+    fn file_coverage_matches_writer_authority() {
+        assert!(glob_covers("README.md", "README.md"));
+        for outside in ["README.md/anything", "README.md.backup", "other.md", "."] {
+            assert!(!glob_covers("README.md", outside), "{outside}");
+        }
+        assert!(glob_covers("src/*.rs", "src/new.rs"));
+        assert!(!glob_covers("src/*.rs", "src"));
+        assert!(!glob_touches("README.md/**/secret", "README.md", &[]));
+        assert!(!glob_touches(
+            "**/secret",
+            "README.md",
+            &["README.md/secret".into()]
+        ));
+        assert!(glob_touches("README.md", "README.md", &[]));
+        assert!(glob_touches("src", "src/main.rs", &[]));
     }
 
     #[test]

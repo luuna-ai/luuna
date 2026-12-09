@@ -390,6 +390,98 @@ async fn an_approved_plan_reaches_an_open_pull_request_and_a_second_workflow_que
 }
 
 #[tokio::test]
+async fn a_restart_preserves_hands_off_while_implementation_is_queued() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    let id = harness.approve_hands_off("write_in_scope").await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+
+    harness.restart().await;
+    let record = harness.published(&id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    let events = harness.events(&id).await;
+    assert!(events.iter().any(|e| e == "workflow.hands_off_resumed"));
+    assert!(!events.iter().any(|e| e == "workflow.hands_off_stopped"));
+    assert_eq!(
+        harness.payloads(&id, "publication.requested").await.len(),
+        1
+    );
+    assert_no_merge_requests(&harness.fake);
+}
+
+async fn queued_publication(restart: bool) {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    let slow = format!("import time; time.sleep(1); {PASSING}");
+    harness.register(repo.path(), vec![check(&slow)]).await;
+    let id = harness.approve_hands_off("write_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    harness.wait_for_event(&id, "publication.pending").await;
+    let pending = harness.payloads(&id, "publication.pending").await;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("active writer"));
+    let hash = pending[0]["candidate_hash"].clone();
+    let (status, body) = harness
+        .request("GET", &format!("/api/v1/runs/{id}/publication"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("not published yet"));
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert_eq!(harness.payloads(&id, "publication.pending").await.len(), 1);
+    assert!(!harness
+        .events(&id)
+        .await
+        .iter()
+        .any(|e| e == "workflow.hands_off_stopped"));
+    if restart {
+        harness.restart().await;
+    }
+    let record = harness.published(&id).await;
+    assert_eq!(record["candidate_hash"], hash);
+    assert_eq!(harness.payloads(&id, "publication.pending").await.len(), 1);
+    assert_eq!(
+        harness.payloads(&id, "publication.requested").await.len(),
+        1
+    );
+    let (_, candidate) = harness
+        .request("GET", &format!("/api/v1/runs/{id}/candidate"), None)
+        .await;
+    let commit = candidate["evidence"]["candidate"]["repository_commits"]["app"]
+        .as_str()
+        .unwrap();
+    let branch = record["repositories"]["app"]["branch"].as_str().unwrap();
+    assert_eq!(
+        git(
+            repo.path(),
+            &["--git-dir", &bare_path(repo.path()), "rev-parse", branch]
+        ),
+        commit
+    );
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn reviewed_publication_waits_for_the_writer_without_another_command() {
+    queued_publication(false).await;
+}
+
+#[tokio::test]
+async fn reviewed_pending_publication_resumes_after_restart() {
+    queued_publication(true).await;
+}
+
+#[tokio::test]
 async fn a_restart_during_validation_resumes_it_and_still_publishes() {
     let mut harness = Harness::new().await;
     let repo = Repo::new();
