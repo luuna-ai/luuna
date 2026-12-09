@@ -1192,9 +1192,44 @@ pub(crate) async fn adopt(
         .map_err(storage_error)
 }
 
+/// Check the raw project store, not `list`: Missions' reader collapses duplicate
+/// ids, including closed and already-bound records excluded from adoption.
+/// This is only a batch preflight; the Missions lossless-write guards remain
+/// authoritative for every write, including malformed records and field values.
+fn refuse_duplicate_adoption(state: &AppState, project: &str) -> Result<(), ApiError> {
+    let workspace = integrations::workspace(state, project)?;
+    integrations::require_store(&workspace, "missions")?;
+    let path = workspace.path().join(".luuna/missions/issues.jsonl");
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(unavailable()),
+    };
+    let mut first_lines = std::collections::HashMap::new();
+    for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(id) = record["id"].as_str() else {
+            continue;
+        };
+        if let Some(first) = first_lines.insert(id.to_owned(), index + 1) {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "Missions refused the request: Refusing to adopt issues: lines {first} and {} of issues.jsonl both hold the ticket {id:?}. Run `lu tickets doctor --fix` to keep the newest copy of each ticket. Nothing was written.",
+                    index + 1
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Every open or in-progress issue no ticket holds yet, adopted one by one;
 /// one issue's refusal is reported with its reason and the others go on.
 async fn adopt_open(state: &AppState, project: &str) -> Result<Value, ApiError> {
+    refuse_duplicate_adoption(state, project)?;
     let mut adopted = Vec::new();
     let mut failed = Vec::new();
     for issue in query_issues(state, project, vec!["list".into()]).await? {
@@ -1594,6 +1629,184 @@ mod tests {
             state.store.lock().unwrap().tickets(project).unwrap().len(),
             3
         );
+    }
+
+    /// One union-merge duplicate refuses the public batch before any ticket or
+    /// delivery reservation, even when that record would not be a candidate.
+    #[tokio::test]
+    async fn adopt_all_refuses_duplicates_before_writing() {
+        for excluded in ["open", "closed", "bound"] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = AppState::open(config(directory.path()))
+                .unwrap()
+                .without_components();
+            register(&state);
+            let project = "missions-fixture";
+            state
+                .store
+                .lock()
+                .unwrap()
+                .begin_component_enable(project)
+                .unwrap();
+            call(&state, project, &["init".into()]).await.unwrap();
+            state
+                .store
+                .lock()
+                .unwrap()
+                .finish_component_enable(project)
+                .unwrap();
+            let mut ids = Vec::new();
+            for title in ["First candidate", "Second candidate", "Duplicate"] {
+                let issue = call(
+                    &state,
+                    project,
+                    &["create".into(), format!("--title={title}")],
+                )
+                .await
+                .unwrap();
+                ids.push(issue["id"].as_str().unwrap().to_owned());
+            }
+            let duplicate = &ids[2];
+            match excluded {
+                "closed" => {
+                    call(&state, project, &["close".into(), duplicate.clone()])
+                        .await
+                        .unwrap();
+                }
+                "bound" => {
+                    call(
+                        &state,
+                        project,
+                        &[
+                            "update".into(),
+                            duplicate.clone(),
+                            format!("--set-labels={}", marker_for("another-ticket")),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                }
+                _ => {}
+            }
+            let path = integrations::workspace(&state, project)
+                .unwrap()
+                .path()
+                .join(".luuna/missions/issues.jsonl");
+            let healthy = std::fs::read(&path).unwrap();
+            let row = healthy
+                .split(|byte| *byte == b'\n')
+                .find(|line| {
+                    serde_json::from_slice::<Value>(line)
+                        .is_ok_and(|record| record["id"].as_str() == Some(duplicate.as_str()))
+                })
+                .unwrap();
+            let mut duplicated = healthy.clone();
+            duplicated.extend_from_slice(row);
+            duplicated.push(b'\n');
+            std::fs::write(&path, &duplicated).unwrap();
+
+            let error = adopt_issues(
+                State(state.clone()),
+                Path(project.into()),
+                axum::Json(AdoptIssues {
+                    issue_id: None,
+                    all: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(error.1.matches(duplicate).count(), 1, "{}", error.1);
+            assert!(error.1.contains("lu tickets doctor --fix"), "{}", error.1);
+            assert_eq!(std::fs::read(&path).unwrap(), duplicated);
+            {
+                let store = state.store.lock().unwrap();
+                assert!(store.tickets(project).unwrap().is_empty());
+                for id in &ids {
+                    assert!(store
+                        .missions_binding(&adopted_ticket_id(project, id))
+                        .unwrap()
+                        .is_none());
+                }
+                assert!(store
+                    .uncertain_component_operations(project)
+                    .unwrap()
+                    .is_empty());
+            }
+
+            // Repair this isolated fixture by removing the identical extra row.
+            // Doctor is a user command, not a managed runtime Missions call.
+            std::fs::write(&path, &healthy).unwrap();
+            let count = if excluded == "open" { 3 } else { 2 };
+            for _ in 0..2 {
+                let response = adopt_issues(
+                    State(state.clone()),
+                    Path(project.into()),
+                    axum::Json(AdoptIssues {
+                        issue_id: None,
+                        all: true,
+                    }),
+                )
+                .await
+                .unwrap()
+                .0;
+                assert_eq!(response["adopted"].as_array().unwrap().len(), count);
+                assert_eq!(response["failed"], json!([]));
+                let store = state.store.lock().unwrap();
+                assert_eq!(store.tickets(project).unwrap().len(), count);
+                for id in &ids[..count] {
+                    assert_eq!(
+                        store
+                            .missions_binding(&adopted_ticket_id(project, id))
+                            .unwrap()
+                            .unwrap()
+                            .source_id
+                            .as_deref(),
+                        Some(id.as_str())
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn adopt_all_keeps_issue_local_failures_independent() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(directory.path()))
+            .unwrap()
+            .without_components();
+        register(&state);
+        let project = "missions-fixture";
+        state
+            .store
+            .lock()
+            .unwrap()
+            .begin_component_enable(project)
+            .unwrap();
+        call(&state, project, &["init".into()]).await.unwrap();
+        state
+            .store
+            .lock()
+            .unwrap()
+            .finish_component_enable(project)
+            .unwrap();
+        for title in ["Eligible".to_owned(), "x".repeat(201)] {
+            call(
+                &state,
+                project,
+                &["create".into(), format!("--title={title}")],
+            )
+            .await
+            .unwrap();
+        }
+        let summary = adopt_open(&state, project).await.unwrap();
+        assert_eq!(summary["adopted"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["adopted"][0]["title"], "Eligible");
+        assert_eq!(summary["failed"].as_array().unwrap().len(), 1);
+        assert!(summary["failed"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be a runtime ticket"));
     }
 
     /// A create Missions refused (it wrote nothing) is not left "started":
