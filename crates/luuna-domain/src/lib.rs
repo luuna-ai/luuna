@@ -169,7 +169,8 @@ pub enum Operation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Repository ID to explicit relative path prefixes. `.` means the repository.
+    /// Repository ID to canonical scope entries; see [`scope_is_directory`].
+    /// `.` means the whole repository.
     pub repositories: BTreeMap<String, Vec<String>>,
     pub operations: Vec<Operation>,
 }
@@ -1311,12 +1312,31 @@ pub fn is_repository_metadata(component: &str) -> bool {
     let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     name == ".git" || name == "git~1"
 }
+/// Deterministic scope syntax, independent of filesystem existence or type:
+/// `.` is the repository; a final component with a dot after its first
+/// character is an exact-file entry (e.g. `README.md`, `src/main.rs`). All
+/// other entries are directory scopes (e.g. `src`, `.github`, `docs/api`).
+/// Thus extensionless files must use a directory scope, and dotted directory
+/// names cannot grant descendants. No trailing slash or filesystem inference
+/// changes this contract. Policy coverage and the Pi guard use the same rule.
+pub fn scope_is_directory(entry: &str) -> bool {
+    entry == "."
+        || !entry
+            .rsplit('/')
+            .next()
+            .unwrap_or(entry)
+            .chars()
+            .skip(1)
+            .any(|c| c == '.')
+}
+
 pub(crate) fn path_within(path: &str, prefix: &str) -> bool {
     prefix == "."
         || path == prefix
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|p| p.starts_with('/'))
+        || (scope_is_directory(prefix)
+            && path
+                .strip_prefix(prefix)
+                .is_some_and(|p| p.starts_with('/')))
 }
 /// Whether `value` is an exact Git object identity (40 or 64 lowercase hex digits).
 pub fn is_commit_id(value: &str) -> bool {
@@ -1358,6 +1378,45 @@ mod tests {
     fn plan() -> PlanRevision {
         serde_json::from_str(include_str!("../../../fixtures/domain/plan.valid.json")).unwrap()
     }
+    #[test]
+    fn scope_entries_distinguish_files_directories_and_root() {
+        for file in ["README.md", "src/main.rs", "new/absent.txt"] {
+            assert!(!scope_is_directory(file));
+            assert!(path_within(file, file));
+            assert!(!path_within(&format!("{file}/anything"), file));
+            assert!(!path_within(&format!("{file}.backup"), file));
+        }
+        for directory in ["src", ".github", "docs/api"] {
+            assert!(scope_is_directory(directory));
+            assert!(path_within(directory, directory));
+            assert!(path_within(
+                &format!("{directory}/nested/file.rs"),
+                directory
+            ));
+            assert!(!path_within(
+                &format!("{directory}-other/file.rs"),
+                directory
+            ));
+        }
+        assert!(path_within("README.md", "."));
+        assert!(path_within("src/nested/file.rs", "."));
+        assert!(!path_within(".", "README.md"));
+    }
+
+    #[test]
+    fn plan_file_permission_does_not_grant_descendant_tasks() {
+        let mut exact = plan();
+        for paths in exact.permissions.repositories.values_mut() {
+            *paths = vec!["README.md".into()];
+        }
+        for task in &mut exact.tasks {
+            task.paths = vec!["README.md".into()];
+        }
+        exact.clone().seal().unwrap();
+        exact.tasks[0].paths = vec!["README.md/anything".into()];
+        assert!(exact.seal().is_err());
+    }
+
     #[test]
     fn plan_purpose_is_hashed_only_when_it_is_not_the_feature_default() {
         // The fixture predates the purpose: its bytes and hash are unchanged.
