@@ -11,7 +11,9 @@
 //! implemented, a pending or interrupted candidate is validated again in a new
 //! generation, and a reviewed candidate is published under its stable
 //! idempotency key. An approved workflow whose repository writer slot is busy
-//! waits for it (`workflow.queued`) instead of being refused.
+//! waits for it (`workflow.queued`) instead of being refused. A reviewed
+//! candidate waiting to publish records a candidate-bound `publication.pending`
+//! event; publication.requested or publication.pending_cleared supersedes it.
 use crate::{candidates::CandidateRequest, writer::Implement, AppState};
 use axum::{extract::Path, extract::State, http::StatusCode, Json};
 use luuna_domain::{CandidateStatus, RunState};
@@ -24,6 +26,8 @@ use std::{
 
 pub(crate) const HANDS_OFF_EVENT: &str = "workflow.hands_off";
 const QUEUED_EVENT: &str = "workflow.queued";
+const PUBLICATION_PENDING: &str = "publication.pending";
+const PUBLICATION_PENDING_CLEARED: &str = "publication.pending_cleared";
 const STOPPED_EVENT: &str = "workflow.hands_off_stopped";
 const RESUMED_EVENT: &str = "workflow.hands_off_resumed";
 const TICK: Duration = Duration::from_millis(200);
@@ -196,10 +200,22 @@ impl Driver {
             if self.state.shutting_down() {
                 return;
             }
-            match self.step().await {
+            let step = self.step().await;
+            // Route handlers can be interrupted by shutdown while awaited (for
+            // example, implementation admission can be refused as the runtime
+            // drains). That is not a durable decision to disable hands-off:
+            // leave its intent, including queued publication, for startup recovery.
+            if self.state.shutting_down() {
+                return;
+            }
+            match step {
                 Step::Wait => tokio::time::sleep(TICK).await,
-                Step::Stop(None) => return,
+                Step::Stop(None) => {
+                    self.clear_publication_pending("publication started or workflow stopped");
+                    return;
+                }
                 Step::Stop(Some(reason)) => {
+                    self.clear_publication_pending(&reason);
                     self.event(STOPPED_EVENT, json!({"reason": reason}));
                     return;
                 }
@@ -210,6 +226,22 @@ impl Driver {
     fn event(&self, kind: &str, payload: Value) {
         if let Ok(mut store) = self.state.store.lock() {
             let _ = store.append_event(&self.run_id, kind, payload);
+        }
+    }
+
+    // Read the durable event history rather than a process-local flag: polling
+    // and restart must not emit another pending indication for this candidate.
+    fn pending_publication(&self) -> Option<String> {
+        let store = self.state.store.lock().ok()?;
+        pending_publication(&store, &self.run_id)
+    }
+
+    fn clear_publication_pending(&self, reason: &str) {
+        if let Some(hash) = self.pending_publication() {
+            self.event(
+                PUBLICATION_PENDING_CLEARED,
+                json!({"candidate_hash": hash, "reason": reason}),
+            );
         }
     }
 
@@ -232,6 +264,23 @@ impl Driver {
         let Some((run, candidate, manifest)) = observed else {
             return Step::Stop(Some("the workflow record cannot be read".into()));
         };
+        if let Some(hash) = self.pending_publication() {
+            if candidate.as_ref().map(|e| &e.candidate.hash) != Some(&hash) {
+                return Step::Stop(Some(
+                    "publication candidate changed while queued; inspect the new candidate and its approval before publishing".into(),
+                ));
+            }
+        }
+        if self
+            .state
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| settings_of(&store, &self.run_id))
+            .is_none()
+        {
+            return Step::Stop(None);
+        }
         if self.active() {
             return Step::Wait;
         }
@@ -372,24 +421,57 @@ impl Driver {
             .lock()
             .ok()
             .and_then(|store| store.get_publication(&self.run_id, &hash).ok().flatten());
-        if let Some(existing) = existing {
-            if existing.idempotency_key != request.idempotency_key {
-                // Someone published this candidate already; nothing is left to drive.
+        let result = if let Some(existing) = existing {
+            if existing.complete()
+                && matches!(
+                    existing.publication_state,
+                    luuna_domain::PublicationState::PrOpen
+                        | luuna_domain::PublicationState::Integrated
+                )
+            {
                 return Step::Stop(None);
             }
-        }
-        match crate::publication::publish(
-            State(self.state.clone()),
-            Path(self.run_id.clone()),
-            Json(request),
-        )
-        .await
-        {
+            // Another client (or the previous runtime) already initiated this
+            // candidate. Retry its intent ledger, never create a second record.
+            crate::publication::reconcile(State(self.state.clone()), Path(self.run_id.clone()))
+                .await
+        } else {
+            crate::publication::publish(
+                State(self.state.clone()),
+                Path(self.run_id.clone()),
+                Json(request),
+            )
+            .await
+        };
+        match result {
             Ok(_) => Step::Stop(None),
-            Err(error) if busy(error.0, &error.1) => Step::Wait,
+            Err(error) if busy(error.0, &error.1) => {
+                if self.pending_publication().as_deref() != Some(&hash) {
+                    self.event(
+                        PUBLICATION_PENDING,
+                        json!({"candidate_hash": hash, "reason": error.1,
+                            "next_step": "The runtime will retry publication automatically when the writer slot is free."}),
+                    );
+                }
+                Step::Wait
+            }
             Err(error) => Step::Stop(Some(format!("publication refused: {}", error.1))),
         }
     }
+}
+
+fn pending_publication(store: &luuna_storage::Store, run_id: &str) -> Option<String> {
+    let mut pending = None;
+    for event in store.events_after(run_id, 0).ok()? {
+        match event.event_type.as_str() {
+            PUBLICATION_PENDING => {
+                pending = event.payload["candidate_hash"].as_str().map(str::to_owned);
+            }
+            PUBLICATION_PENDING_CLEARED | STOPPED_EVENT | "publication.requested" => pending = None,
+            _ => {}
+        }
+    }
+    pending
 }
 
 /// A refusal that only means "not now": the run or its repository writer slot

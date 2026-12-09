@@ -986,7 +986,11 @@ async fn a_manual_edit_in_one_repositorys_worktree_refuses_the_whole_set_naming_
         assert_eq!(heads.lines().count(), 1, "{id}: {heads}");
     }
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("not published yet"));
     let view = harness.candidate(&run_id).await;
     assert_eq!(view["evidence"]["status"], "failed", "{view}");
     assert_eq!(view["evidence"]["content_drift"], true);

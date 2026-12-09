@@ -481,8 +481,13 @@ async fn publish_is_refused_before_a_passed_review_and_after_a_stale_hash() {
     let repo = Repo::new();
     let (run_id, _ticket) = harness.implemented(repo.path()).await;
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("POST /publish"));
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("not published yet"));
+    let (missing_status, _) = harness.publication("unknown-run").await;
+    assert_eq!(missing_status, StatusCode::NOT_FOUND);
     let pending = harness.candidate(&run_id).await;
     let hash = pending["evidence"]["candidate"]["hash"].clone();
     let (status, refused) = harness.publish(&run_id, &hash, "key-1").await;
@@ -994,7 +999,7 @@ async fn a_newer_plan_revision_supersedes_the_reviewed_candidates_authorization(
     assert_eq!(harness.requests("GET", "/pulls"), 0);
     assert!(remote_branch(repo.path(), "luuna").is_none());
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let events = event_types(&harness.events(&run_id).await);
     assert!(
         !events
@@ -1083,7 +1088,7 @@ async fn manual_worktree_changes_after_the_review_invalidate_the_candidate_inste
     assert_eq!(harness.requests("GET", "/pulls"), 0);
     assert!(remote_branch(repo.path(), "luuna").is_none());
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
     // The reviewed evidence is invalidated: the candidate is failed with the
     // drift marked, the run left `reviewed`, and the review is history only.
@@ -1192,7 +1197,7 @@ async fn the_pre_push_policy_refuses_credentials_without_naming_their_values() {
     assert_eq!(harness.requests("GET", "/pulls"), 0);
     assert!(remote_branch(repo.path(), "luuna").is_none());
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let events = harness.events(&run_id).await;
     assert_eq!(refusals(&events), vec!["policy"]);
     let refusal = events
@@ -1699,7 +1704,7 @@ async fn editing_the_ticket_after_the_review_refuses_publication_as_source_chang
     assert_eq!(harness.requests("GET", "/pulls"), 0);
     assert!(remote_branch(repo.path(), "luuna").is_none());
     let (status, body) = harness.publication(&run_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let events = harness.events(&run_id).await;
     assert_eq!(refusals(&events), vec!["source_changed"]);
     let refusal = events
