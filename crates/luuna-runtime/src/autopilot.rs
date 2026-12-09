@@ -200,7 +200,15 @@ impl Driver {
             if self.state.shutting_down() {
                 return;
             }
-            match self.step().await {
+            let step = self.step().await;
+            // Route handlers can be interrupted by shutdown while awaited (for
+            // example, implementation admission can be refused as the runtime
+            // drains). That is not a durable decision to disable hands-off:
+            // leave its intent, including queued publication, for startup recovery.
+            if self.state.shutting_down() {
+                return;
+            }
+            match step {
                 Step::Wait => tokio::time::sleep(TICK).await,
                 Step::Stop(None) => {
                     self.clear_publication_pending("publication started or workflow stopped");

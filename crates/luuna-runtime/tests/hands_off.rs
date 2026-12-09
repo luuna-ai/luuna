@@ -389,6 +389,29 @@ async fn an_approved_plan_reaches_an_open_pull_request_and_a_second_workflow_que
     assert_no_merge_requests(&harness.fake);
 }
 
+#[tokio::test]
+async fn a_restart_preserves_hands_off_while_implementation_is_queued() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    let id = harness.approve_hands_off("write_in_scope").await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+
+    harness.restart().await;
+    let record = harness.published(&id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    let events = harness.events(&id).await;
+    assert!(events.iter().any(|e| e == "workflow.hands_off_resumed"));
+    assert!(!events.iter().any(|e| e == "workflow.hands_off_stopped"));
+    assert_eq!(
+        harness.payloads(&id, "publication.requested").await.len(),
+        1
+    );
+    assert_no_merge_requests(&harness.fake);
+}
+
 async fn queued_publication(restart: bool) {
     let mut harness = Harness::new().await;
     let repo = Repo::new();
