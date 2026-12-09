@@ -515,14 +515,17 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
 
     rules.extend(budget_rules(&plan.budgets, policy));
     rules.push(match &inputs.manifest {
-        Some((hash, repairs)) if *hash == plan.manifest_hash => rule(
-            "max_repairs",
-            *repairs <= policy.max_repairs,
-            format!(
-                "manifest allows {repairs} automatic repairs, policy maximum {}",
-                policy.max_repairs
-            ),
-        ),
+        Some((hash, repairs)) if *hash == plan.manifest_hash => {
+            let repairs = plan.repair_allowance(*repairs);
+            rule(
+                "max_repairs",
+                repairs <= policy.max_repairs,
+                format!(
+                    "plan allows {repairs} repairs, policy maximum {}",
+                    policy.max_repairs
+                ),
+            )
+        }
         _ => rule(
             "max_repairs",
             false,

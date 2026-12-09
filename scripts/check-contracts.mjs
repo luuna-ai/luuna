@@ -54,6 +54,14 @@ for (const [schema, outcomes] of coverage) assert.equal(outcomes.size, 2, `Missi
 // Optional component snapshots preserve legacy fixtures and require reviewable bytes.
 const planValidator = compiled.get('schemas/plan-revision.schema.json');
 const componentPlan = read('fixtures/domain/plan.valid.json');
+// Per-plan repair allowance is optional for legacy hashes and is an unsigned u32.
+for (const value of [0, 5, 4294967295]) {
+  assert.equal(planValidator({ ...componentPlan, max_task_repairs: value }), true, ajv.errorsText(planValidator.errors));
+}
+for (const value of [-1, 1.5, 4294967296, '5', null]) {
+  assert.equal(planValidator({ ...componentPlan, max_task_repairs: value }), false, `Repair allowance accepted ${value}`);
+}
+checks += 8;
 componentPlan.component_context = {
   memory: [{ id: 'mem-fixture', scope: 'project', hash: `sha256:${'1'.repeat(64)}`, content: 'Synthetic selected content', provenance: 'Explicit contract fixture' }],
   prompt: { name: 'guidance', version: 1, hash: `sha256:${'2'.repeat(64)}`, body: 'Synthetic selected guidance' },

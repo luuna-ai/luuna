@@ -345,8 +345,8 @@ async fn register(harness: &Harness, dir: &Path) {
 const FAKE_BLACK: &str = r#"#!/usr/bin/env python3
 import os, sys
 args = sys.argv[1:]
-check = "--check" in args
-files = [a for a in args if not a.startswith("-")]
+check = "--check" in args or "lint" in args
+files = [a for a in args if not a.startswith("-") and a not in ("format", "lint")]
 bad = []
 for name in files:
     with open(name) as f:
@@ -367,18 +367,62 @@ with open("README.md", "w") as f:
 #[cfg(unix)]
 #[tokio::test]
 async fn unformatted_writer_output_is_formatted_in_scope_before_the_candidate_is_recorded() {
+    formatted_candidate(
+        "black",
+        json!(["--check", "src/main.py"]),
+        json!(["src/main.py"]),
+    )
+    .await;
+}
+
+// Synthetic Swift tools exercise the real runtime path without requiring an
+// installed Swift toolchain.
+#[cfg(unix)]
+#[tokio::test]
+async fn swift_candidate_is_formatted_before_recording_without_spending_a_repair() {
+    formatted_candidate(
+        "swift",
+        json!(["format", "lint", "--strict", "src/main.swift"]),
+        json!(["format", "format", "--in-place", "src/main.swift"]),
+    )
+    .await;
+}
+
+#[cfg(unix)]
+async fn formatted_candidate(program: &str, check_args: Value, write_args: Value) {
     use std::os::unix::fs::PermissionsExt;
+    let source = if program == "swift" {
+        "src/main.swift"
+    } else {
+        "src/main.py"
+    };
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-q", "-b", "main"]);
     fs::create_dir_all(repo.path().join("tools")).unwrap();
-    let black = repo.path().join("tools/black");
+    let black = repo.path().join("tools").join(program);
     fs::write(&black, FAKE_BLACK).unwrap();
     fs::set_permissions(&black, fs::Permissions::from_mode(0o755)).unwrap();
+    if program == "swift" {
+        let lint = repo.path().join("tools/swiftlint");
+        fs::write(
+            &lint,
+            r#"#!/usr/bin/env python3
+import sys
+if "--fix" in sys.argv:
+    sys.exit(0)  # Length violations are not autocorrectable.
+if "implemented" in open("src/main.swift").read():
+    print("type_body_length: synthetic non-autocorrectable violation")
+    sys.exit(1)
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&lint, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     git(repo.path(), &["config", "commit.gpgsign", "false"]);
     fs::create_dir_all(repo.path().join("src")).unwrap();
     fs::write(repo.path().join("README.md"), "fixture\n").unwrap();
-    fs::write(repo.path().join("src/main.py"), "print(\"fixture\")\n").unwrap();
+    fs::write(repo.path().join(source), "print(\"fixture\")\n").unwrap();
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-q", "-m", "initial"]);
     git(
@@ -391,16 +435,28 @@ async fn unformatted_writer_output_is_formatted_in_scope_before_the_candidate_is
         ],
     );
     register(&harness, repo.path()).await;
-    let format_check = json!({"id": "format", "executable": "./tools/black",
-        "args": ["--check", "src/main.py"], "required": true, "timeout_seconds": 30,
+    let format_check = json!({"id": "format", "executable": format!("./tools/{program}"),
+        "args": check_args, "required": true, "timeout_seconds": 30,
         "capabilities": ["python"], "cwd": "."});
-    harness
-        .confirm(0, vec![passing_check(), format_check])
-        .await;
+    let mut checks = vec![passing_check(), format_check];
+    if program == "swift" {
+        checks.push(json!({"id": "lint", "executable": "./tools/swiftlint",
+            "args": ["lint", "--strict"], "required": true, "timeout_seconds": 30,
+            "capabilities": ["python"], "cwd": "."}));
+    }
+    harness.confirm(0, checks).await;
     harness.baseline().await;
 
     let (run_id, _) = harness
-        .approved(repo.path(), "write_in_scope", json!({}))
+        .approved(
+            repo.path(),
+            if program == "swift" {
+                "write_swift_in_scope"
+            } else {
+                "write_in_scope"
+            },
+            json!({}),
+        )
         .await;
     assert_eq!(harness.implement(&run_id).await.0, StatusCode::ACCEPTED);
     let settled = harness.settled(&run_id).await;
@@ -415,20 +471,23 @@ async fn unformatted_writer_output_is_formatted_in_scope_before_the_candidate_is
         "{types:?}"
     );
     let formatted = &events[formatted_at.unwrap()]["payload"];
-    assert_eq!(
-        formatted["changed_paths"],
-        json!(["src/main.py"]),
-        "{formatted}"
-    );
+    assert_eq!(formatted["changed_paths"], json!([source]), "{formatted}");
     assert_eq!(
         formatted["reverted_paths"],
         json!(["README.md"]),
         "{formatted}"
     );
     let commands = formatted["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 1, "only the formatter runs: {formatted}");
+    assert_eq!(
+        commands.len(),
+        if program == "swift" { 2 } else { 1 },
+        "only formatters run: {formatted}"
+    );
     assert_eq!(commands[0]["recipe_id"], "format:write");
-    assert_eq!(commands[0]["command"][1], "src/main.py");
+    assert_eq!(
+        commands[0]["command"].as_array().unwrap()[1..],
+        write_args.as_array().unwrap()[..]
+    );
     assert_eq!(commands[0]["result"]["status"], "succeeded");
 
     let commit = events[recorded_at.unwrap()]["payload"]["candidate"]["repository_commits"]["app"]
@@ -441,7 +500,7 @@ async fn unformatted_writer_output_is_formatted_in_scope_before_the_candidate_is
     let worktree = PathBuf::from(leases[0]["path"].as_str().unwrap());
     // The candidate holds the formatted writer change and nothing else.
     assert_eq!(
-        git(&worktree, &["show", &format!("{commit}:src/main.py")]),
+        git(&worktree, &["show", &format!("{commit}:{source}")]),
         "print(\"implemented by the synthetic writer\")"
     );
     assert_eq!(
@@ -449,14 +508,39 @@ async fn unformatted_writer_output_is_formatted_in_scope_before_the_candidate_is
             &worktree,
             &["diff", "--name-only", &format!("{commit}~1"), &commit]
         ),
-        "src/main.py"
+        source
     );
     assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
     // The format check now passes on the candidate without a repair.
-    let status = Command::new(worktree.join("tools/black"))
-        .args(["--check", "src/main.py"])
+    let status = Command::new(worktree.join("tools").join(program))
+        .args(
+            check_args
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap()),
+        )
         .current_dir(&worktree)
         .status()
         .unwrap();
     assert!(status.success());
+    let candidate = harness.candidate(&run_id).await;
+    assert_eq!(candidate["usage"]["attempts"], 1);
+    assert_eq!(candidate["usage"]["repairs"], 0);
+    if program == "swift" {
+        assert_eq!(
+            commands[1]["command"],
+            json!(["./tools/swiftlint", "--fix"])
+        );
+        assert_eq!(commands[1]["result"]["status"], "succeeded");
+        // Successful fixes do not authorize a candidate. Strict SwiftLint
+        // still fails validation and requires a writer change.
+        let hash = &candidate["evidence"]["candidate"]["hash"];
+        let (status, body) = harness.candidate_action(&run_id, "validate", hash).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let judged = harness.candidate_settled(&run_id).await;
+        assert_eq!(judged["evidence"]["status"], "failed", "{judged}");
+        assert_eq!(judged["usage"]["attempts"], 1);
+        assert_eq!(judged["usage"]["repairs"], 0);
+    }
 }

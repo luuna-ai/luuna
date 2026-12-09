@@ -426,6 +426,11 @@ pub struct PlanRevision {
     pub tasks: Vec<PlanTask>,
     pub required_checks: Vec<CheckRecipe>,
     pub budgets: Budgets,
+    /// Per-plan repair allowance, explicitly approved with this plan. When
+    /// absent, the bound manifest's max_task_repairs remains authoritative.
+    /// This never changes standing approval policy or other workflow budgets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_task_repairs: Option<u32>,
     /// Departures from the confirmed repository relationships, each with a
     /// justification (P44). Absence preserves old plan hashes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -476,7 +481,17 @@ pub struct PromptReference {
     pub hash: String,
 }
 
+#[cfg(test)]
+#[path = "repair_allowance_tests.rs"]
+mod repair_allowance_tests;
+
 impl PlanRevision {
+    /// One allowance shared by manual, automatic and CI-failure repair and
+    /// usage reporting. The fallback must come from this plan's bound manifest.
+    pub fn repair_allowance(&self, manifest_allowance: u32) -> u32 {
+        self.max_task_repairs.unwrap_or(manifest_allowance)
+    }
+
     /// luuna-json-v1 recursively sorts object keys, uses JSON integer/string
     /// encoding, preserves array order and Unicode bytes, and omits only `hash`.
     /// Inputs must already be normalized; no lossy path/Unicode normalization.

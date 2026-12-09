@@ -19,6 +19,12 @@
     "project_id"
   ],
   "properties": {
+    "max_task_repairs": {
+      "description": "Exact-plan-approved repair allowance; absent uses the bound manifest. Standing approval policy and other budgets still apply.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
     "schema_version": {
       "const": "0.1"
     },

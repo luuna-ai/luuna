@@ -20,6 +20,8 @@ export interface RunSettings {
   provider: string;
   model: string;
   attempts: string;
+  /** Blank keeps the bound manifest's repair allowance. */
+  maxTaskRepairs?: string;
   timeoutSeconds: string;
   costDollars: string;
   autoRepair: boolean;
@@ -37,6 +39,7 @@ export const DEFAULT_RUN_SETTINGS: RunSettings = {
   provider: "",
   model: "",
   attempts: String(DEFAULT_PLAN_BUDGETS.max_attempts),
+  maxTaskRepairs: "",
   timeoutSeconds: String(DEFAULT_PLAN_BUDGETS.timeout_seconds),
   costDollars: (DEFAULT_PLAN_BUDGETS.cost_usd_micros / 1_000_000).toFixed(2),
   autoRepair: false,

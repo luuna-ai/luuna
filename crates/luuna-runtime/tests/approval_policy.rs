@@ -262,6 +262,51 @@ fn failing(outcome: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn raised_plan_repairs_require_approval_and_cannot_bypass_standing_policy() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), true).await;
+    harness
+        .set_policy(0, with(passing_policy(), "max_attempts", json!(6)))
+        .await;
+    let (ticket, old, _) = harness.plan(&["src"]).await;
+    let (status, opened) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/tickets/{}/plans", ticket["id"].as_str().unwrap()),
+            Some(json!({
+                "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                "budgets": {"max_attempts": 6},
+                "max_task_repairs": 5,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    let plan = &opened["plan"];
+    assert_eq!(plan["max_task_repairs"], 5);
+    assert_ne!(old["hash"], plan["hash"]);
+    let (status, outcome) = harness.by_policy(plan).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(outcome["approved"], false);
+    assert!(failing(&outcome).contains(&"max_repairs".to_owned()));
+    // No policy mutation: only explicit exact-plan human approval authorizes
+    // this larger allowance. It is not an agent's standing-policy change.
+    let (status, approved) = harness.request(
+        "POST",
+        &format!("/api/v1/plans/{}/approvals", plan["id"].as_str().unwrap()),
+        Some(json!({"plan_revision": plan["revision"], "plan_hash": plan["hash"], "approved_by": "Dana Developer"})),
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{approved}");
+    let run_id = opened["run"]["id"].as_str().unwrap();
+    let (status, candidate) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/candidate"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidate}");
+    assert_eq!(candidate["usage"]["max_repairs"], 5);
+    assert_eq!(candidate["usage"]["max_attempts"], 6);
+}
+
+#[tokio::test]
 async fn capacity_deferral_is_not_a_policy_failure_and_retries_without_an_owner() {
     let harness = Harness::new().await;
     let repo = Repo::new();
