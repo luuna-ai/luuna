@@ -63,7 +63,7 @@ test("a recorded reason under the ticket names the refusal instead of a refused 
   expect(paused).toContain("Repair is not available: repair limit reached: 2 of 2 repairs used. Read the findings, then create the next plan revision.");
   expect(paused).not.toContain("repair the candidate or");
   expect(paused).toContain("Earlier revisions: <span>r1 <span class=\"state\" data-tone=\"neutral\">cancelled</span></span>");
-  expect(paused).toContain("budget 2 attempt(s), 600s, $1.00");
+  expect(paused).toContain("budget 2 attempt(s), manifest default repairs, 600s, $1.00");
   const noChange = card(runOf("run-1", "failed"), { evidence: null, active: false, repair_allowed: false, revalidate_allowed: false }, "writer settled without changing any file");
   expect(noChange).toContain("The writer changed nothing. Create the next plan revision with the paths the change needs");
 });

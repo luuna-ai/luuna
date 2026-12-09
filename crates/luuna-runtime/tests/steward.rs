@@ -408,7 +408,7 @@ fn bare_path(dir: &Path) -> String {
 
 #[tokio::test]
 async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
-    let harness = Harness::new().await;
+    let mut harness = Harness::new().await;
     let repo = Repo::new();
     let issue = harness.prepared(repo.path(), &["secrets/**"]).await;
     harness.autonomy(run_setting()).await;
@@ -429,6 +429,113 @@ async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
         let event = events.iter().find(|e| e["type"] == kind).unwrap();
         assert!(event["payload"]["reason"].is_string(), "{event}");
     }
+    // Compare the complete project stream, which also mirrors workflow events,
+    // rather than merely checking that adopt_refused disappeared.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+
+    harness.restart().await;
+    // Startup lifecycle events are allowed; idle ticks after startup are not.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+}
+
+#[tokio::test]
+async fn bound_source_issues_are_idle_input_even_after_restart() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    let issue = harness.prepared(repo.path(), &["secrets/**"]).await;
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let locator = store.tickets("fixture").unwrap().pop().unwrap();
+    drop(store);
+    let (_, source) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/tickets/{}/source", locator.id),
+            None,
+        )
+        .await;
+    let workspace = PathBuf::from(source["workspace"].as_str().unwrap());
+    let components = luuna_components::Components::discover().unwrap();
+    // A foreign envelope is ownership even without a marker or local ticket.
+    let envelope = json!({"luuna_ticket_schema": 1, "ticket_id": "foreign-ticket",
+        "project_id": "fixture", "intent": "Owned elsewhere",
+        "acceptance_criteria": ["none"], "repository_ids": ["app"]});
+    components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "update".into(),
+                issue.clone(),
+                format!("--description={envelope}"),
+            ],
+        )
+        .await
+        .unwrap();
+    // A reserved marker is independently sufficient, without an envelope.
+    components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "create".into(),
+                "--title=Already owned".into(),
+                "--type=bug".into(),
+                format!(
+                    "--labels=jev,{}other-ticket",
+                    luuna_domain::RESERVED_LABEL_PREFIX
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let mut setting = run_setting();
+    setting["max_new_per_day"] = json!(1);
+    harness.autonomy(setting).await;
+    harness.wait_project_event("autonomy.steward_started").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+    assert!(!settled.iter().any(|e| matches!(
+        e["type"].as_str(),
+        Some("autonomy.adopted" | "autonomy.adopt_refused")
+    )));
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    assert_eq!(store.tickets("fixture").unwrap().len(), 1);
+    drop(store);
+    harness.restart().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+
+    // Bound inputs must not consume the adoption budget or hide eligible work.
+    let filed = components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "create".into(),
+                "--title=Unbound eligible issue".into(),
+                "--type=bug".into(),
+                "--labels=jev".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    let adopted = harness.wait_project_event("autonomy.adopted").await;
+    assert_eq!(adopted["payload"]["issue"], filed["id"]);
+    assert!(!harness
+        .project_events()
+        .await
+        .iter()
+        .any(|e| e["type"] == "autonomy.adopt_refused"));
 }
 
 #[tokio::test]
@@ -488,6 +595,304 @@ async fn steward_plan_budgets_use_completed_baseline_durations() {
         assert_eq!(plan["budgets"]["cost_usd_micros"], 5_000_000);
         assert_eq!(plan["budgets"]["max_attempts"], 3);
     }
+}
+
+/// Build a genuinely approved, candidate-bound workflow through the storage
+/// gates. Only the external writer is synthetic: its completed attempt freezes
+/// a candidate, then a transport failure pauses validation without losing it.
+fn paused_workflow(harness: &Harness, repo: &Path, name: &str) -> luuna_domain::PlanRevision {
+    use luuna_domain::{Approval, AttemptState, CandidateSet, RunState, Ticket, TicketSource};
+    use std::collections::BTreeMap;
+
+    let mut store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let ticket = Ticket {
+        schema_version: "0.1".into(),
+        id: format!("{name}-ticket"),
+        project_id: "fixture".into(),
+        revision: 1,
+        source: TicketSource::LuunaSqliteTemporary,
+        title: "Stopped workflow".into(),
+        intent: "Exercise stale repair cleanup.".into(),
+        acceptance_criteria: vec!["The stopped candidate is preserved.".into()],
+        repository_ids: vec!["app".into()],
+        purpose: luuna_domain::TicketPurpose::Feature,
+        ticket_type: Default::default(),
+        priority: luuna_domain::DEFAULT_TICKET_PRIORITY,
+        labels: vec![],
+        status: Default::default(),
+        created_at: "2026-12-06T00:00:00Z".into(),
+        updated_at: "2026-12-06T00:00:00Z".into(),
+    };
+    store
+        .create_ticket(&ticket, &format!("{name}-fixture"))
+        .unwrap();
+    let project = store.get_project("fixture").unwrap().unwrap();
+    let baseline = store.latest_baseline("fixture", "app").unwrap().unwrap();
+    let mut plan: luuna_domain::PlanRevision =
+        serde_json::from_str(include_str!("../../../fixtures/domain/plan.valid.json")).unwrap();
+    plan.id = format!("{name}-plan");
+    plan.project_id = "fixture".into();
+    plan.ticket_id = ticket.id.clone();
+    plan.ticket_revision = ticket.revision;
+    plan.manifest_hash = project.manifest_hash.unwrap();
+    plan.base_commits = BTreeMap::from([("app".into(), git(repo, &["rev-parse", "HEAD"]))]);
+    let plan = plan.seal().unwrap();
+    let run = store
+        .open_plan_workflow(&format!("{name}-workflow"), &plan)
+        .unwrap();
+    let approval = Approval {
+        schema_version: "0.1".into(),
+        id: format!("{name}-approval"),
+        plan_id: plan.id.clone(),
+        plan_revision: plan.revision,
+        plan_hash: plan.hash.clone(),
+        approved_by: "Fixture developer".into(),
+        approved_at: "2026-12-06T00:00:00Z".into(),
+        permissions: plan.permissions.clone(),
+        approver_kind: None,
+        policy_id: None,
+        policy_hash: None,
+        rules: vec![],
+    };
+    let run = store
+        .approve_plan(&run.id, run.revision, &approval)
+        .unwrap();
+    let run = store
+        .begin_implementation(&run.id, run.revision, &baseline.environment_fingerprint)
+        .unwrap();
+    let writer = format!("{name}-writer");
+    store
+        .start_attempt(&writer, &run.id, "implement", 2, json!({}))
+        .unwrap();
+    store
+        .finish_attempt(
+            &writer,
+            AttemptState::Completed,
+            json!({"usage": {"elapsed_seconds": 1, "cost_usd_micros": 1}}),
+        )
+        .unwrap();
+    let mut candidate = CandidateSet {
+        schema_version: "0.1".into(),
+        id: format!("{name}-candidate"),
+        revision: 1,
+        plan_hash: plan.hash.clone(),
+        repository_commits: BTreeMap::from([("app".into(), "c".repeat(40))]),
+        dependency_bindings: BTreeMap::new(),
+        hash: String::new(),
+    };
+    candidate.hash = candidate.computed_hash().unwrap();
+    store
+        .record_candidate(
+            &run.id,
+            run.revision,
+            &candidate,
+            &BTreeMap::from([("app".into(), "d".repeat(40))]),
+            &writer,
+        )
+        .unwrap();
+    let run = store.get_run(&run.id).unwrap().unwrap();
+    store
+        .fail_candidate_stage(
+            &run.id,
+            run.revision,
+            &candidate.hash,
+            RunState::Paused,
+            "validation transport stopped; repair is available",
+        )
+        .unwrap();
+    store
+        .record_project_event(
+            "fixture",
+            "autonomy.approved",
+            json!({"ticket": ticket.id, "run": run.id, "plan": plan.id}),
+        )
+        .unwrap();
+    plan
+}
+
+#[tokio::test]
+async fn stale_paused_bindings_are_dismissed_once_and_survive_restart() {
+    for changed in ["plan", "ticket", "manifest"] {
+        let mut harness = Harness::new().await;
+        let repo = Repo::new();
+        harness.register(repo.path(), vec![check(PASSING)]).await;
+        let plan = paused_workflow(&harness, repo.path(), "stale");
+        let path = harness.root.join("luuna.sqlite3");
+        let mut store = luuna_storage::Store::open(&path).unwrap();
+        // Establish that this is repairable before changing exactly one binding.
+        let candidate = store.current_candidate("stale-workflow").unwrap().unwrap();
+        store
+            .can_candidate_repair("stale-workflow", &candidate.candidate.hash)
+            .unwrap();
+        let evidence = serde_json::to_value(&candidate).unwrap();
+        let before = store.get_run("stale-workflow").unwrap().unwrap();
+        let history = serde_json::to_value(store.events_after(&before.id, 0).unwrap()).unwrap();
+        match changed {
+            "plan" => {
+                let mut next = plan.clone();
+                next.revision += 1;
+                store.save_plan(&next.seal().unwrap()).unwrap();
+            }
+            "ticket" => {
+                store
+                    .update_ticket(
+                        &plan.ticket_id,
+                        1,
+                        "Changed intent",
+                        "Re-plan this.",
+                        &["new scope".into()],
+                    )
+                    .unwrap();
+            }
+            "manifest" => {}
+            _ => unreachable!(),
+        }
+        drop(store);
+        if changed == "manifest" {
+            let manifest = json!({
+                "schema_version": "0.1", "id": "fixture", "name": "Changed fixture", "revision": 2,
+                "repositories": [{"id": "app", "remote": REMOTE, "default_branch": "main",
+                    "profiles": ["python"], "execution": "native", "checks": [check(PASSING)]}],
+                "relationships": [],
+                "policy": {"approval": "plan", "testing_prerequisite": true, "publish": "automatic_pr", "merge": "human",
+                    "max_explorers": 1, "max_implementers": 1, "max_task_repairs": 2},
+            });
+            let (status, view) = harness
+                .request(
+                    "PUT",
+                    "/api/v1/projects/fixture/manifest",
+                    Some(json!({"expected_revision": 1, "manifest": manifest})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{view}");
+        }
+        harness.autonomy(run_setting()).await;
+        let event = harness
+            .wait_project_event("autonomy.workflow_abandoned")
+            .await;
+        assert_eq!(event["payload"]["run"], "stale-workflow");
+        let reason = event["payload"]["reason"].as_str().unwrap();
+        assert!(reason.contains(changed), "{event}");
+        assert!(reason.contains("re-plan before repair"), "{event}");
+        for restart in [false, true] {
+            if restart {
+                harness.restart().await;
+            }
+            // Account for startup events separately, then compare every event.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let settled = harness.project_events().await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(harness.project_events().await, settled, "{changed}");
+            assert_eq!(
+                settled
+                    .iter()
+                    .filter(|e| e["type"] == "autonomy.workflow_abandoned")
+                    .count(),
+                1,
+                "{changed}"
+            );
+            assert!(!settled
+                .iter()
+                .any(|e| e["type"] == "autonomy.repair_resumed"));
+            let store = luuna_storage::Store::open(&path).unwrap();
+            let after = store.get_run(&before.id).unwrap().unwrap();
+            assert_eq!(after.state, before.state);
+            assert_eq!(after.revision, before.revision);
+            assert_eq!(after.metadata["dismissed"]["state"], "paused");
+            assert_eq!(after.metadata["dismissed"]["revision"], before.revision);
+            let mut metadata = after.metadata.clone();
+            metadata.as_object_mut().unwrap().remove("dismissed");
+            assert_eq!(metadata, before.metadata);
+            assert_eq!(
+                store.get_plan(&plan.id, plan.revision).unwrap().unwrap(),
+                plan
+            );
+            assert_eq!(
+                serde_json::to_value(store.current_candidate(&before.id).unwrap().unwrap())
+                    .unwrap(),
+                evidence
+            );
+            let events = serde_json::to_value(store.events_after(&before.id, 0).unwrap()).unwrap();
+            let events = events.as_array().unwrap();
+            let original = history.as_array().unwrap();
+            assert_eq!(&events[..original.len()], original.as_slice());
+            assert_eq!(events.len(), original.len() + 1);
+            assert_eq!(events.last().unwrap()["type"], "run.dismissed");
+        }
+    }
+}
+
+#[tokio::test]
+async fn stale_cleanup_does_not_starve_current_repairs_or_bypass_the_writer_slot() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    paused_workflow(&harness, repo.path(), "current");
+    let stale = paused_workflow(&harness, repo.path(), "stale");
+    paused_workflow(&harness, repo.path(), "busy");
+    let path = harness.root.join("luuna.sqlite3");
+    let mut store = luuna_storage::Store::open(&path).unwrap();
+    let candidate = store.current_candidate("busy-workflow").unwrap().unwrap();
+    let run = store.get_run("busy-workflow").unwrap().unwrap();
+    let baseline = store.latest_baseline("fixture", "app").unwrap().unwrap();
+    let busy = store
+        .begin_candidate_repair(
+            &run.id,
+            run.revision,
+            &candidate.candidate.hash,
+            &baseline.environment_fingerprint,
+        )
+        .unwrap();
+    let mut next = stale;
+    next.revision += 1;
+    store.save_plan(&next.seal().unwrap()).unwrap();
+    drop(store);
+
+    harness.autonomy(run_setting()).await;
+    harness.wait_project_event("autonomy.steward_started").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+    assert!(!settled.iter().any(|e| matches!(
+        e["type"].as_str(),
+        Some("autonomy.repair_resumed" | "autonomy.workflow_abandoned")
+    )));
+
+    // Release the synthetic writer. Dismiss its exact stopped revision so it
+    // is not another contender; the newest remaining pause is the stale one.
+    let mut store = luuna_storage::Store::open(&path).unwrap();
+    store
+        .fail_candidate_stage(
+            &busy.id,
+            busy.revision,
+            &candidate.candidate.hash,
+            luuna_domain::RunState::Paused,
+            "synthetic writer released the slot",
+        )
+        .unwrap();
+    store.dismiss_run(&busy.id).unwrap();
+    drop(store);
+    harness
+        .wait_project_event("autonomy.workflow_abandoned")
+        .await;
+    let repair = harness.wait_project_event("autonomy.repair_resumed").await;
+    assert_eq!(repair["payload"]["run"], "current-workflow", "{repair}");
+    // There is intentionally no physical writer worktree in this storage
+    // fixture. Its actionable refusal must remain a repair failure, not be
+    // misclassified as stale authorization or cost the candidate its history.
+    let events = harness.project_events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "autonomy.workflow_abandoned")
+            .count(),
+        1
+    );
+    let store = luuna_storage::Store::open(&path).unwrap();
+    let current = store.get_run("current-workflow").unwrap().unwrap();
+    assert!(current.metadata["dismissed"].is_null());
+    assert!(store.current_candidate(&current.id).unwrap().is_some());
 }
 
 #[tokio::test]

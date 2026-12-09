@@ -220,7 +220,9 @@ fn bodies_match_the_shared_builders() {
             "--workers",
             "2",
             "--attempts",
-            "3",
+            "6",
+            "--max-task-repairs",
+            "5",
             "--key",
             "k4",
         ],
@@ -237,7 +239,7 @@ fn bodies_match_the_shared_builders() {
         .unwrap();
     assert_eq!(
         posted.json(),
-        json!({"tasks":[{"id":"api","repository_id":"api","paths":["src"],"operations":["read","write"],"depends_on":["lib"]},{"id":"lib","repository_id":"lib","paths":["lib"],"operations":["read"],"role":"repository_lead"}],"budgets":{"max_attempts":3,"max_workers":2},"idempotency_key":"k4"})
+        json!({"tasks":[{"id":"api","repository_id":"api","paths":["src"],"operations":["read","write"],"depends_on":["lib"]},{"id":"lib","repository_id":"lib","paths":["lib"],"operations":["read"],"role":"repository_lead"}],"budgets":{"max_attempts":6,"max_workers":2},"max_task_repairs":5,"idempotency_key":"k4"})
     );
     // Key order is part of the body: it is the order the original builder wrote.
     assert!(posted.body.starts_with(r#"{"tasks":[{"id":"api","repository_id":"api","paths":["src"],"operations":["read","write"],"depends_on":["lib"]}"#), "{}", posted.body);

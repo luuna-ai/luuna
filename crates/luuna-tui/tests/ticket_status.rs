@@ -58,6 +58,42 @@ fn client(argv: &[&str], mock: &support::Mock) -> (i32, String, String) {
 }
 
 #[test]
+fn health_and_empty_home_use_the_running_runtimes_readiness() {
+    for ready in [false, true] {
+        let readiness = if ready {
+            "ok"
+        } else {
+            "no default provider/model: set provider and model in runtime.json under LUUNA_DATA_DIR, or set LUUNA_PI_PROVIDER and LUUNA_PI_MODEL, then restart the runtime"
+        };
+        let mock = serve(move |request| match request.path.as_str() {
+            "/health" | "/api/v1/health" => json(json!({"status":readiness})),
+            "/api/v1/projects" | "/api/v1/runs" => json(json!([])),
+            _ => support::status(404, r#"{"error":"not found"}"#),
+        });
+        let (code, out, err) = client(&["health", "--json"], &mock);
+        assert_eq!(code, 0, "{err}");
+        let health: Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(health["status"], readiness);
+
+        let (code, out, err) = client(&["home", "--json"], &mock);
+        assert_eq!(code, 0, "{err}");
+        let home: Value = serde_json::from_str(out.trim()).unwrap();
+        let blockers = home["blockers"].as_array().unwrap();
+        if ready {
+            assert!(blockers.is_empty(), "{home}");
+        } else {
+            assert_eq!(blockers.len(), 1, "{home}");
+            assert_eq!(blockers[0]["kind"], "runtime");
+            assert_eq!(blockers[0]["detail"], readiness);
+        }
+        assert!(mock
+            .take()
+            .iter()
+            .any(|request| request.path.ends_with("/health")));
+    }
+}
+
+#[test]
 fn close_and_reopen_send_the_revision_and_a_reason_only_when_given() {
     let mock = serve(runtime);
     let (code, out, err) = client(

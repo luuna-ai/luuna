@@ -368,7 +368,8 @@ pub struct ChangedPath {
 }
 
 /// Reject any change outside the task's declared paths, outside the plan's
-/// permitted prefixes for that repository, or without the `write` operation.
+/// permitted scope entries for that repository, or without the `write`
+/// operation. Both boundaries use [`crate::scope_is_directory`] semantics.
 pub fn check_scope(
     changes: &[ChangedPath],
     task: &PlanTask,
@@ -702,6 +703,36 @@ mod tests {
         let mut stale = ticket();
         stale.revision = 0;
         assert!(stale.validate().is_err());
+    }
+
+    #[test]
+    fn exact_file_scopes_restrict_both_boundaries_and_both_endpoints() {
+        let mut exact = task();
+        exact.paths = vec!["README.md".into()];
+        let mut whole = exact.clone();
+        whole.paths = vec![".".into()];
+        let exact_permission = permissions(&["README.md"]);
+        let whole_permission = permissions(&["."]);
+        for (task, permission) in [
+            (&exact, &exact_permission),
+            (&exact, &whole_permission),
+            (&whole, &exact_permission),
+        ] {
+            check_scope(&[change("README.md")], task, permission).unwrap();
+            for outside in ["README.md/anything", "README.md.backup", "other.md"] {
+                assert!(check_scope(&[change(outside)], task, permission).is_err());
+                for status in ["R", "C"] {
+                    for (destination, source) in [(outside, "README.md"), ("README.md", outside)] {
+                        let moved = ChangedPath {
+                            path: destination.into(),
+                            status: status.into(),
+                            original_path: Some(source.into()),
+                        };
+                        assert!(check_scope(&[moved], task, permission).is_err());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

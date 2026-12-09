@@ -468,9 +468,10 @@ def run_writer(request_id, kind, scenario, prompt):
         # M4 integration: an incompatible producer change that renames the
         # function its consumers import; the producer's own check still passes.
         write_file("src/shared_pkg/__init__.py", "def helper_v2():\n    return 'renamed'\n\ndef banner():\n    import api_pkg\n    return api_pkg.greet('shared')\n")
-    elif scenario in ("write_in_scope", "component_context", "large_session", "write_unpriced", "write_compaction") or scenario.startswith("review_"):
+    elif scenario in ("write_in_scope", "write_swift_in_scope", "component_context", "large_session", "write_unpriced", "write_compaction") or scenario.startswith("review_"):
         repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
-        write_file("src/main.py", "print('revised by the synthetic repair writer')\n" if repairing else "print('implemented by the synthetic writer')\n")
+        target = "src/main.swift" if scenario == "write_swift_in_scope" else "src/main.py"
+        write_file(target, "print('revised by the synthetic repair writer')\n" if repairing else "print('implemented by the synthetic writer')\n")
     elif scenario in ("repair_in_scope", "repair_hold"):
         repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
         if scenario == "repair_hold" and repairing:

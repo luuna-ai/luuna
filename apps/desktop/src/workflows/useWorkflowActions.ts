@@ -97,6 +97,12 @@ export function useWorkflowActions({ client, projectId, repositoryId, settings, 
       const workers = rows.length > 1 ? Number(settings.maxWorkers) : DEFAULT_PLAN_BUDGETS.max_workers;
       // The same builder the TUI uses, so both clients send one body for the same tasks.
       const request = planRequestFromRows(rows, { ...budgets, max_workers: workers }, componentsEnabled ? componentContext : undefined, setup ? [] : settings.overrideRows, setup ? checks : []);
+      const repairInput = settings.maxTaskRepairs?.trim();
+      if (repairInput) {
+        const repairs = Number(repairInput);
+        if (!Number.isInteger(repairs) || repairs < 0 || repairs > 4294967295) throw new Error("Repair allowance must be an unsigned 32-bit integer.");
+        request.max_task_repairs = repairs;
+      }
       const delivery = planRetryIdentity(planDelivery.current[ticket.id] ?? null, latestRevision, request);
       planDelivery.current[ticket.id] = delivery;
       await client.createPlan(ticket.id, { ...request, idempotency_key: delivery.key }, signal);

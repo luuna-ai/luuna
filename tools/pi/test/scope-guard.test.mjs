@@ -34,6 +34,27 @@ test("writes stay inside the worktree and the task paths", () => {
   assert.match(decide("write", { path: "src/../../outside/x" }, root, scope), /outside the leased worktree/);
 });
 
+test("file scopes never grant descendants, regardless of filesystem type or existence", () => {
+  const { root, scope } = fixture();
+  const exact = { ...scope, paths: ["README.md"] };
+  for (const state of ["absent", "directory"]) {
+    if (state === "directory") mkdirSync(join(root, "README.md"));
+    for (const tool of ["write", "edit"]) {
+      assert.equal(decide(tool, { path: "README.md" }, root, exact), null);
+      for (const path of ["README.md/anything", "README.md.backup", "other.md"]) {
+        assert.match(decide(tool, { path }, root, exact), /outside the approved task paths/, `${state}: ${path}`);
+      }
+    }
+  }
+  for (const directory of ["src", ".github", "new/folder"]) {
+    const folders = { ...scope, paths: [directory] };
+    assert.equal(decide("write", { path: `${directory}/nested/new.txt` }, root, folders), null);
+    assert.match(decide("write", { path: `${directory}-other/new.txt` }, root, folders), /outside the approved task paths/);
+  }
+  const whole = { ...scope, paths: ["."] };
+  assert.equal(decide("write", { path: "new/folder/file.txt" }, root, whole), null);
+});
+
 test("reads may inspect the worktree but never beyond it", () => {
   const { root, scope } = fixture();
   assert.equal(decide("read", { path: "README.md" }, root, scope), null);

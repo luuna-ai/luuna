@@ -953,6 +953,7 @@ fn plan_request(
         (None, tasks)
     };
     Some(crate::writer::CreatePlan {
+        max_task_repairs: None,
         task,
         tasks,
         permissions: BTreeMap::new(),

@@ -777,10 +777,8 @@ pub async fn get(
         {
             return Err(not_found());
         }
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "no publication exists for this run; publish the reviewed candidate (POST /publish)"
-                .into(),
+        return Err(conflict(
+            "This run is not published yet; hands-off publication will retry automatically if queued, otherwise publish the reviewed candidate (POST /publish)",
         ));
     };
     let active = state.active.lock().map_err(internal)?.contains_key(&id);

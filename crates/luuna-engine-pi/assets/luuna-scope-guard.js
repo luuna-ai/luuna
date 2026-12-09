@@ -103,8 +103,13 @@ export function realize(target, depth = 0) {
   return missing.length ? resolve(base, ...missing) : base;
 }
 
+// Mirror luuna-domain scope_is_directory: a dot after the first character
+// of the final component marks an exact file; all other entries are folders.
+// Never infer authority from filesystem existence (including absent paths).
 function within(path, prefix) {
-  return prefix === "." || path === prefix || path.startsWith(`${prefix}/`);
+  const name = prefix.split("/").at(-1);
+  const directory = prefix === "." || !name.slice(1).includes(".");
+  return prefix === "." || path === prefix || (directory && path.startsWith(`${prefix}/`));
 }
 
 /** Decide one tool call. Returns null to allow or a reason string to block. */

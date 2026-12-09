@@ -31,6 +31,8 @@ export function RunSettings({ settings, update, repositoryId, repositoryIds, err
       <TextField label="Time budget (seconds)" type="number" inputMode="numeric" min={1} max={86400} step={1} value={settings.timeoutSeconds} onChange={(event) => update({ timeoutSeconds: event.target.value })} />
       <TextField label="Cost budget (USD)" type="number" inputMode="decimal" min={0.000001} max={1000} step="any" value={settings.costDollars} onChange={(event) => update({ costDollars: event.target.value })} />
     </InlineFields>
+    <TextField label="Repair allowance (blank: manifest default)" type="number" inputMode="numeric" min={0} max={4294967295} step={1} value={settings.maxTaskRepairs ?? ""} onChange={(event) => update({ maxTaskRepairs: event.target.value })} />
+    <Hint>An explicit repair allowance is approved with this exact plan. It does not raise writer attempts, time, cost or standing approval policy limits.</Hint>
     <Hint>Budgets for the next plan revision, approved with its hash: 1 to 10 writer attempts, up to 86400 seconds and $1000. Time and cost are cumulative across the writer, checks, independent review and repairs.</Hint>
     <InlineFields columns={2} className="model-fields workflow-models">
       <TextField label="Workflow provider" mono value={settings.provider} onChange={(event) => update({ provider: event.target.value })} placeholder="Runtime default" maxLength={128} />

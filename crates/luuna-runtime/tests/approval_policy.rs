@@ -262,6 +262,124 @@ fn failing(outcome: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn raised_plan_repairs_require_approval_and_cannot_bypass_standing_policy() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), true).await;
+    harness
+        .set_policy(0, with(passing_policy(), "max_attempts", json!(6)))
+        .await;
+    let (ticket, old, _) = harness.plan(&["src"]).await;
+    let (status, opened) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/tickets/{}/plans", ticket["id"].as_str().unwrap()),
+            Some(json!({
+                "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                "budgets": {"max_attempts": 6},
+                "max_task_repairs": 5,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    let plan = &opened["plan"];
+    assert_eq!(plan["max_task_repairs"], 5);
+    assert_ne!(old["hash"], plan["hash"]);
+    let (status, outcome) = harness.by_policy(plan).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(outcome["approved"], false);
+    assert!(failing(&outcome).contains(&"max_repairs".to_owned()));
+    // No policy mutation: only explicit exact-plan human approval authorizes
+    // this larger allowance. It is not an agent's standing-policy change.
+    let (status, approved) = harness.request(
+        "POST",
+        &format!("/api/v1/plans/{}/approvals", plan["id"].as_str().unwrap()),
+        Some(json!({"plan_revision": plan["revision"], "plan_hash": plan["hash"], "approved_by": "Dana Developer"})),
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{approved}");
+    let run_id = opened["run"]["id"].as_str().unwrap();
+    let (status, candidate) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/candidate"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidate}");
+    assert_eq!(candidate["usage"]["max_repairs"], 5);
+    assert_eq!(candidate["usage"]["max_attempts"], 6);
+}
+
+#[tokio::test]
+async fn exact_file_policy_and_writer_enforce_the_same_authority() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), true).await;
+    harness
+        .set_policy(
+            0,
+            with(passing_policy(), "allowed_paths", json!(["README.md"])),
+        )
+        .await;
+    for outside in ["README.md/anything", "README.md.backup", "other.md", "."] {
+        let (_, plan, _) = harness.plan(&[outside]).await;
+        let (status, outcome) = harness.by_policy(&plan).await;
+        assert_eq!(status, StatusCode::OK, "{outcome}");
+        assert!(!outcome["approved"].as_bool().unwrap(), "{outcome}");
+        assert!(failing(&outcome).contains(&"allowed_paths".to_owned()));
+        assert!(outcome["approval"].is_null());
+    }
+    let (_, plan, _) = harness.plan(&["README.md"]).await;
+    assert_eq!(plan["tasks"][0]["paths"], json!(["README.md"]));
+    assert_eq!(
+        plan["permissions"]["repositories"]["app"],
+        json!(["README.md"])
+    );
+    let (status, outcome) = harness.by_policy(&plan).await;
+    assert_eq!(status, StatusCode::CREATED, "{outcome}");
+    assert!(outcome["approved"].as_bool().unwrap(), "{outcome}");
+    let approval: luuna_domain::Approval =
+        serde_json::from_value(outcome["approval"].clone()).unwrap();
+    let plan: luuna_domain::PlanRevision = serde_json::from_value(plan).unwrap();
+    approval.authorize(&plan).unwrap();
+    assert!(approval
+        .rules
+        .iter()
+        .any(|rule| rule.rule == "allowed_paths" && rule.passed));
+    let exact_task = &plan.tasks[0];
+    let mut whole_task = exact_task.clone();
+    whole_task.paths = vec![".".into()];
+    let mut whole_permissions = approval.permissions.clone();
+    whole_permissions
+        .repositories
+        .insert("app".into(), vec![".".into()]);
+    // Use the recorded policy permission, not a second hand-built authority.
+    // Check task and repository boundaries independently, including rename/copy
+    // sources. This is synthetic API evidence, not a real-provider run.
+    for (task, permissions) in [
+        (exact_task, &whole_permissions),
+        (&whole_task, &approval.permissions),
+    ] {
+        let exact = luuna_domain::ChangedPath {
+            path: "README.md".into(),
+            status: "M".into(),
+            original_path: None,
+        };
+        luuna_domain::check_scope(&[exact], task, permissions).unwrap();
+        for status in ["A", "R", "C"] {
+            for (path, original_path) in [
+                ("README.md/anything", None),
+                ("README.md/anything", Some("README.md")),
+                ("README.md", Some("README.md/anything")),
+            ] {
+                let change = luuna_domain::ChangedPath {
+                    path: path.into(),
+                    status: status.into(),
+                    original_path: original_path.map(str::to_owned),
+                };
+                assert!(luuna_domain::check_scope(&[change], task, permissions).is_err());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn capacity_deferral_is_not_a_policy_failure_and_retries_without_an_owner() {
     let harness = Harness::new().await;
     let repo = Repo::new();
