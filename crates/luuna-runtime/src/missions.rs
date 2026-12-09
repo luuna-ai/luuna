@@ -975,6 +975,47 @@ fn adopted_ticket(
     Ok(ticket)
 }
 
+/// Read-only ownership check for discovery. Adoption still performs its own
+/// conflict checks under the component lock. An envelope naming the prospective
+/// adoption ID alone is not an existing binding: imported issues can carry that
+/// intent before adoption. A foreign envelope, marker or durable binding is.
+pub(crate) fn issue_is_bound(
+    state: &AppState,
+    project: &str,
+    issue: &Value,
+) -> Result<bool, ApiError> {
+    let Some(issue_id) = issue["id"].as_str() else {
+        return Ok(false);
+    };
+    if source_labels(issue)
+        .iter()
+        .any(|label| label.starts_with(RESERVED_LABEL_PREFIX))
+        || issue["description"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Intent>(text).ok())
+            .is_some_and(|envelope| {
+                envelope.ticket_id != adopted_ticket_id(project, issue_id)
+                    || envelope.project_id != project
+            })
+    {
+        return Ok(true);
+    }
+    let store = state.store.lock().map_err(internal)?;
+    for ticket in store.tickets(project).map_err(internal)? {
+        if ticket.id == adopted_ticket_id(project, issue_id)
+            || store
+                .missions_binding(&ticket.id)
+                .map_err(internal)?
+                .and_then(|binding| binding.source_id)
+                .as_deref()
+                == Some(issue_id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Bind a new runtime ticket to an existing open Missions issue, with no new
 /// Missions record: the issue's description becomes the ticket's intent
 /// envelope and it gains the ticket's marker label. Adopting the same issue
