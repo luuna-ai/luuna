@@ -737,10 +737,19 @@ fn candidate_fixture_at(
     path: impl AsRef<std::path::Path>,
     max_attempts: u32,
 ) -> (Store, PlanRevision, CandidateSet) {
+    candidate_fixture_with_repairs(path, max_attempts, None)
+}
+
+fn candidate_fixture_with_repairs(
+    path: impl AsRef<std::path::Path>,
+    max_attempts: u32,
+    max_task_repairs: Option<u32>,
+) -> (Store, PlanRevision, CandidateSet) {
     let (mut store, hash) = confirmed_store_at(path);
     store.create_ticket(&ticket(), "key").unwrap();
     let mut plan = plan(&hash, 1, 1);
     plan.budgets.max_attempts = max_attempts;
+    plan.max_task_repairs = max_task_repairs;
     let plan = plan.seal().unwrap();
     let run = store.open_plan_workflow("workflow-1", &plan).unwrap();
     let run = store
@@ -1259,14 +1268,31 @@ fn restart_conservatively_accounts_for_uncharged_stage_time_and_unknown_review_c
 
 #[test]
 fn project_repair_limit_and_changed_host_block_repairs_independently_of_attempt_budget() {
-    let (mut store, _, candidate) = candidate_fixture_at(":memory:", 10);
+    repair_limit(None, 10, 2);
+}
+
+#[test]
+fn explicitly_approved_six_attempt_plan_allows_five_repairs() {
+    repair_limit(Some(5), 6, 5);
+}
+
+fn repair_limit(allowance: Option<u32>, attempts: u32, limit: u32) {
+    let (mut store, _, candidate) = candidate_fixture_with_repairs(":memory:", attempts, allowance);
+    assert_eq!(
+        store
+            .workflow_usage_view("workflow-1")
+            .unwrap()
+            .unwrap()
+            .max_repairs,
+        Some(u64::from(limit))
+    );
     begin_validation(&mut store, &candidate);
     finish_validation(&mut store, &candidate);
     let run = store.get_run("workflow-1").unwrap().unwrap();
     assert!(store
         .begin_candidate_repair(&run.id, run.revision, &candidate.hash, "different-host")
         .is_err());
-    for index in 0..2 {
+    for index in 0..limit {
         let run = store.get_run("workflow-1").unwrap().unwrap();
         let run = store
             .begin_candidate_repair(&run.id, run.revision, &candidate.hash, HOST)
@@ -1292,7 +1318,10 @@ fn project_repair_limit_and_changed_host_block_repairs_independently_of_attempt_
         .can_candidate_repair("workflow-1", &candidate.hash)
         .unwrap_err();
     assert!(error.to_string().contains("max_task_repairs"));
-    assert_eq!(store.workflow_usage("workflow-1").unwrap().attempts, 3);
+    assert_eq!(
+        store.workflow_usage("workflow-1").unwrap().attempts,
+        limit + 1
+    );
 }
 
 #[test]

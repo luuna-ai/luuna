@@ -571,8 +571,8 @@ describe("testing-setup prerequisite and delegated roles", () => {
     expect(body(0)).toMatchObject({ purpose: "testing_setup", repository_ids: ["app"] });
     const request = planRequestForTasks([{ repository_id: "app", paths: ["tests"], operations: ["read", "write"] }], { max_attempts: 2 }, { checks: [{ id: "unit", executable: "python", args: ["-m", "unittest"], timeout_seconds: 120 }, { id: "lint", executable: "ruff", args: [], cwd: ".", timeout_seconds: 60, capabilities: ["network"] }] });
     expect(request).toEqual({ task: { repository_id: "app", paths: ["tests"], operations: ["read", "write"] }, budgets: { max_attempts: 2 }, checks: [{ id: "unit", executable: "python", args: ["-m", "unittest"], timeout_seconds: 120, capabilities: [], required: true }, { id: "lint", executable: "ruff", args: [], timeout_seconds: 60, capabilities: ["network"], required: true }] });
-    await client.createPlan("ticket-1", { ...request, idempotency_key: "k2" });
-    expect(body(1)).toEqual({ ...request, idempotency_key: "k2" });
+    await client.createPlan("ticket-1", { ...request, budgets: { max_attempts: 6 }, max_task_repairs: 5, idempotency_key: "k2" });
+    expect(body(1)).toEqual({ ...request, budgets: { max_attempts: 6 }, max_task_repairs: 5, idempotency_key: "k2" });
     // What no runtime accepts is refused before anything is sent.
     expect(() => planRequestForTasks([{ repository_id: "app", paths: [], operations: ["read"] }], {}, { checks: [{ id: "", executable: "python", timeout_seconds: 10 }] })).toThrow("id and an executable");
     expect(() => planRequestForTasks([{ repository_id: "app", paths: [], operations: ["read"] }], {}, { checks: [{ id: "unit", executable: "python", timeout_seconds: 0 }] })).toThrow("timeout");

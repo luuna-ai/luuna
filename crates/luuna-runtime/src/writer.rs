@@ -216,6 +216,10 @@ pub struct CreatePlan {
     pub dependency_overrides: Vec<DependencyOverride>,
     #[serde(default)]
     pub budgets: BudgetRequest,
+    /// Explicit per-plan repair allowance. Requires exact-plan approval;
+    /// standing policy max_repairs and every other budget still apply.
+    #[serde(default)]
+    pub max_task_repairs: Option<u32>,
     #[serde(default)]
     pub component_context: Option<crate::integrations::SelectContext>,
     /// Repeating a delivery with the same key and request returns the plan
@@ -299,6 +303,9 @@ fn plan_request_hash(request: &CreatePlan) -> Result<String, ApiError> {
                 "capabilities": check.capabilities,
             }))
             .collect::<Vec<_>>());
+    }
+    if let Some(allowance) = request.max_task_repairs {
+        value["max_task_repairs"] = json!(allowance);
     }
     if !request.dependency_overrides.is_empty() {
         value["dependency_overrides"] = json!(request.dependency_overrides);
@@ -1021,6 +1028,7 @@ pub async fn create_plan(
             timeout_seconds: request.budgets.timeout_seconds,
             cost_usd_micros: request.budgets.cost_usd_micros,
         },
+        max_task_repairs: request.max_task_repairs,
         dependency_overrides: request.dependency_overrides.clone(),
         hash: String::new(),
         component_context: selected_context,

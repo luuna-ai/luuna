@@ -993,6 +993,8 @@ export interface PlanRevision {
   tasks: PlanTask[];
   required_checks: CheckRecipe[];
   budgets: Budgets;
+  /** Exact-plan-approved repair allowance; absent uses the bound manifest. Standing policy still applies. */
+  max_task_repairs?: number;
   hash: string;
   component_context?: ComponentContextSnapshot;
   /** Copied from the ticket when the plan is made; part of the sealed hash (ADR 0022). Absent means `feature`. */
@@ -1069,6 +1071,8 @@ export interface PlanTaskRequest {
 }
 
 export interface CreatePlanRequest {
+  /** Explicit repair allowance (u32); absent uses the bound manifest. Does not increase attempts or standing approval limits. */
+  max_task_repairs?: number;
   /** One task, or `tasks` for a dependency-ordered multi-repository plan (never both). */
   task?: PlanTaskRequest;
   tasks?: PlanTaskRequest[];

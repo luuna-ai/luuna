@@ -167,6 +167,16 @@ fn strings(value: &J) -> Vec<String> {
 }
 
 fn command_of(raw: &J) -> Command {
+    let mut raw = raw.clone();
+    // Extend the plan-create surface, including the raw bridge catalog.
+    if raw.get("name").as_str() == Some("plan") {
+        let mut flags = raw.get("flags").clone();
+        flags.set(
+            "max-task-repairs",
+            js::parse(r#"{"description":"Per-plan repair allowance (default: bound manifest); requires approval and does not raise attempts or standing policy limits."}"#).unwrap(),
+        );
+        raw.set("flags", flags);
+    }
     let text = |key: &str| raw.get(key).as_str().map(str::to_string);
     Command {
         id: raw.get("id").js(),
@@ -2861,6 +2871,15 @@ async fn plan(client: &Client, input: &Input, io: &dyn Io, s: &Signal) -> Result
     let mut request =
         builders::plan_request_for_tasks(&drafts, &budgets, component_context, &overrides, &checks)
             .map_err(|f| refusal(f.message()))?;
+    if let Some(value) = input.flag("max-task-repairs") {
+        let allowance = integer(Some(value), "max-task-repairs", 0.0)?.unwrap();
+        if allowance > f64::from(u32::MAX) {
+            return Err(usage_error(
+                "--max-task-repairs must fit an unsigned 32-bit integer",
+            ));
+        }
+        request.set("max_task_repairs", J::Num(allowance));
+    }
     let key = key(input);
     request.set("idempotency_key", J::str(key.clone()));
     if !builders::valid_idempotency_key(&key) {

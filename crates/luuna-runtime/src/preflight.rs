@@ -4,7 +4,7 @@
 //! touched packages' tests. Validation stays the authority; this section only
 //! tells the writer which commands to run and fix first.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use luuna_domain::CheckRecipe;
 
@@ -30,9 +30,21 @@ fn touches_rust(path: &str) -> bool {
     path.ends_with(".rs") || path.ends_with("Cargo.toml") || rust_crate(path).is_some()
 }
 
+fn swift_check(check: &CheckRecipe) -> bool {
+    let program = Path::new(&check.executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&check.executable);
+    match program {
+        "swift" => check.args.first().is_some_and(|arg| arg == "format"),
+        "swift-format" | "swiftlint" => true,
+        _ => false,
+    }
+}
+
 /// The bounded section, or an empty string when nothing applies.
 /// `checks` are the plan's manifest recipes; only `repository_id`'s required,
-/// cheap Node recipes are listed, plus Rust formatting and the touched
+/// cheap Node and Swift formatter/lint recipes are listed, plus Rust formatting and the touched
 /// crates' tests derived from `writer_paths`.
 pub(crate) fn preflight_section(
     checks: &[CheckRecipe],
@@ -53,7 +65,7 @@ pub(crate) fn preflight_section(
         check.required
             && check.repository_id == repository_id
             && check.timeout_seconds <= CHEAP_TIMEOUT_SECONDS
-            && NODE_EXECUTABLES.contains(&check.executable.as_str())
+            && (NODE_EXECUTABLES.contains(&check.executable.as_str()) || swift_check(check))
     }) {
         let mut command = format!("{} {}", check.executable, check.args.join(" "));
         command = command.trim_end().to_string();
@@ -68,7 +80,7 @@ pub(crate) fn preflight_section(
         return String::new();
     }
     let mut section = String::from(
-        "Before you finish, run these commands from the worktree root and fix every failure in this same attempt; never claim a check passed without running it. The runtime's validation still decides whether the candidate passes:\n",
+        "Before you finish, run these commands from the worktree root and fix every failure in this same attempt; never claim a check passed without running it. The runtime's validation still decides whether the candidate passes. SwiftLint file_length/type_body_length and non-autocorrectable violations require code changes, not just formatter completion:\n",
     );
     let total = commands.len();
     for command in commands.into_iter().take(MAX_COMMANDS) {
@@ -146,6 +158,36 @@ mod tests {
         assert!(!section.contains("e2e"));
         assert!(!section.contains("lint"));
         assert!(!section.contains("cargo"));
+    }
+
+    #[test]
+    fn swift_recipes_keep_repository_cwd_and_strict_checks() {
+        let mut format = recipe(
+            "app",
+            "/usr/bin/swift",
+            &["format", "lint", "--strict", "."],
+            60,
+        );
+        format.cwd = "Sources".into();
+        let section = preflight_section(
+            &[
+                format,
+                recipe("app", "swiftlint", &["lint", "--strict"], 60),
+                recipe("app", "swift-format", &["lint", "--strict", "."], 60),
+                recipe("other", "swiftlint", &["lint", "other"], 60),
+                recipe("app", "swift", &["test"], 60),
+                recipe("app", "swiftlint", &["lint", "slow"], 601),
+            ],
+            "app",
+            &paths(&["Sources/Panel.swift"]),
+        );
+        assert!(section.contains("(cd Sources && /usr/bin/swift format lint --strict .)"));
+        assert!(section.contains("`swiftlint lint --strict`"));
+        assert!(section.contains("`swift-format lint --strict .`"));
+        assert!(section.contains("non-autocorrectable"));
+        assert!(!section.contains("other"));
+        assert!(!section.contains("swift test"));
+        assert!(!section.contains("slow"));
     }
 
     #[test]

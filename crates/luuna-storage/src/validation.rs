@@ -41,7 +41,8 @@ pub struct WorkflowUsageView {
     /// lower bound and the cost budget did not meter that spend.
     pub cost_unreported: bool,
     pub repairs: u64,
-    /// `max_task_repairs` of the plan's manifest, when it is still recorded.
+    /// Effective plan allowance (explicit or bound-manifest default), when
+    /// the manifest is still recorded.
     pub max_repairs: Option<u64>,
 }
 
@@ -826,7 +827,7 @@ impl Store {
         let max_repairs = max_repairs
             .map(|payload| serde_json::from_str::<ProjectManifest>(&payload))
             .transpose()?
-            .map(|manifest| u64::from(manifest.policy.max_task_repairs));
+            .map(|manifest| u64::from(plan.repair_allowance(manifest.policy.max_task_repairs)));
         Ok(Some(WorkflowUsageView {
             attempts: u64::from(usage.attempts),
             max_attempts: u64::from(plan.budgets.max_attempts),
@@ -1240,7 +1241,7 @@ fn repair_budget_gate(connection: &Connection, run_id: &str) -> Result<BudgetUsa
     let manifest: ProjectManifest = serde_json::from_str(&manifest)?;
     let mut usage = workflow_usage(connection, run_id)?;
     let repairs = repair_count(connection, run_id)?;
-    if repairs >= u64::from(manifest.policy.max_task_repairs) {
+    if repairs >= u64::from(plan.repair_allowance(manifest.policy.max_task_repairs)) {
         return Err(DomainError::BudgetExceeded(
             "max_task_repairs exhausted; re-plan required".into(),
         )

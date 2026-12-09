@@ -212,6 +212,7 @@ pub const ADVANCED: &[&str] = &[
     "task",
     "workers",
     "attempts",
+    "max-task-repairs",
     "timeout",
     "cost-usd",
     "check",
