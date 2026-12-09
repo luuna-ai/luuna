@@ -296,6 +296,34 @@ async fn scouts_propose_the_next_plan_revision_with_provenance() {
     let ticket = harness.ready(repo.path()).await;
     let ticket_id = ticket["id"].as_str().unwrap();
     let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    // This runtime has no defaults. Refusals must explain how to configure
+    // them, while the explicit request below must still be able to execute.
+    for body in [
+        json!({"key":"missing"}),
+        json!({"key":"missing-model","provider":"test"}),
+        json!({"key":"missing-provider","model":"synthetic"}),
+    ] {
+        let (status, refusal) = harness
+            .request(
+                "POST",
+                &format!("/api/v1/tickets/{ticket_id}/scouting"),
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        let message = refusal.to_string();
+        for guidance in [
+            "no default provider/model",
+            "runtime.json",
+            "LUUNA_DATA_DIR",
+            "LUUNA_PI_PROVIDER",
+            "LUUNA_PI_MODEL",
+            "restart",
+            "per request",
+        ] {
+            assert!(message.contains(guidance), "{message}");
+        }
+    }
     let (status, view) = harness.start(ticket_id, json!({"key": "first"})).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{view}");
     let id = view["id"].as_str().unwrap().to_owned();
