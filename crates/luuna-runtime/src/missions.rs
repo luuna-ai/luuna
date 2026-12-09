@@ -976,25 +976,30 @@ fn adopted_ticket(
 }
 
 /// Read-only ownership check for discovery. Adoption still performs its own
-/// conflict checks under the component lock.
+/// conflict checks under the component lock. An envelope naming the prospective
+/// adoption ID alone is not an existing binding: imported issues can carry that
+/// intent before adoption. A foreign envelope, marker or durable binding is.
 pub(crate) fn issue_is_bound(
     state: &AppState,
     project: &str,
     issue: &Value,
 ) -> Result<bool, ApiError> {
+    let Some(issue_id) = issue["id"].as_str() else {
+        return Ok(false);
+    };
     if source_labels(issue)
         .iter()
         .any(|label| label.starts_with(RESERVED_LABEL_PREFIX))
         || issue["description"]
             .as_str()
             .and_then(|text| serde_json::from_str::<Intent>(text).ok())
-            .is_some()
+            .is_some_and(|envelope| {
+                envelope.ticket_id != adopted_ticket_id(project, issue_id)
+                    || envelope.project_id != project
+            })
     {
         return Ok(true);
     }
-    let Some(issue_id) = issue["id"].as_str() else {
-        return Ok(false);
-    };
     let store = state.store.lock().map_err(internal)?;
     for ticket in store.tickets(project).map_err(internal)? {
         if ticket.id == adopted_ticket_id(project, issue_id)

@@ -445,6 +445,100 @@ async fn an_open_jev_issue_becomes_a_pull_request_with_no_client_calls() {
 }
 
 #[tokio::test]
+async fn bound_source_issues_are_idle_input_even_after_restart() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    let issue = harness.prepared(repo.path(), &["secrets/**"]).await;
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    let locator = store.tickets("fixture").unwrap().pop().unwrap();
+    drop(store);
+    let (_, source) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/tickets/{}/source", locator.id),
+            None,
+        )
+        .await;
+    let workspace = PathBuf::from(source["workspace"].as_str().unwrap());
+    let components = luuna_components::Components::discover().unwrap();
+    // A foreign envelope is ownership even without a marker or local ticket.
+    let envelope = json!({"luuna_ticket_schema": 1, "ticket_id": "foreign-ticket",
+        "project_id": "fixture", "intent": "Owned elsewhere",
+        "acceptance_criteria": ["none"], "repository_ids": ["app"]});
+    components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "update".into(),
+                issue.clone(),
+                format!("--description={envelope}"),
+            ],
+        )
+        .await
+        .unwrap();
+    // A reserved marker is independently sufficient, without an envelope.
+    components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "create".into(),
+                "--title=Already owned".into(),
+                "--type=bug".into(),
+                format!(
+                    "--labels=jev,{}other-ticket",
+                    luuna_domain::RESERVED_LABEL_PREFIX
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    let mut setting = run_setting();
+    setting["max_new_per_day"] = json!(1);
+    harness.autonomy(setting).await;
+    harness.wait_project_event("autonomy.steward_started").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+    assert!(!settled.iter().any(|e| matches!(
+        e["type"].as_str(),
+        Some("autonomy.adopted" | "autonomy.adopt_refused")
+    )));
+    let store = luuna_storage::Store::open(harness.root.join("luuna.sqlite3")).unwrap();
+    assert_eq!(store.tickets("fixture").unwrap().len(), 1);
+    drop(store);
+    harness.restart().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let settled = harness.project_events().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(harness.project_events().await, settled);
+
+    // Bound inputs must not consume the adoption budget or hide eligible work.
+    let filed = components
+        .call(
+            "missions",
+            &workspace,
+            &[
+                "create".into(),
+                "--title=Unbound eligible issue".into(),
+                "--type=bug".into(),
+                "--labels=jev".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    let adopted = harness.wait_project_event("autonomy.adopted").await;
+    assert_eq!(adopted["payload"]["issue"], filed["id"]);
+    assert!(!harness
+        .project_events()
+        .await
+        .iter()
+        .any(|e| e["type"] == "autonomy.adopt_refused"));
+}
+
+#[tokio::test]
 async fn steward_plan_budgets_use_completed_baseline_durations() {
     // 600 seconds exercises the reported workload; 1200 distinguishes actual
     // baseline sizing from the one-hour fallback for missing timing evidence.

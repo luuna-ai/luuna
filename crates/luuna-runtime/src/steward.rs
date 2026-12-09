@@ -947,9 +947,16 @@ fn has_current_work(state: &AppState, ticket: &Ticket, track: &Track) -> bool {
     if plan.ticket_revision != ticket.revision {
         return false;
     }
+    let Ok(Some(project)) = store.get_project(&ticket.project_id) else {
+        return true;
+    };
+    if project.manifest_hash.as_deref() != Some(plan.manifest_hash.as_str()) {
+        return false;
+    }
     store.runs().unwrap_or_default().iter().any(|run| {
         run.metadata["kind"] == "workflow"
             && run.metadata["plan_id"] == plan.id.as_str()
+            && run.metadata["plan_revision"].as_u64() == Some(plan.revision)
             && run.state != RunState::PlanReady
             && !dismissed(run)
             && !matches!(
