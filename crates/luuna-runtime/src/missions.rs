@@ -1693,9 +1693,9 @@ mod tests {
                     .is_empty());
             }
 
-            call(&state, project, &["doctor".into(), "--fix".into()])
-                .await
-                .unwrap();
+            // Repair this isolated fixture by removing the identical extra row.
+            // Doctor is a user command, not a managed runtime Missions call.
+            std::fs::write(&path, &healthy).unwrap();
             let count = if excluded == "open" { 3 } else { 2 };
             for _ in 0..2 {
                 let response = adopt_issues(
