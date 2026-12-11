@@ -537,6 +537,17 @@ async fn an_approved_writer_changes_only_its_worktree_and_records_a_candidate() 
         .as_str()
         .unwrap()
         .contains("+print('implemented by the synthetic writer')"));
+    // A later attempt (a repair) recreates the run's directory before it
+    // freezes a new candidate; the reclaimed candidate is still read from the
+    // developer's repository rather than refused.
+    let later_attempt = worktree.parent().unwrap().with_file_name("2");
+    std::fs::create_dir_all(&later_attempt).unwrap();
+    let (status, diff) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["worktree_reclaimed"], true);
+    std::fs::remove_dir_all(worktree.parent().unwrap().parent().unwrap()).unwrap();
     assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]), head);
     assert_eq!(git(repo.path(), &["branch", "--show-current"]), "main");
 }
