@@ -961,6 +961,10 @@ fn names(base: &Path) -> Vec<String> {
 
 #[test]
 fn onboard_unreadable_target_is_refused_and_unchanged_without_go() {
+    if !file_modes_apply() {
+        eprintln!("skipping: file modes do not bind this process (for example as root), so a target cannot be made unreadable");
+        return;
+    }
     let (_dir, root) = root();
     let beacon = Beacon::open(&root).unwrap();
     let target = root.join("CLAUDE.md");
@@ -1009,7 +1013,12 @@ fn onboard_unreadable_target_is_refused_and_unchanged_without_go() {
         agents.display()
     )));
     assert_eq!(read_protected(&agents), b"agents\n");
+}
 
+/// The parts of onboard's refusal that need no file modes, so they run as
+/// root too.
+#[test]
+fn onboard_folder_target_is_refused_and_missing_target_is_created_without_go() {
     // A folder at the target is refused the same way.
     let (_dir, root) = support_dir();
     let beacon = Beacon::open(&root).unwrap();
