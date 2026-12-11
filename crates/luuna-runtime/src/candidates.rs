@@ -496,7 +496,39 @@ pub async fn diff(
         let plan = plan_for(&store, &run)?;
         (run, evidence, plan)
     };
-    let worktrees = worktrees_for(&state, &run.id, &evidence)?;
+    // A workflow whose worktrees were reclaimed (ADR 0109) is diffed in the
+    // developer's repository, which keeps the candidate commit under
+    // `refs/luuna/candidates/`; there is no worktree left to drift.
+    let reclaimed = !state
+        .config
+        .data_dir
+        .join("worktrees")
+        .join(&run.id)
+        .exists();
+    let worktrees = match worktrees_for(&state, &run.id, &evidence) {
+        Ok(worktrees) => worktrees,
+        Err(_) if reclaimed => {
+            let store = state.store.lock().map_err(internal)?;
+            let roots: BTreeMap<String, PathBuf> = store
+                .repositories(&run.project_id)
+                .map_err(internal)?
+                .into_iter()
+                .map(|r| (r.repository_id, PathBuf::from(r.local_path)))
+                .collect();
+            evidence
+                .candidate
+                .repository_commits
+                .keys()
+                .map(|repo| {
+                    roots
+                        .get(repo)
+                        .map(|root| (repo.clone(), root.clone()))
+                        .ok_or_else(|| invalid(format!("repository {repo} is not registered")))
+                })
+                .collect::<Result<_, _>>()?
+        }
+        Err(error) => return Err(error),
+    };
     // One entry per repository of the set. The top-level fields repeat the
     // first repository's, so a single-repository candidate reads as before.
     let mut repositories = Vec::new();
@@ -506,12 +538,16 @@ pub async fn diff(
         // The diff is between two immutable commits, which a changed worktree
         // does not alter: drift is reported next to it rather than refusing
         // the view.
-        let drift = content_drift(&state, &evidence, repo, worktree)
-            .await
-            .map_err(conflict)?
-            .map(|drift| {
-                format!("the Luuna-owned worktree no longer holds the frozen candidate ({drift}); the diff shows the frozen commits")
-            });
+        let drift = if reclaimed {
+            None
+        } else {
+            content_drift(&state, &evidence, repo, worktree)
+                .await
+                .map_err(conflict)?
+                .map(|drift| {
+                    format!("the Luuna-owned worktree no longer holds the frozen candidate ({drift}); the diff shows the frozen commits")
+                })
+        };
         let diff = state
             .git
             .review_diff(worktree, base, commit, DISPLAY_DIFF_BYTES)
@@ -526,6 +562,7 @@ pub async fn diff(
             "files": diff_files(&diff.files),
             "attention_paths": attention_paths(&diff.files),
             "worktree_drift": drift,
+            "worktree_reclaimed": reclaimed,
         }));
     }
     let mut view = repositories

@@ -560,7 +560,16 @@ async fn publication_does_not_reuse_a_configured_transport_remote_or_change_loca
         repo.path(),
         &["update-ref", "refs/remotes/origin/preserved", commit],
     );
-    let refs_before = git(repo.path(), &["for-each-ref"]);
+    // Publication itself writes no local ref; once the pull request is open,
+    // reclaiming the worktree keeps the candidate under refs/luuna/ (ADR 0109).
+    let developer_refs = |path: &Path| {
+        git(path, &["for-each-ref"])
+            .lines()
+            .filter(|line| !line.contains("\trefs/luuna/"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let refs_before = developer_refs(repo.path());
     let config_before = fs::read(repo.path().join(".git/config")).unwrap();
 
     let (status, accepted) = harness
@@ -571,7 +580,7 @@ async fn publication_does_not_reuse_a_configured_transport_remote_or_change_loca
     assert_eq!(record["publication_state"], "pr_open", "{record}");
     let branch = record["repositories"]["app"]["branch"].as_str().unwrap();
     assert_eq!(remote_branch(repo.path(), branch).as_deref(), Some(commit));
-    assert_eq!(git(repo.path(), &["for-each-ref"]), refs_before);
+    assert_eq!(developer_refs(repo.path()), refs_before);
     assert_eq!(
         fs::read(repo.path().join(".git/config")).unwrap(),
         config_before
@@ -674,6 +683,32 @@ async fn publication_opens_exactly_one_pull_request_at_the_exact_candidate_commi
     assert_eq!(status, StatusCode::OK, "{same}");
     assert_eq!(harness.requests("POST", "/pulls"), 1);
     assert_eq!(remote_branch(repo.path(), branch).as_deref(), Some(commit));
+    // With its pull request open the workflow gives its worktree back (ADR
+    // 0107); the candidate commit stays under refs/luuna/ and the diff is
+    // read from the developer's repository.
+    let worktree = harness.worktree(&run_id).await;
+    let mut removed = None;
+    for _ in 0..600 {
+        removed = harness
+            .events(&run_id)
+            .await
+            .into_iter()
+            .find(|e| e["type"] == "worktree.removed");
+        if removed.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let removed = removed.expect("the published workflow's worktree was never removed");
+    assert!(!worktree.exists(), "{}", worktree.display());
+    let reference = removed["payload"]["candidate_ref"].as_str().unwrap();
+    assert_eq!(git(repo.path(), &["rev-parse", reference]), commit);
+    let (status, diff) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["worktree_reclaimed"], true);
+    assert_eq!(diff["commit"], commit);
 }
 
 #[tokio::test]
