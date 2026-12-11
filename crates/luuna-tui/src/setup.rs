@@ -1379,96 +1379,157 @@ async fn start_runtime_with_path(
     let url = value("LUUNA_URL").unwrap_or_else(|| default_url.into());
     let client = Client::new(&url, &token)
         .map_err(|_| io::Error::other("Invalid runtime URL or service token"))?;
-    let health = || async {
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            client.get("/health", &Signal::never()),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok())
-    };
-    if !health().await {
-        // Nothing runs Pi while the runtime is stopped: bring it up to date.
-        update_owned_pi(vars, path.as_deref()).await;
-        let executable = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing executable directory"))?
-            .join(if cfg!(windows) {
-                "luuna-runtime.exe"
-            } else {
-                "luuna-runtime"
-            });
-        if !executable.is_file() {
-            return Err(io::Error::other("The runtime executable is missing beside luuna; reinstall the complete Luuna release"));
-        }
-        let private = directory()?;
-        let log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(private.join("runtime.log"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                private.join("runtime.log"),
-                fs::Permissions::from_mode(0o600),
-            )?;
-        }
-        let mut command = Command::new(executable);
-        for (name, value) in vars {
-            if unset(name) && name != crate::credentials::KEYCHAIN_NAMES {
-                command.env(name, value);
-            }
-        }
-        // Credentials kept in the keychain reach only the runtime (ADR 0070).
-        let keychain = crate::credentials::system();
-        let env = |name: &str| std::env::var(name).ok();
-        for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
+    // A runtime that answers, even one still starting, is never joined by a
+    // second one: Luuna waits for it to become ready (luuna-2a39).
+    match wait_while_starting(&client).await {
+        Liveness::Ready => return Ok(client),
+        Liveness::Starting => return Err(still_starting()),
+        Liveness::Absent => {}
+    }
+    // Nothing runs Pi while the runtime is stopped: bring it up to date.
+    update_owned_pi(vars, path.as_deref()).await;
+    let executable = std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing executable directory"))?
+        .join(if cfg!(windows) {
+            "luuna-runtime.exe"
+        } else {
+            "luuna-runtime"
+        });
+    if !executable.is_file() {
+        return Err(io::Error::other(
+            "The runtime executable is missing beside luuna; reinstall the complete Luuna release",
+        ));
+    }
+    let private = directory()?;
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(private.join("runtime.log"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            private.join("runtime.log"),
+            fs::Permissions::from_mode(0o600),
+        )?;
+    }
+    let mut command = Command::new(executable);
+    for (name, value) in vars {
+        if unset(name) && name != crate::credentials::KEYCHAIN_NAMES {
             command.env(name, value);
         }
-        // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
-        // launcher (ADR 0089); the saved settings keep the plain form.
-        if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
-            command.env(
-                "LUUNA_PI_ARGS_JSON",
-                serde_json::to_string(&args).map_err(io::Error::other)?,
-            );
-        }
-        if let Some(path) = &path {
-            command.env("PATH", path);
-        }
-        command
-            .current_dir(&private)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut child = command.spawn()?;
-        let mut ready = false;
-        for _ in 0..100 {
-            if child.try_wait()?.is_some() {
-                // Another launch may have started the same runtime first.
-                if health().await {
-                    ready = true;
-                    break;
-                }
-                return Err(io::Error::other(
+    }
+    // Credentials kept in the keychain reach only the runtime (ADR 0070).
+    let keychain = crate::credentials::system();
+    let env = |name: &str| std::env::var(name).ok();
+    for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
+        command.env(name, value);
+    }
+    // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
+    // launcher (ADR 0089); the saved settings keep the plain form.
+    if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
+        command.env(
+            "LUUNA_PI_ARGS_JSON",
+            serde_json::to_string(&args).map_err(io::Error::other)?,
+        );
+    }
+    if let Some(path) = &path {
+        command.env("PATH", path);
+    }
+    command
+        .current_dir(&private)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn()?;
+    let spawned = tokio::time::Instant::now();
+    let mut answered = false;
+    loop {
+        if child.try_wait()?.is_some() {
+            // Another launch may have started the same runtime first.
+            return match wait_while_starting(&client).await {
+                Liveness::Ready => Ok(client),
+                Liveness::Starting => Err(still_starting()),
+                Liveness::Absent => Err(io::Error::other(
                     "Runtime startup failed; inspect Luuna's private runtime.log",
-                ));
-            }
-            if health().await {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+                )),
+            };
         }
-        if !ready {
-            let _ = child.kill().await;
-            return Err(io::Error::other("Runtime did not become ready; check the private log and whether another service owns the port"));
+        match liveness(&client).await {
+            Liveness::Ready => break,
+            // Alive and opening its data directory: follow its own
+            // readiness rather than a fixed limit. A runtime that answers
+            // is never stopped here, so a slow start never leads to a
+            // second one; past the limit it keeps running and the next
+            // command waits for it again.
+            Liveness::Starting => answered = true,
+            Liveness::Absent if !answered && spawned.elapsed() > NO_ANSWER_LIMIT => {
+                let _ = child.kill().await;
+                return Err(io::Error::other("Runtime did not become ready; check the private log and whether another service owns the port"));
+            }
+            Liveness::Absent => {}
         }
+        if answered && spawned.elapsed() > STARTING_LIMIT {
+            return Err(still_starting());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(client)
+}
+
+/// How long a runtime Luuna started may go without answering at all (not even
+/// `starting`) before Luuna stops it.
+const NO_ANSWER_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long Luuna waits for a runtime that answers `starting` (it is opening
+/// its data directory) to become ready. It is never stopped for being slow.
+const STARTING_LIMIT: Duration = Duration::from_secs(600);
+
+/// What the runtime on a URL says about itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Liveness {
+    /// Health answers: the API is served.
+    Ready,
+    /// Health answers 503: a runtime is there and still starting.
+    Starting,
+    /// No answer: nothing listens, or something that is not a runtime.
+    Absent,
+}
+
+async fn liveness(client: &Client) -> Liveness {
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        client.get("/health", &Signal::never()),
+    )
+    .await
+    {
+        Ok(Ok(_)) => Liveness::Ready,
+        Ok(Err(crate::failures::Failure::Api { status: 503, .. })) => Liveness::Starting,
+        _ => Liveness::Absent,
+    }
+}
+
+/// [`liveness`], waiting up to [`STARTING_LIMIT`] while the runtime is
+/// starting; `Starting` means it still was at the limit.
+async fn wait_while_starting(client: &Client) -> Liveness {
+    let since = tokio::time::Instant::now();
+    loop {
+        let now = liveness(client).await;
+        if now != Liveness::Starting || since.elapsed() > STARTING_LIMIT {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn still_starting() -> io::Error {
+    io::Error::other(format!(
+        "The Luuna runtime is still starting after {} minutes; it keeps running. Try again shortly, or inspect Luuna's private runtime.log",
+        STARTING_LIMIT.as_secs() / 60
+    ))
 }
 
 /// The first executable named `name` on PATH.

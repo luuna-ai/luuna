@@ -1,7 +1,7 @@
-use luuna_runtime::{serve, AppState, ServiceSettings, StartupError, Stopped};
+use luuna_runtime::{serve_opening, AppState, ServiceSettings, StartupError, Stopped};
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod admin;
@@ -21,12 +21,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = ServiceSettings::from_env(|name| std::env::var_os(name))?;
     let data_dir = settings.runtime.data_dir.clone();
     let service_token = settings.runtime.token.clone();
-    let state = AppState::open(settings.runtime)
-        .map_err(|error| StartupError(error.to_string()))?
-        .with_publication(settings.publication)
-        .with_default_store(settings.default_store)
-        .with_store_auto_commit(settings.store_auto_commit)
-        .with_agent_sandbox(true);
+    // Claiming the data directory is quick and refuses a second runtime
+    // before it listens anywhere.
+    let claimed =
+        AppState::claim(settings.runtime).map_err(|error| StartupError(error.to_string()))?;
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, settings.port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -35,19 +33,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cannot listen on {address}: {error}; set LUUNA_PORT to a free port"
             ))
         })?;
-    let address = listener.local_addr()?;
-    eprintln!("Luuna runtime listening on http://{address}");
-    let state = state.with_listen_port(address.port());
-    // The app agent host (ADR 0102) listens on its own socket. It starts after AppState::open
-    // holds the data directory's owner lock, so a second runtime never touches the socket; a
-    // failure leaves the HTTP API serving.
-    match luuna_runtime::app_agent::start(&data_dir, &service_token) {
-        Ok(socket) => eprintln!("Luuna app agent socket at {}", socket.display()),
-        Err(error) => eprintln!("luuna-runtime: the app agent host is off: {error}"),
-    }
-    drop(service_token);
-    watch_termination_signals(state.clone());
-    match serve(listener, state, DRAIN_DEADLINE).await? {
+    let port = listener.local_addr()?.port();
+    // The "listening on http://…" line follows once the API is served; until
+    // then health answers `starting`.
+    eprintln!(
+        "luuna-runtime: starting; health answers on port {port} while the data directory opens"
+    );
+    let publication = settings.publication;
+    let default_store = settings.default_store;
+    let store_auto_commit = settings.store_auto_commit;
+    // Opening the database (integrity check, migrations, recovery) can take
+    // seconds; health answers `starting` meanwhile (luuna-2a39).
+    let open = move || {
+        let started = Instant::now();
+        let state = claimed
+            .open()
+            .map_err(|error| StartupError(error.to_string()))?
+            .with_publication(publication)
+            .with_default_store(default_store)
+            .with_store_auto_commit(store_auto_commit)
+            .with_agent_sandbox(true)
+            .with_listen_port(port);
+        eprintln!(
+            "luuna-runtime: opened the data directory in {} ms",
+            started.elapsed().as_millis()
+        );
+        // The app agent host (ADR 0102) listens on its own socket. It starts after the data
+        // directory's owner lock is held, so a second runtime never touches the socket; a
+        // failure leaves the HTTP API serving.
+        match luuna_runtime::app_agent::start(&data_dir, &service_token) {
+            Ok(socket) => eprintln!("Luuna app agent socket at {}", socket.display()),
+            Err(error) => eprintln!("luuna-runtime: the app agent host is off: {error}"),
+        }
+        drop(service_token);
+        watch_termination_signals(state.clone());
+        Ok(state)
+    };
+    match serve_opening(listener, open, DRAIN_DEADLINE).await? {
         Stopped::Drained => {
             eprintln!("luuna-runtime: stopped");
             Ok(())
