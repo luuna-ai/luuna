@@ -1825,6 +1825,7 @@ async fn schedule_writer(
             &observation.head_commit,
             &repository.default_branch,
             &base,
+            &writer_paths(&plan, &task.repository_id),
         )
         .await?;
         plan.base_commits.insert(task.repository_id.clone(), actual);
@@ -2034,11 +2035,30 @@ pub(crate) fn effective_plan(
     plan
 }
 
+/// The start of the refusal when commits on the default branch since a
+/// plan's approved base change paths the plan writes (luuna-fbca). The steward
+/// reads it to scout the ticket again without counting a failed cycle.
+pub(crate) const MAIN_CHANGED_WRITER_PATHS: &str =
+    "the default branch changed paths this plan writes";
+
+/// The paths `plan` writes in `repository_id`: every writing task's paths.
+pub(crate) fn writer_paths(plan: &PlanRevision, repository_id: &str) -> Vec<String> {
+    plan.tasks
+        .iter()
+        .filter(|t| t.repository_id == repository_id && t.operations.contains(&Operation::Write))
+        .flat_map(|t| t.paths.iter().cloned())
+        .collect()
+}
+
 /// Where a first implementation of `repository_id` starts: the workflow's
 /// current base when HEAD is still at it (store-only commits aside), or the
-/// checkout's current base when that descends from it, in which case the
-/// second value is the advance to record. Anything else (history rewritten,
-/// another branch checked out) refuses with the reason.
+/// checkout's current base when that descends from it and the commits between
+/// change none of `writer_paths`, in which case the second value is the
+/// advance to record. Commits that change a writer path refuse with
+/// [`MAIN_CHANGED_WRITER_PATHS`] and the paths, so the ticket is planned again
+/// against the code it will change. Anything else (history rewritten, another
+/// branch checked out) refuses with the reason.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn implementation_base(
     state: &AppState,
     root: &FsPath,
@@ -2047,6 +2067,7 @@ pub(crate) async fn implementation_base(
     head: &str,
     default_branch: &str,
     base: &str,
+    writer_paths: &[String],
 ) -> Result<(String, Option<Value>), ApiError> {
     if crate::stores::at_planned_base(state, root, base, head).await {
         return Ok((base.to_owned(), None));
@@ -2068,6 +2089,38 @@ pub(crate) async fn implementation_base(
     let current = crate::stores::store_base(state, root, head, Some(base)).await;
     if current == base {
         return Ok((current, None));
+    }
+    let changed = state
+        .git
+        .developer_paths_between(root, base, &current)
+        .await
+        .map_err(|e| {
+            conflict(format!(
+                "repository {repository_id}: could not read what changed between the approved base {base} and the current base {current} ({e}); plan again"
+            ))
+        })?;
+    let touched: Vec<&String> = changed
+        .iter()
+        .filter(|path| {
+            writer_paths
+                .iter()
+                .any(|scope| luuna_domain::path_within(path, scope))
+        })
+        .collect();
+    if !touched.is_empty() {
+        const SHOWN: usize = 10;
+        let mut list = touched
+            .iter()
+            .take(SHOWN)
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if touched.len() > SHOWN {
+            list.push_str(&format!(" and {} more", touched.len() - SHOWN));
+        }
+        return Err(conflict(format!(
+            "{MAIN_CHANGED_WRITER_PATHS} in repository {repository_id} between its approved base {base} and the current base {current}: {list}; plan again so the plan sees them"
+        )));
     }
     Ok((
         current.clone(),

@@ -136,3 +136,92 @@ async fn a_plan_whose_base_was_rewritten_out_of_history_still_refuses() {
         .iter()
         .any(|e| e == "workflow.base_advanced"));
 }
+
+#[tokio::test]
+async fn a_queued_plan_whose_writer_paths_changed_on_main_refuses_with_the_paths() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let approved_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    // The plan writes `src`; it is approved but not started.
+    let id = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), false)
+        .await;
+    // The developer merges a change inside `src` (and one outside it) to main.
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/helper.py"), "VALUE = 1\n").unwrap();
+    fs::create_dir_all(repo.path().join("docs")).unwrap();
+    fs::write(repo.path().join("docs/notes.md"), "merged while queued\n").unwrap();
+    git(repo.path(), &["add", "src/helper.py", "docs/notes.md"]);
+    git(repo.path(), &["commit", "-q", "-m", "feat: helper"]);
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), approved_base);
+    let before = snapshot(repo.path());
+
+    let (status, body) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/implement"),
+            Some(json!({"provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let reason = body["error"].as_str().unwrap();
+    assert!(
+        reason.contains("src/helper.py")
+            && !reason.contains("docs/notes.md")
+            && reason.contains("plan again"),
+        "{reason}"
+    );
+    // Nothing advanced and nothing started; the checkout is untouched.
+    assert_eq!(harness.run(&id).await["state"], "approved");
+    assert!(!harness
+        .events(&id)
+        .await
+        .iter()
+        .any(|e| e == "workflow.base_advanced"));
+    assert_eq!(snapshot(repo.path()), before);
+}
+
+#[tokio::test]
+async fn a_hands_off_plan_stops_with_the_replan_reason_when_main_changed_its_writer_paths() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    // A holds the repository writer slot, so B is approved but not started.
+    let a = harness
+        .approve_hands_off("write_hold_3", json!({"max_attempts": 2}), true)
+        .await;
+    harness.wait_for_event(&a, "attempt.started").await;
+    let b = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), true)
+        .await;
+    harness.wait_for_event(&b, "workflow.queued").await;
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/helper.py"), "VALUE = 1\n").unwrap();
+    git(repo.path(), &["add", "src/helper.py"]);
+    git(repo.path(), &["commit", "-q", "-m", "feat: helper"]);
+
+    harness
+        .wait_for_event(&b, "workflow.hands_off_stopped")
+        .await;
+    let (_, events) = harness
+        .request("GET", &format!("/api/v1/runs/{b}/events"), None)
+        .await;
+    let stopped = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "workflow.hands_off_stopped")
+        .unwrap();
+    let reason = stopped["payload"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("src/helper.py") && reason.contains("plan again"),
+        "{reason}"
+    );
+    assert!(!events
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type"] == "workflow.base_advanced"));
+    harness.published(&a).await;
+}

@@ -1347,7 +1347,9 @@ pub fn scope_is_directory(entry: &str) -> bool {
             .any(|c| c == '.')
 }
 
-pub(crate) fn path_within(path: &str, prefix: &str) -> bool {
+/// Whether `path` (as Git reports it) falls inside the scope entry `prefix`,
+/// under [`scope_is_directory`] semantics.
+pub fn path_within(path: &str, prefix: &str) -> bool {
     prefix == "."
         || path == prefix
         || (scope_is_directory(prefix)

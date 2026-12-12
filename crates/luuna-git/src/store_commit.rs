@@ -298,6 +298,51 @@ impl GitInspector {
         Ok(true)
     }
 
+    /// The paths the commits from `base` to `head` change, leaving out
+    /// Luuna's own `.luuna/` store, which [`Self::commit_store`] commits and no
+    /// writer owns. A rename names both sides. Read-only; a failed diff is an
+    /// error, never an empty list.
+    pub async fn developer_paths_between(
+        &self,
+        root: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<String>, GitError> {
+        if base == head {
+            return Ok(Vec::new());
+        }
+        let changed = self
+            .store_git(
+                root,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "--name-only",
+                    "-z",
+                    base,
+                    head,
+                    "--",
+                ],
+                &[],
+                None,
+            )
+            .await?;
+        if changed.status != Some(0) {
+            return Err(GitError::Command {
+                command: "diff".into(),
+                detail: changed.stderr.trim().to_owned(),
+            });
+        }
+        let store = format!("{STORE_PATH}/");
+        Ok(changed
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty() && !path.starts_with(store.as_bytes()))
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect())
+    }
+
     /// Whether `.gitattributes` should be committed with the stores.
     async fn store_attributes(&self, root: &Path, head: Option<&str>) -> Result<bool, GitError> {
         let path = root.join(ATTRIBUTES);
