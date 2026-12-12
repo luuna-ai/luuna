@@ -13,6 +13,19 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `build-identity` prints the content digest health reports, so a client
+    // can tell whether the runtime that answers is this build (luuna-bd04).
+    // It reads no settings and touches no data directory.
+    {
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        if arguments.first().and_then(|a| a.to_str()) == Some("build-identity") {
+            if arguments.len() != 1 {
+                return Err("usage: luuna-runtime build-identity".into());
+            }
+            println!("{}", env!("LUUNA_BUILD_IDENTITY"));
+            return Ok(());
+        }
+    }
     // `backup`, `restore`, `check` and `doctor` maintain or diagnose the data
     // directory and host, then exit.
     if let Some(outcome) = admin::dispatch(std::env::args_os().skip(1)) {

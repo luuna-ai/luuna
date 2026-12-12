@@ -2063,7 +2063,7 @@
     },
     {
       "id": "runs.publication.repair",
-      "title": "Repair a published candidate after its pull request failed CI",
+      "title": "Repair a published candidate after its pull request failed CI or a person's review found problems",
       "method": "POST",
       "route": "/api/v1/runs/{id}/publication/repair",
       "client_method": "repairPublication",

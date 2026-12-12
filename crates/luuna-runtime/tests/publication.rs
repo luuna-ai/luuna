@@ -354,6 +354,25 @@ impl Harness {
         )
         .await
     }
+    async fn review_findings(
+        &self,
+        run_id: &str,
+        hash: &Value,
+        findings: Value,
+        by: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut body = json!({"candidate_hash": hash, "provider": "test", "model": "synthetic",
+            "review_findings": findings});
+        if let Some(by) = by {
+            body["reviewed_by"] = json!(by);
+        }
+        self.request(
+            "POST",
+            &format!("/api/v1/runs/{run_id}/publication/repair"),
+            Some(body),
+        )
+        .await
+    }
     async fn validate(&self, run_id: &str, hash: &Value) -> (StatusCode, Value) {
         self.request(
             "POST",
@@ -1709,6 +1728,126 @@ async fn a_ci_failure_drives_a_bounded_repair_that_invalidates_the_published_can
         fs::read_to_string(repo.path().join("src/main.py")).unwrap(),
         "print('fixture')\n"
     );
+}
+
+#[tokio::test]
+async fn a_person_review_of_the_published_pull_request_drives_a_bounded_repair_carrying_the_findings(
+) {
+    // luuna-2c07: CI passed and the runtime's own review passed, but a person
+    // reviewing the published pull request finds a problem. The findings are
+    // recorded against the run and the repair writer gets them as evidence.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let (run_id, _ticket, candidate) = harness
+        .reviewed_with(repo.path(), "person_review_repair")
+        .await;
+    let hash = candidate["hash"].clone();
+    let finding = json!([{
+        "summary": "src/main.py must print the reviewed greeting, not the draft one",
+        "path": "src/main.py",
+        "line": 1,
+    }]);
+    // Before any publication there is nothing to send findings against.
+    let (status, refused) = harness
+        .review_findings(&run_id, &hash, finding.clone(), Some("Brody"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    let (status, _) = harness.publish(&run_id, &hash, "publish-review").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let open = harness.publication_settled(&run_id).await;
+    assert_eq!(open["publication_state"], "pr_open", "{open}");
+    set_check_runs(
+        &harness,
+        vec![json!({"name": "ci-unit", "status": "completed", "conclusion": "success"})],
+    );
+
+    // Findings need a reviewer's name and some words; an empty list is the
+    // CI repair, which passing CI refuses. Nothing is invalidated by these.
+    let (status, refused) = harness
+        .review_findings(&run_id, &hash, finding.clone(), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("reviewed_by"),
+        "{refused}"
+    );
+    let (status, refused) = harness
+        .review_findings(&run_id, &hash, json!([{"summary": "  "}]), Some("Brody"))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let (status, refused) = harness
+        .review_findings(&run_id, &hash, json!([]), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("ci success"),
+        "{refused}"
+    );
+    assert_eq!(harness.run(&run_id).await["state"], "reviewed");
+
+    // The findings are admitted although CI passed.
+    let (status, accepted) = harness
+        .review_findings(&run_id, &hash, finding.clone(), Some("Brody"))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    assert_eq!(accepted["superseded_by_repair"], true, "{accepted}");
+    assert_eq!(accepted["run"]["state"], "implementing", "{accepted}");
+    let superseded_reason = accepted["superseded_reason"].as_str().unwrap();
+    assert!(
+        superseded_reason.contains("reviewed by Brody"),
+        "{superseded_reason}"
+    );
+    assert!(
+        superseded_reason.contains("print the reviewed greeting"),
+        "{superseded_reason}"
+    );
+    assert!(
+        superseded_reason.contains("pull request #1"),
+        "{superseded_reason}"
+    );
+    let settled = harness.settled(&run_id).await;
+    assert_eq!(settled["state"], "validating", "{settled}");
+    let events = harness.events(&run_id).await;
+    let requested = events
+        .iter()
+        .find(|e| e["type"] == "publication.repair_requested")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    assert_eq!(requested["payload"]["candidate_hash"], hash);
+    assert_eq!(requested["payload"]["reviewed_by"], "Brody");
+    assert_eq!(
+        requested["payload"]["review_findings"][0]["path"],
+        "src/main.py"
+    );
+    assert_eq!(requested["payload"]["review_findings"][0]["line"], 1);
+    assert_eq!(
+        requested["payload"]["review_findings"][0]["pull_request"]["number"],
+        1
+    );
+    let invalidated = events
+        .iter()
+        .find(|e| e["type"] == "candidate.invalidated")
+        .unwrap();
+    assert_eq!(invalidated["payload"]["content_drift"], false);
+    let (_, attempts) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/attempts"), None)
+        .await;
+    let attempts = attempts.as_array().unwrap();
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(
+        attempts[1]["payload"]["trigger"], "review_repair",
+        "{attempts:?}"
+    );
+    // The synthetic writer only repairs when its evidence quotes the finding.
+    let worktree = harness.worktree(&run_id).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("src/main.py"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "print('repaired after the review finding')\n"
+    );
+    // The pull request stays the developer's.
+    assert_no_merge_requests(&harness.fake);
+    assert_eq!(harness.requests("PATCH", "/pulls"), 0);
 }
 
 #[tokio::test]

@@ -747,6 +747,53 @@ async fn read_event_pages(
     }
 }
 
+/// `--finding` (repeatable) and `--by` of `publication-repair`: a person's review findings on
+/// the published pull request (luuna-2c07). A finding reads `<path>:<line>: <text>` when it starts
+/// with a path and a line number, otherwise it is all text.
+fn review_findings(input: &Input, body: &mut J) -> Result<(), Failure> {
+    let texts: Vec<String> = input
+        .list("finding")
+        .iter()
+        .map(|t| js_trim(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let by = input.text_if("by").map(|t| js_trim(&t)).unwrap_or_default();
+    if texts.is_empty() {
+        if !by.is_empty() {
+            return Err(refusal(
+                "--by names who reviewed the pull request; send it with --finding.",
+            ));
+        }
+        return Ok(());
+    }
+    if by.is_empty() {
+        return Err(refusal("Name who reviewed the pull request with --by."));
+    }
+    let findings: Vec<J> = texts.iter().map(|t| finding(t)).collect();
+    body.set("review_findings", J::Arr(findings));
+    body.set("reviewed_by", J::str(by));
+    Ok(())
+}
+
+/// One finding: `src/a.rs:12: text` is anchored to that file and line, anything else is text.
+fn finding(text: &str) -> J {
+    let anchored = text.split_once(": ").and_then(|(head, rest)| {
+        let (path, line) = head.rsplit_once(':')?;
+        let line: u64 = line.parse().ok().filter(|l| *l > 0)?;
+        let plain = !path.is_empty() && !path.chars().any(char::is_whitespace);
+        (plain && !rest.trim().is_empty())
+            .then(|| (path.to_string(), line, rest.trim().to_string()))
+    });
+    match anchored {
+        Some((path, line, summary)) => obj![
+            ("summary", J::str(summary)),
+            ("path", J::str(path)),
+            ("line", J::Num(line as f64))
+        ],
+        None => obj![("summary", J::str(text))],
+    }
+}
+
 async fn candidate_hash(
     client: &Client,
     run: &str,
@@ -2314,6 +2361,9 @@ pub async fn run(
             if command.id == "runs.validate" {
                 body.set("auto_repair", J::Bool(input.truthy("auto-repair")));
             }
+            if command.id == "runs.publication.repair" {
+                review_findings(input, &mut body)?;
+            }
             model_settings(input, &mut body);
             if !full_hash(&hash) {
                 return Err(Failure::error("Use the candidate's complete hash."));
@@ -3039,6 +3089,41 @@ mod tests {
                 .map(|(n, v)| ((*n).to_owned(), v.clone()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn review_findings_need_a_reviewer_and_read_a_path_and_line_when_given() {
+        let s = |v: &str| FlagValue::Str(v.into());
+        let findings =
+            |items: &[&str]| FlagValue::List(items.iter().map(|i| (*i).to_owned()).collect());
+        // Neither flag: the CI repair body is unchanged.
+        let mut body = J::obj();
+        review_findings(&input(&[]), &mut body).unwrap();
+        assert_eq!(body.stringify().unwrap(), "{}");
+        // A finding needs --by, and --by needs a finding.
+        let mut body = J::obj();
+        assert!(review_findings(&input(&[("finding", s("wrong"))]), &mut body).is_err());
+        assert!(review_findings(&input(&[("by", s("Brody"))]), &mut body).is_err());
+        let mut body = J::obj();
+        review_findings(
+            &input(&[
+                (
+                    "finding",
+                    findings(&[
+                        "crates/a/src/lib.rs:12: the scan misses quoted values",
+                        "note: keep the old message",
+                        "  ",
+                    ]),
+                ),
+                ("by", s(" Brody ")),
+            ]),
+            &mut body,
+        )
+        .unwrap();
+        assert_eq!(
+            body.stringify().unwrap(),
+            r#"{"review_findings":[{"summary":"the scan misses quoted values","path":"crates/a/src/lib.rs","line":12},{"summary":"note: keep the old message"}],"reviewed_by":"Brody"}"#
+        );
     }
 
     #[test]

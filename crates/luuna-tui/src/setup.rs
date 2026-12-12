@@ -1532,14 +1532,7 @@ async fn start_runtime_with_path(
     }
     // Nothing runs Pi while the runtime is stopped: bring it up to date.
     update_owned_pi(vars, path.as_deref()).await;
-    let executable = std::env::current_exe()?
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing executable directory"))?
-        .join(if cfg!(windows) {
-            "luuna-runtime.exe"
-        } else {
-            "luuna-runtime"
-        });
+    let executable = installed_runtime()?;
     if !executable.is_file() {
         return Err(io::Error::other(
             "The runtime executable is missing beside luuna; reinstall the complete Luuna release",
@@ -1618,6 +1611,72 @@ async fn start_runtime_with_path(
 /// How long a runtime Luuna started may go without answering at all (not even
 /// `starting`) before Luuna stops it.
 const NO_ANSWER_LIMIT: Duration = Duration::from_secs(20);
+
+/// The `luuna-runtime` installed beside this client: the one Luuna starts.
+pub fn installed_runtime() -> io::Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing executable directory"))?
+        .join(if cfg!(windows) {
+            "luuna-runtime.exe"
+        } else {
+            "luuna-runtime"
+        }))
+}
+
+/// One line for stderr when the runtime that answers was built from other
+/// sources than `installed`, the runtime beside this client: after a
+/// rebuild the old runtime keeps running until it is restarted. Commands
+/// still answer from it, so nothing is refused and stdout (JSON included)
+/// is untouched (luuna-bd04). `None` when the builds match or either
+/// identity cannot be read; `program` is the command's name (`lu`).
+pub async fn stale_build_note(client: &Client, installed: &Path, program: &str) -> Option<String> {
+    let health = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.get("/health", &Signal::never()),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let running = health.get("build_identity").as_str()?.trim().to_owned();
+    // The installed runtime prints its identity and exits; it reads no
+    // settings and no data directory. With no environment, a runtime too old
+    // to know the command refuses to start for want of a token.
+    let mut command = Command::new(installed);
+    command
+        .arg("build-identity")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let installed = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    let bound = |identity: &str| identity.starts_with("sha256:");
+    if !bound(&running) || !bound(&installed) || running == installed {
+        return None;
+    }
+    let short = |identity: &str| identity.chars().take(19).collect::<String>();
+    // A runtime from before luuna-bd04, or one busy admitting a run, does
+    // not say which runs are active: say so rather than imply none are.
+    let runs = match health.get("active_runs").as_arr().map(Vec::len) {
+        None => "it does not report its active runs, so check them with run list first".to_owned(),
+        Some(0) => "no runs are active".to_owned(),
+        Some(1) => "1 active run would be stopped (an implementing writer may finish its attempt first)".to_owned(),
+        Some(n) => format!("{n} active runs would be stopped (implementing writers may finish their attempt first)"),
+    };
+    Some(format!(
+        "Luuna: the running runtime is build {}, not the installed {}; commands still answer from the running one. To load the new build, run {program} shutdown and then any {program} command ({runs}).",
+        short(&running),
+        short(&installed),
+    ))
+}
 
 /// How long Luuna waits for a runtime that answers `starting` (it is opening
 /// its data directory) to become ready. It is never stopped for being slow.

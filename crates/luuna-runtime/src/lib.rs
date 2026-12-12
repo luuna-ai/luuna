@@ -506,6 +506,22 @@ impl AppState {
         runs
     }
 
+    /// The runs holding one of the active slots, sorted: what an orderly
+    /// stop signals (or, for implementing writers, waits for). A launcher
+    /// reads them from health before it restarts the runtime (luuna-bd04).
+    /// Admission holds the slots' lock across database work, and health
+    /// never waits on the database, so `None` (unknown) while it is held.
+    pub(crate) fn active_runs(&self) -> Option<Vec<String>> {
+        let active = match self.active.try_lock() {
+            Ok(active) => active,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let mut runs: Vec<String> = active.keys().cloned().collect();
+        runs.sort();
+        Some(runs)
+    }
+
     /// End the wait for writers at once; they are then interrupted as any
     /// other owned work (a second `POST /api/v1/shutdown`).
     pub(crate) fn cut_writer_wait(&self) {
@@ -1465,7 +1481,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     // `native_execution`: approved writers and required checks run with the
     // developer's host permissions; the tool-free demo is one run profile.
     Json(
-        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"pid":std::process::id(),"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS"),"waiting_for_writers":state.waiting_for_writers()}),
+        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"pid":std::process::id(),"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS"),"waiting_for_writers":state.waiting_for_writers(),"active_runs":state.active_runs()}),
     )
 }
 
@@ -2270,6 +2286,62 @@ mod ownership_tests {
         );
         let reopened = AppState::open(config(root.path())).unwrap();
         drop(reopened);
+    }
+
+    /// A launcher that restarts the runtime reads which runs hold an active
+    /// slot from health, so it can report or wait for them first (luuna-bd04).
+    #[tokio::test]
+    async fn health_lists_the_active_runs_a_restart_would_interrupt() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::open(config(root.path())).unwrap();
+        let app = router(state.clone());
+        let health = |app: Router| async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri("/health")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        assert_eq!(health(app.clone()).await["active_runs"], json!([]));
+        {
+            let mut active = state.active.lock().unwrap();
+            active.insert("run-b".into(), watch::channel(false).0);
+            active.insert("run-a".into(), watch::channel(false).0);
+        }
+        assert_eq!(
+            health(app.clone()).await["active_runs"],
+            json!(["run-a", "run-b"])
+        );
+        // An admission holds the slots' lock across database work; health
+        // answers at once and reports the list as unknown meanwhile.
+        let slots = state.active.clone();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = slots.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        });
+        held_rx.recv().unwrap();
+        let busy = tokio::time::timeout(Duration::from_secs(30), health(app.clone()))
+            .await
+            .expect("health must not wait for the slots' lock");
+        assert_eq!(busy["active_runs"], Value::Null, "{busy}");
+        assert!(busy["build_identity"].is_string(), "{busy}");
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(health(app).await["active_runs"], json!(["run-a", "run-b"]));
     }
 
     #[tokio::test]
