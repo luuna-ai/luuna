@@ -69,7 +69,15 @@ pub struct ServiceSettings {
     pub default_store: DefaultStore,
     /// Whether changes to a checkout's `.luuna/` stores are committed (ADR 0068).
     pub store_auto_commit: bool,
+    /// How long an orderly stop waits for implementing writers
+    /// (`LUUNA_WRITER_DRAIN_SECONDS`, luuna-6adb).
+    pub writer_drain: Duration,
 }
+
+/// The service binary's default wait for implementing writers at an orderly
+/// stop (luuna-6adb): long enough for a typical writer attempt to finish, so
+/// a restart does not cost the workflow its approved plan.
+pub const DEFAULT_WRITER_DRAIN: Duration = Duration::from_secs(600);
 
 /// Where a newly registered project keeps its component stores (ADR 0067).
 /// `LUUNA_DEFAULT_STORE_MODE` selects it for the service binary; an in-process
@@ -179,6 +187,14 @@ impl ServiceSettings {
                 })?,
             None => 600,
         };
+        let writer_drain = match text("LUUNA_WRITER_DRAIN_SECONDS")? {
+            Some(raw) => raw.parse::<u64>().map(Duration::from_secs).map_err(|_| {
+                StartupError(format!(
+                    "LUUNA_WRITER_DRAIN_SECONDS must be a whole number of seconds, 0 to stop writers at once (got {raw:?})"
+                ))
+            })?,
+            None => DEFAULT_WRITER_DRAIN,
+        };
         Ok(Self {
             runtime: RuntimeConfig {
                 data_dir,
@@ -196,6 +212,7 @@ impl ServiceSettings {
             publication,
             default_store,
             store_auto_commit,
+            writer_drain,
         })
     }
 }
@@ -226,6 +243,14 @@ pub struct AppState {
     /// binary always turns it on; only an in-process router starts without it.
     agent_sandbox: bool,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    /// How long an orderly stop waits for implementing writers, in
+    /// milliseconds; shared by every clone (luuna-6adb).
+    writer_drain_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Runs whose implementing writer an orderly stop is waiting for: the
+    /// shutdown broadcast skips them until they leave `implementing`, the
+    /// wait ends or a second shutdown request cuts it short.
+    waiting_writers: Arc<Mutex<std::collections::HashSet<String>>>,
+    writer_wait_cut: Arc<std::sync::atomic::AtomicBool>,
     shutdown_requested: Arc<Notify>,
     admission: Arc<RwLock<()>>,
     request_slots: Arc<tokio::sync::Semaphore>,
@@ -358,6 +383,9 @@ impl ClaimedDataDir {
             store_auto_commit: false,
             agent_sandbox: false,
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            writer_drain_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            waiting_writers: Arc::new(Mutex::new(Default::default())),
+            writer_wait_cut: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutdown_requested: Arc::new(Notify::new()),
             admission: Arc::new(RwLock::new(())),
             request_slots: Arc::new(tokio::sync::Semaphore::new(32)),
@@ -446,6 +474,39 @@ impl AppState {
         self
     }
 
+    /// How long an orderly stop waits for writers that are implementing
+    /// before it interrupts them (luuna-6adb). The service binary passes
+    /// `LUUNA_WRITER_DRAIN_SECONDS` (default [`DEFAULT_WRITER_DRAIN`]); an
+    /// in-process runtime waits for none unless told to. Applies to every
+    /// clone of this state.
+    pub fn with_writer_drain(self, drain: Duration) -> Self {
+        let millis = u64::try_from(drain.as_millis()).unwrap_or(u64::MAX);
+        self.writer_drain_ms
+            .store(millis, std::sync::atomic::Ordering::SeqCst);
+        self
+    }
+
+    fn writer_drain(&self) -> Duration {
+        Duration::from_millis(
+            self.writer_drain_ms
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// The runs an orderly stop is still waiting for, sorted.
+    pub(crate) fn waiting_for_writers(&self) -> Vec<String> {
+        let mut runs: Vec<String> = recover(&self.waiting_writers).iter().cloned().collect();
+        runs.sort();
+        runs
+    }
+
+    /// End the wait for writers at once; they are then interrupted as any
+    /// other owned work (a second `POST /api/v1/shutdown`).
+    pub(crate) fn cut_writer_wait(&self) {
+        self.writer_wait_cut
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Runs every agent session in the OS sandbox (ADR 0072). The service
     /// binary always sets it; a trusted `.luuna/config.toml` is the only way
     /// out for a project.
@@ -480,10 +541,14 @@ impl AppState {
 
     /// Signal every owned worker that was not signalled yet; returns how many
     /// were. Repeating it never re-notifies a worker already stopping.
+    /// Runs an orderly stop is waiting for (luuna-6adb) are skipped until
+    /// the wait for them ends.
     pub fn cancel_active(&self) -> usize {
+        let waiting = recover(&self.waiting_writers).clone();
         recover(&self.active)
-            .values()
-            .filter(|signal| signal.send_if_modified(|stop| !std::mem::replace(stop, true)))
+            .iter()
+            .filter(|(run_id, _)| !waiting.contains(*run_id))
+            .filter(|(_, signal)| signal.send_if_modified(|stop| !std::mem::replace(stop, true)))
             .count()
     }
 
@@ -520,11 +585,13 @@ impl AppState {
         }
     }
 
-    /// Close admission, signal every owned worker and wait (bounded) for
-    /// them to settle as `interrupted`; restart recovery reconciles any that
-    /// do not. Each step is bounded, so an orderly stop always ends.
+    /// Close admission, wait (bounded, luuna-6adb) for writers that are
+    /// implementing to finish, signal every owned worker and wait (bounded)
+    /// for them to settle as `interrupted`; restart recovery reconciles any
+    /// that do not. Each step is bounded, so an orderly stop always ends.
     pub async fn shutdown(&self) {
         self.close_admission().await;
+        self.wait_for_writers().await;
         let signalled = self.cancel_active();
         eprintln!("luuna-runtime: shutting down; signalled {signalled} owned run(s) to stop");
         let deadline = tokio::time::Instant::now() + SETTLE_DEADLINE;
@@ -546,6 +613,93 @@ impl AppState {
             // after the first broadcast; it is stopped as soon as it appears.
             self.cancel_active();
         }
+    }
+
+    /// Writers that are implementing when an orderly stop begins keep
+    /// running, for at most the configured drain, so their candidate is
+    /// recorded and the workflow continues after the restart under the same
+    /// approved plan (luuna-6adb). An interrupted writer instead reserves the
+    /// rest of the approved budgets (ADR 0004) and needs a new plan. Every
+    /// other owned worker is signalled at once, as before; a run leaves the
+    /// wait as soon as it is no longer implementing, so the validation that
+    /// follows its candidate is interrupted and resumes after the restart.
+    async fn wait_for_writers(&self) {
+        let drain = self.writer_drain();
+        if drain.is_zero() {
+            return;
+        }
+        let writers = self.implementing_runs();
+        if writers.is_empty() {
+            return;
+        }
+        recover(&self.waiting_writers).extend(writers.iter().cloned());
+        let reason = format!(
+            "the runtime is stopping; it waits up to {}s for this writer to finish so the workflow keeps its approved plan; a second shutdown request stops it now",
+            drain.as_secs()
+        );
+        if let Ok(mut store) = self.store.lock() {
+            for run_id in &writers {
+                let _ = store.append_event(
+                    run_id,
+                    "workflow.shutdown_waiting",
+                    serde_json::json!({"reason": reason, "wait_seconds": drain.as_secs()}),
+                );
+            }
+        }
+        eprintln!(
+            "luuna-runtime: waiting up to {}s for {} implementing writer(s) to finish ({}); request shutdown again to stop them now",
+            drain.as_secs(),
+            writers.len(),
+            writers.join(", ")
+        );
+        // Everything else stops now.
+        self.cancel_active();
+        let deadline = tokio::time::Instant::now() + drain;
+        loop {
+            let still = self.implementing_runs();
+            recover(&self.waiting_writers).retain(|run_id| still.contains(run_id));
+            // A run that left the wait (its candidate recorded, say) stops now.
+            self.cancel_active();
+            if recover(&self.waiting_writers).is_empty() {
+                eprintln!("luuna-runtime: implementing writers finished");
+                break;
+            }
+            if self
+                .writer_wait_cut
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                eprintln!("luuna-runtime: a second shutdown request ended the wait for writers");
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                eprintln!(
+                    "luuna-runtime: writers still implementing after {}s; interrupting them",
+                    drain.as_secs()
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        recover(&self.waiting_writers).clear();
+    }
+
+    /// Runs with an owned worker whose workflow is `implementing`: a writer
+    /// or repair attempt, its candidate judgement, or a retry between
+    /// attempts.
+    fn implementing_runs(&self) -> Vec<String> {
+        let owned: Vec<String> = recover(&self.active).keys().cloned().collect();
+        let Ok(store) = self.store.lock() else {
+            return Vec::new();
+        };
+        owned
+            .into_iter()
+            .filter(|run_id| {
+                matches!(
+                    store.get_run(run_id),
+                    Ok(Some(run)) if run.state == RunState::Implementing
+                )
+            })
+            .collect()
     }
 
     /// Request the orderly stop, as `POST /api/v1/shutdown` or a termination
@@ -1287,7 +1441,9 @@ async fn resume_after_ready(state: AppState) {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
-    let status = if defaults::ready(
+    let status = if state.shutting_down() {
+        "shutting_down"
+    } else if defaults::ready(
         state.config.provider.as_deref(),
         state.config.model.as_deref(),
     ) {
@@ -1298,7 +1454,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     // `native_execution`: approved writers and required checks run with the
     // developer's host permissions; the tool-free demo is one run profile.
     Json(
-        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"pid":std::process::id(),"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
+        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"pid":std::process::id(),"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS"),"waiting_for_writers":state.waiting_for_writers()}),
     )
 }
 
@@ -1329,6 +1485,11 @@ async fn authenticate(
 
 /// Authenticated, idempotent service stop. Client disconnect is never shutdown.
 async fn request_shutdown(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    // A second request while the stop waits for writers ends that wait
+    // (luuna-6adb): they are interrupted as any other owned work.
+    if state.shutting_down() {
+        state.cut_writer_wait();
+    }
     // Start the stop at once, then close admission before answering, so a
     // client that saw 202 can never start new work.
     state.request_shutdown();

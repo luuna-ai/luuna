@@ -17,7 +17,29 @@ try {
     $process = Get-Process -Id $connection.runtime_pid -ErrorAction SilentlyContinue
     if ($process) {
         if ($process.Path -ne $connection.runtime_path) { throw 'Runtime process identity changed; no process was terminated.' }
-        if (!$process.WaitForExit(15000)) { throw 'Runtime has not exited after 15 seconds; no force termination was attempted.' }
+        # An orderly stop lets implementing writers finish first (luuna-6adb), for up to
+        # LUUNA_WRITER_DRAIN_SECONDS (600 by default). Allow 15 seconds, extended while health
+        # lists writers it waits for, up to that bound plus 30 seconds.
+        $drain = 600
+        if ($env:LUUNA_WRITER_DRAIN_SECONDS -match '^\d{1,9}$') { $drain = [int]$env:LUUNA_WRITER_DRAIN_SECONDS }
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        $longest = [DateTime]::UtcNow.AddSeconds([Math]::Max(15, $drain + 30))
+        $told = $false
+        while (!$process.WaitForExit(1000)) {
+            $waiting = 0
+            try {
+                $health = Invoke-RestMethod -Method Get -Uri ($connection.runtime_url + '/api/v1/health') -MaximumRedirection 0 -TimeoutSec 2
+                if ($health.waiting_for_writers) { $waiting = @($health.waiting_for_writers).Count }
+            } catch { $waiting = 0 }
+            $now = [DateTime]::UtcNow
+            if ($waiting -gt 0) {
+                if (!$told) { Write-Output ('Letting {0} implementing workflow(s) finish their attempt before the runtime stops.' -f $waiting); $told = $true }
+                $extended = $now.AddSeconds(15)
+                if ($extended -gt $longest) { $extended = $longest }
+                if ($extended -gt $deadline) { $deadline = $extended }
+            }
+            if ($now -ge $deadline) { throw 'Runtime has not exited in time; no force termination was attempted.' }
+        }
     }
     Write-Output 'Luuna runtime stopped cleanly. Work and evidence are preserved; the client may stay open.'
 } finally {

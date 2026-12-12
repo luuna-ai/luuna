@@ -583,6 +583,14 @@ fn startup_settings_name_the_variable_and_its_expected_form() {
     assert_eq!(settings.port, 4242);
     assert_eq!(settings.runtime.max_run_seconds, 600);
     assert_eq!(settings.runtime.data_dir, data_dir);
+    // luuna-6adb: an orderly stop waits for implementing writers by default.
+    assert_eq!(settings.writer_drain, luuna_runtime::DEFAULT_WRITER_DRAIN);
+    assert_eq!(
+        ServiceSettings::from_env(variables(&[token, ("LUUNA_WRITER_DRAIN_SECONDS", "0")]))
+            .unwrap()
+            .writer_drain,
+        Duration::ZERO
+    );
     assert!(ServiceSettings::from_env(variables(&[token]))
         .unwrap()
         .runtime
@@ -603,6 +611,10 @@ fn startup_settings_name_the_variable_and_its_expected_form() {
         (
             vec![token, ("LUUNA_RUN_TIMEOUT_SECONDS", "0")],
             "LUUNA_RUN_TIMEOUT_SECONDS must be",
+        ),
+        (
+            vec![token, ("LUUNA_WRITER_DRAIN_SECONDS", "10m")],
+            "LUUNA_WRITER_DRAIN_SECONDS must be a whole number of seconds",
         ),
         (
             vec![token, ("LUUNA_PI_ARGS_JSON", "/path/cli.js")],

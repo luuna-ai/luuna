@@ -1428,3 +1428,53 @@ async fn doctor_describes_the_pi_luuna_launches_beside_a_blank_override() {
         "{notes:?}"
     );
 }
+
+#[tokio::test]
+async fn a_restart_keeps_waiting_while_the_runtime_lets_writers_finish() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::Duration;
+    // The runtime answers for about 3 seconds, reporting a writer it waits
+    // for, then stops: longer than the 1 second grace, so only the
+    // reported writer keeps the restart from giving up (luuna-6adb).
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = polls.clone();
+    let server = support::serve(move |request| match request.path.as_str() {
+        "/api/v1/health" | "/health" if seen.fetch_add(1, Ordering::SeqCst) < 30 => {
+            support::json(serde_json::json!({
+                "status": "shutting_down",
+                "waiting_for_writers": ["run-1"]
+            }))
+        }
+        _ => support::status(503, "{\"error\":\"stopped\"}"),
+    });
+    luuna_tui::setup::wait_for_stop(
+        &server.url(),
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    assert!(polls.load(Ordering::SeqCst) > 10);
+}
+
+#[tokio::test]
+async fn a_restart_gives_up_on_a_runtime_that_keeps_answering_without_writers() {
+    use std::time::Duration;
+    let server = support::serve(|request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => {
+            support::json(serde_json::json!({"status":"shutting_down","waiting_for_writers":[]}))
+        }
+        other => panic!("unexpected request: {other}"),
+    });
+    let err = luuna_tui::setup::wait_for_stop(
+        &server.url(),
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("did not stop"));
+}

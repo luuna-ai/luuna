@@ -28,6 +28,8 @@ export interface Health {
   build_rustc_wrapper?: string;
   /** Profile, optimization and RUSTFLAGS the runtime binary was compiled with. */
   build_flags?: string;
+  /** While an orderly stop waits for implementing writers (status `shutting_down`), their run ids. */
+  waiting_for_writers?: string[];
 }
 
 /** One item of the runtime's doctor report: `ok`, `warning`, or `missing` (which fails a required item). */
