@@ -88,6 +88,10 @@ impl ChangeKind {
                 "azure-pipelines.yml",
                 "**/Jenkinsfile",
             ],
+            // Credential stores by name (luuna-15d2), the pre-push check's
+            // list and more: never every file whose name starts with
+            // `credentials`, which also names source such as
+            // `credentials.rs`.
             Self::Secrets => &[
                 "**/.env",
                 "**/.env.*",
@@ -95,12 +99,38 @@ impl ChangeKind {
                 "**/*.key",
                 "**/*.p12",
                 "**/*.pfx",
+                "**/*.jks",
+                "**/*.keystore",
+                "**/*.ppk",
+                "**/*.kdbx",
                 "**/id_rsa*",
+                "**/id_dsa*",
+                "**/id_ecdsa*",
                 "**/id_ed25519*",
-                "**/credentials*",
+                "**/credentials",
+                "**/credentials.json",
+                "**/credentials.toml",
+                "**/credentials.yaml",
+                "**/credentials.yml",
+                "**/credentials.xml",
+                "**/credentials.ini",
+                "**/credentials.env",
+                "**/.credentials*",
+                "**/.git-credentials",
+                "**/auth.json",
+                "**/secrets.json",
+                "**/secrets.toml",
+                "**/secrets.yaml",
+                "**/secrets.yml",
                 "**/secrets/**",
+                "**/.aws/**",
+                "**/.ssh/**",
                 "**/.npmrc",
                 "**/.netrc",
+                "**/_netrc",
+                "**/.pypirc",
+                "**/.htpasswd",
+                "**/.pgpass",
             ],
         }
     }
@@ -179,6 +209,24 @@ impl ApprovalPolicy {
             return invalid("expires_at must be an RFC 3339 time");
         }
         Ok(())
+    }
+
+    /// Why the policy forbids a change to the repository file `path`: each
+    /// forbidden glob it matches, and each forbidden kind with the first of
+    /// its patterns it matches. Empty when the policy allows the change.
+    pub fn forbids(&self, path: &str) -> Vec<String> {
+        let mut reasons: Vec<String> = self
+            .forbidden_paths
+            .iter()
+            .filter(|glob| glob_matches(glob, path))
+            .map(|glob| format!("forbidden_paths {glob}"))
+            .collect();
+        for kind in &self.forbid {
+            if let Some(glob) = kind.patterns().iter().find(|g| glob_matches(g, path)) {
+                reasons.push(format!("forbid {} ({glob})", kind.as_str()));
+            }
+        }
+        reasons
     }
 
     /// The policy's content identity (`sha256:`), over its canonical JSON.
@@ -329,6 +377,30 @@ pub fn glob_touches(glob: &str, prefix: &str, existing: &[String]) -> bool {
     literal.len() > path.len() && literal[..path.len()] == path[..]
 }
 
+/// Whether `text` names the repository file `path` (luuna-15d2): its file
+/// name appears as a word of its own, ASCII case ignored, alone or at the end
+/// of any path. "Add the dependency to Cargo.toml" names `crates/x/Cargo.toml`;
+/// "update the cargo docs" and "Cargo.tomlx" do not. Erring toward a match
+/// leaves the plan for a person, never approves more.
+pub fn text_names_file(text: &str, path: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    let part_of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    text.match_indices(&name).any(|(start, _)| {
+        let before_ends = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !part_of_name(c));
+        let rest = &text[start + name.len()..];
+        // A full stop after the name still ends the word: "edit Cargo.toml."
+        let rest = rest.strip_prefix('.').unwrap_or(rest);
+        before_ends && rest.chars().next().is_none_or(|c| !part_of_name(c))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +457,106 @@ mod tests {
         assert!(glob_touches("src/secret/**", "src", &[]));
         assert!(glob_touches("**/migrations/**", "db/migrations/x", &[]));
         assert!(!glob_touches("docs/**", "src", &[]));
+    }
+
+    fn secrets(path: &str) -> bool {
+        ChangeKind::Secrets
+            .patterns()
+            .iter()
+            .any(|glob| glob_matches(glob, path))
+    }
+
+    #[test]
+    fn secrets_are_credential_stores_not_source_named_credentials() {
+        // luuna-15d2: a Rust module is not a credential store.
+        for source in [
+            "crates/luuna-tui/src/credentials.rs",
+            "src/credentials_test.go",
+            "lib/credentials.py",
+            "docs/credentials.md",
+            "src/secrets.rs",
+        ] {
+            assert!(!secrets(source), "{source}");
+        }
+        for store in [
+            ".env",
+            "app/.env.local",
+            "config/credentials",
+            "config/credentials.json",
+            "config/credentials.toml",
+            "deploy/credentials.yaml",
+            ".claude/.credentials.json",
+            "home/.git-credentials",
+            "auth.json",
+            "codex/auth.json",
+            "config/secrets.yml",
+            "secrets/token.txt",
+            "tls/server.pem",
+            "keys/id_ed25519",
+            "keys/id_ecdsa.pub",
+            "home/.aws/config",
+            "home/.ssh/known_hosts",
+            ".npmrc",
+            ".pypirc",
+            "store/app.keystore",
+        ] {
+            assert!(secrets(store), "{store}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_named_by_its_name_as_a_word() {
+        let path = "crates/luuna-tui/Cargo.toml";
+        for text in [
+            "Add the dependency to Cargo.toml",
+            "add `cargo.toml` entry",
+            "crates/luuna-tui/Cargo.toml gains a feature",
+            "edit Cargo.toml.",
+            "(Cargo.toml)",
+            "Cargo.toml",
+        ] {
+            assert!(text_names_file(text, path), "{text}");
+        }
+        for text in [
+            "update the cargo docs",
+            "Cargo.tomlx stays",
+            "MyCargo.toml",
+            "Cargo.toml.bak is a backup",
+            "",
+        ] {
+            assert!(!text_names_file(text, path), "{text}");
+        }
+        assert!(!text_names_file("anything", ""));
+    }
+
+    #[test]
+    fn forbids_names_each_glob_and_kind() {
+        let policy = ApprovalPolicy {
+            schema: APPROVAL_POLICY_SCHEMA.into(),
+            repositories: vec!["app".into()],
+            allowed_paths: vec!["**".into()],
+            forbidden_paths: vec!["vendor/**".into()],
+            max_cost_usd: 1.0,
+            max_attempts: 1,
+            max_workers: 1,
+            max_repairs: 0,
+            forbid: vec![ChangeKind::Dependencies, ChangeKind::Secrets],
+            require_passing_baseline: false,
+            expires_at: "2100-01-01T00:00:00Z".into(),
+        };
+        assert_eq!(
+            policy.forbids("crates/x/Cargo.toml"),
+            vec!["forbid dependencies (**/Cargo.toml)".to_owned()]
+        );
+        assert_eq!(
+            policy.forbids("vendor/.env"),
+            vec![
+                "forbidden_paths vendor/**".to_owned(),
+                "forbid secrets (**/.env)".to_owned()
+            ]
+        );
+        assert!(policy.forbids("crates/x/src/credentials.rs").is_empty());
+        assert!(policy.forbids("Cargo.lock").is_empty());
     }
 
     #[test]

@@ -166,6 +166,15 @@ impl Harness {
     }
     /// A ticket and its plan, waiting for approval: (ticket, plan, run id).
     async fn plan(&self, paths: &[&str]) -> (Value, Value, String) {
+        self.plan_for(
+            paths,
+            &["fixture:write_in_scope", "main prints the greeting"],
+        )
+        .await
+    }
+    /// [`Self::plan`] for a ticket with these acceptance criteria, which the
+    /// plan's task takes as its own.
+    async fn plan_for(&self, paths: &[&str], criteria: &[&str]) -> (Value, Value, String) {
         let (status, ticket) = self
             .request(
                 "POST",
@@ -174,7 +183,7 @@ impl Harness {
                     "idempotency_key": format!("key-{}", uuid::Uuid::new_v4()),
                     "title": "Implement the greeting",
                     "intent": "Make src/main.py print the greeting.",
-                    "acceptance_criteria": ["fixture:write_in_scope", "main prints the greeting"],
+                    "acceptance_criteria": criteria,
                     "repository_ids": ["app"],
                 })),
             )
@@ -606,6 +615,116 @@ async fn each_failing_rule_leaves_the_plan_for_a_person() {
         "{outcome}"
     );
     assert_eq!(harness.run(&run).await["state"], "plan_ready");
+}
+
+/// luuna-15d2: a writer's folder holding a dependency file, or a source
+/// file named `credentials`, is no forbidden change unless the plan's
+/// criteria name the file.
+#[tokio::test]
+async fn a_folder_reaches_a_forbidden_kind_only_through_a_file_the_plan_names() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), false).await;
+    fs::write(
+        repo.path().join("src/requirements.txt"),
+        "requests==2.31.0\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("src/credentials.py"),
+        "def load():\n    return None\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(
+        repo.path(),
+        &["commit", "-q", "-m", "a dependency file and a module"],
+    );
+    harness
+        .set_policy(
+            0,
+            with(passing_policy(), "require_passing_baseline", json!(false)),
+        )
+        .await;
+
+    let (_, named, run) = harness
+        .plan_for(
+            &["src"],
+            &[
+                "fixture:write_in_scope",
+                "pin requests in requirements.txt.",
+            ],
+        )
+        .await;
+    let (status, outcome) = harness.by_policy(&named).await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert_eq!(failing(&outcome), vec!["forbid".to_owned()], "{outcome}");
+    let detail = outcome["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["rule"] == "forbid")
+        .unwrap()["detail"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        detail.contains("src/requirements.txt, named in the plan's criteria"),
+        "{detail}"
+    );
+    assert!(!detail.contains("credentials"), "{detail}");
+    assert_eq!(harness.run(&run).await["state"], "plan_ready");
+
+    let (_, plan, _) = harness.plan(&["src"]).await;
+    let (status, outcome) = harness.by_policy(&plan).await;
+    assert_eq!(status, StatusCode::CREATED, "{outcome}");
+    assert_eq!(outcome["approved"], true, "{outcome}");
+}
+
+/// luuna-15d2: a writer may still edit any file in its folder, so a plan the
+/// policy approved is held to the policy at the pre-push check.
+#[tokio::test]
+async fn a_policy_approved_candidate_that_edits_a_forbidden_file_is_never_pushed() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), true).await;
+    harness.set_policy(0, passing_policy()).await;
+    let (_, plan, run) = harness
+        .plan_for(
+            &["src"],
+            &["fixture:write_dependency", "main prints the greeting"],
+        )
+        .await;
+    let (status, outcome) = harness.by_policy(&plan).await;
+    assert_eq!(status, StatusCode::CREATED, "{outcome}");
+    assert_eq!(outcome["approved"], true, "{outcome}");
+    let mut refusal = None;
+    for _ in 0..2400 {
+        refusal = harness
+            .events(&run)
+            .await
+            .into_iter()
+            .find(|e| e["type"] == "publication.refused" && e["payload"]["kind"] == "policy");
+        if refusal.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let Some(refusal) = refusal else {
+        panic!("never refused: {:?}", harness.events(&run).await);
+    };
+    let findings = refusal["payload"]["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule"] == "approval-policy" && f["path"] == "src/requirements.txt"),
+        "{refusal}"
+    );
+    assert!(
+        findings.iter().all(|f| f["path"] != "src/main.py"),
+        "{refusal}"
+    );
+    assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 0);
 }
 
 #[tokio::test]

@@ -10,7 +10,7 @@
 //! "secrets exposure" judgement is advisory; this gate is the deterministic
 //! one the specification requires, and it fails closed when a section of the
 //! patch could not be read.
-use luuna_domain::{check_scope, ChangedPath, PlanRevision};
+use luuna_domain::{check_scope, ApprovalPolicy, ChangedPath, PlanRevision};
 use luuna_git::{DiffFile, DiffShown, ReviewDiff};
 use serde::Serialize;
 
@@ -226,8 +226,29 @@ pub fn scan_repository(
     diff: &ReviewDiff,
     known: &[String],
     binary: &[BinaryContent],
+    standing: Option<&ApprovalPolicy>,
 ) -> Vec<PolicyFinding> {
     let mut findings = Vec::new();
+    // A plan the standing approval policy approved may change no file the
+    // policy forbids, deletions included (luuna-15d2): its folders were
+    // judged on the files the plan names, so this is where a writer that
+    // reached further is stopped.
+    if let Some(policy) = standing {
+        for file in &diff.files {
+            let reasons = policy.forbids(&file.path);
+            if !reasons.is_empty() {
+                findings.push(PolicyFinding::new(
+                    repository_id,
+                    &file.path,
+                    "approval-policy",
+                    format!(
+                        "the standing approval policy approved this plan and forbids changing this file ({}); a person approves a plan that changes it",
+                        reasons.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
     // Approved scope: the same rule the writer's post-session judgement
     // applies, re-checked against the exact patch that will be pushed.
     // The writer task of the repository: an advisory task (ADR 0023) may share
@@ -454,6 +475,7 @@ mod tests {
                 path: path.clone(),
                 bytes: Some(secret),
             }],
+            None,
         );
         assert!(
             found
@@ -470,6 +492,7 @@ mod tests {
                 path: path.clone(),
                 bytes: Some(vec![0, 1, 2, 255, 254]),
             }],
+            None,
         );
         assert!(
             clean
@@ -477,7 +500,7 @@ mod tests {
                 .all(|f| f.rule != "credential-token" && f.rule != "unscanned"),
             "{clean:?}"
         );
-        let unread = scan_repository(&repository, &plan, &diff, &[], &[]);
+        let unread = scan_repository(&repository, &plan, &diff, &[], &[], None);
         assert!(unread.iter().any(|f| f.rule == "unscanned"), "{unread:?}");
     }
 
@@ -525,7 +548,69 @@ mod tests {
             }],
             truncated: false,
         };
-        let findings = scan_repository(&writer.repository_id, &plan, &diff, &[], &[]);
+        let findings = scan_repository(&writer.repository_id, &plan, &diff, &[], &[], None);
         assert!(findings.iter().all(|f| f.rule != "scope"), "{findings:?}");
+    }
+
+    #[test]
+    fn a_policy_approved_candidate_may_not_change_a_file_the_policy_forbids() {
+        let plan: PlanRevision =
+            serde_json::from_str(include_str!("../../../fixtures/domain/plan.valid.json")).unwrap();
+        let repository = plan.tasks[0].repository_id.clone();
+        let changed = |path: &str, status: &str| DiffFile {
+            path: path.into(),
+            status: status.into(),
+            old_blob: "0".repeat(40),
+            new_blob: "1".repeat(40),
+            shown: DiffShown::Text,
+        };
+        let diff = ReviewDiff {
+            text: String::new(),
+            files: vec![
+                changed("crates/x/Cargo.toml", "M"),
+                changed("Cargo.lock", "D"),
+                changed("crates/x/src/credentials.rs", "M"),
+            ],
+            truncated: false,
+        };
+        let policy = luuna_domain::ApprovalPolicy {
+            schema: luuna_domain::APPROVAL_POLICY_SCHEMA.into(),
+            repositories: vec![repository.clone()],
+            allowed_paths: vec!["**".into()],
+            forbidden_paths: Vec::new(),
+            max_cost_usd: 1.0,
+            max_attempts: 1,
+            max_workers: 1,
+            max_repairs: 0,
+            forbid: vec![
+                luuna_domain::ChangeKind::Dependencies,
+                luuna_domain::ChangeKind::Lockfiles,
+                luuna_domain::ChangeKind::Secrets,
+            ],
+            require_passing_baseline: false,
+            expires_at: "2100-01-01T00:00:00Z".into(),
+        };
+        let held = |findings: Vec<PolicyFinding>| -> Vec<String> {
+            findings
+                .into_iter()
+                .filter(|f| f.rule == "approval-policy")
+                .map(|f| f.path)
+                .collect()
+        };
+        // A person's approval: the plan was judged by a person.
+        assert!(held(scan_repository(&repository, &plan, &diff, &[], &[], None)).is_empty());
+        // The policy's: a deleted lockfile is a lockfile change too; a source
+        // file named credentials is not a credential store.
+        assert_eq!(
+            held(scan_repository(
+                &repository,
+                &plan,
+                &diff,
+                &[],
+                &[],
+                Some(&policy)
+            )),
+            vec!["crates/x/Cargo.toml".to_owned(), "Cargo.lock".to_owned()]
+        );
     }
 }
