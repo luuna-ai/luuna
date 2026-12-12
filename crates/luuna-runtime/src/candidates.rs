@@ -17,7 +17,7 @@ use luuna_storage::RunRecord;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -262,39 +262,98 @@ pub(crate) fn worktrees_for(
         .map_err(internal)?
         .worktree_leases(run_id)
         .map_err(internal)?;
-    let expected = state.config.data_dir.join("worktrees").join(run_id);
     let mut worktrees = BTreeMap::new();
     for (repo, commit) in &evidence.candidate.repository_commits {
-        let lease = leases
-            .iter()
-            .rev()
-            .find(|l| &l.repository_id == repo && l.candidate_commit.as_ref() == Some(commit))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "candidate has no owned worktree for repository {repo}"
-                ))
-            })?;
-        let path = PathBuf::from(&lease.path);
-        if !path.starts_with(&expected) {
-            return Err(invalid(format!(
-                "candidate worktree for repository {repo} is outside private run directory"
-            )));
-        }
-        let canonical = path.canonicalize().map_err(|e| invalid(e.to_string()))?;
-        let expected = expected
-            .canonicalize()
-            .map_err(|e| invalid(e.to_string()))?;
-        if !canonical.starts_with(expected) {
-            return Err(invalid(format!(
-                "candidate worktree for repository {repo} resolves outside private directory"
-            )));
-        }
-        // Windows canonical paths carry the `\\?\` verbatim prefix, which Pi's
-        // working directory and the scope guard's root do not; Git and the guard
-        // get the plain form (containment was checked on the canonical one).
-        worktrees.insert(repo.clone(), luuna_git::strip_verbatim_prefix(&canonical));
+        let lease = candidate_lease(&leases, repo, commit)?;
+        worktrees.insert(repo.clone(), owned_worktree(state, run_id, repo, lease)?);
     }
     Ok(worktrees)
+}
+
+/// The newest lease of `run_id` that froze `commit` for `repo`.
+fn candidate_lease<'a>(
+    leases: &'a [luuna_domain::WorktreeLease],
+    repo: &str,
+    commit: &str,
+) -> Result<&'a luuna_domain::WorktreeLease, ApiError> {
+    leases
+        .iter()
+        .rev()
+        .find(|l| l.repository_id == repo && l.candidate_commit.as_deref() == Some(commit))
+        .ok_or_else(|| {
+            invalid(format!(
+                "candidate has no owned worktree for repository {repo}"
+            ))
+        })
+}
+
+/// The lease's worktree, once it is shown to lie inside the run's private
+/// directory.
+fn owned_worktree(
+    state: &AppState,
+    run_id: &str,
+    repo: &str,
+    lease: &luuna_domain::WorktreeLease,
+) -> Result<PathBuf, ApiError> {
+    let expected = state.config.data_dir.join("worktrees").join(run_id);
+    let path = PathBuf::from(&lease.path);
+    if !path.starts_with(&expected) {
+        return Err(invalid(format!(
+            "candidate worktree for repository {repo} is outside private run directory"
+        )));
+    }
+    let canonical = path.canonicalize().map_err(|e| invalid(e.to_string()))?;
+    let expected = expected
+        .canonicalize()
+        .map_err(|e| invalid(e.to_string()))?;
+    if !canonical.starts_with(expected) {
+        return Err(invalid(format!(
+            "candidate worktree for repository {repo} resolves outside private directory"
+        )));
+    }
+    // Windows canonical paths carry the `\\?\` verbatim prefix, which Pi's
+    // working directory and the scope guard's root do not; Git and the guard
+    // get the plain form (containment was checked on the canonical one).
+    Ok(luuna_git::strip_verbatim_prefix(&canonical))
+}
+
+/// Where to read each repository of a frozen candidate for its diff: the
+/// owned worktree, or, once that worktree was reclaimed (ADR 0109), the
+/// developer's registered repository, which keeps the candidate commit under
+/// `refs/luuna/candidates/`. Reclamation is judged per frozen candidate
+/// worktree, not by the run directory, which a later attempt can recreate.
+fn diff_roots(
+    state: &AppState,
+    run: &luuna_storage::RunRecord,
+    evidence: &CandidateEvidence,
+) -> Result<(BTreeMap<String, PathBuf>, BTreeSet<String>), ApiError> {
+    let (leases, roots) = {
+        let store = state.store.lock().map_err(internal)?;
+        let leases = store.worktree_leases(&run.id).map_err(internal)?;
+        let roots: BTreeMap<String, PathBuf> = store
+            .repositories(&run.project_id)
+            .map_err(internal)?
+            .into_iter()
+            .map(|r| (r.repository_id, PathBuf::from(r.local_path)))
+            .collect();
+        (leases, roots)
+    };
+    let mut worktrees = BTreeMap::new();
+    let mut reclaimed = BTreeSet::new();
+    for (repo, commit) in &evidence.candidate.repository_commits {
+        let lease = candidate_lease(&leases, repo, commit)?;
+        let path = if std::path::Path::new(&lease.path).exists() {
+            owned_worktree(state, &run.id, repo, lease)?
+        } else {
+            reclaimed.insert(repo.clone());
+            roots
+                .get(repo)
+                .cloned()
+                .ok_or_else(|| invalid(format!("repository {repo} is not registered")))?
+        };
+        worktrees.insert(repo.clone(), path);
+    }
+    Ok((worktrees, reclaimed))
 }
 
 /// `LUUNA_DEPENDENCY_<PRODUCER>_PATH`/`…_COMMIT` for the checks of one
@@ -496,7 +555,7 @@ pub async fn diff(
         let plan = plan_for(&store, &run)?;
         (run, evidence, plan)
     };
-    let worktrees = worktrees_for(&state, &run.id, &evidence)?;
+    let (worktrees, reclaimed) = diff_roots(&state, &run, &evidence)?;
     // One entry per repository of the set. The top-level fields repeat the
     // first repository's, so a single-repository candidate reads as before.
     let mut repositories = Vec::new();
@@ -506,12 +565,17 @@ pub async fn diff(
         // The diff is between two immutable commits, which a changed worktree
         // does not alter: drift is reported next to it rather than refusing
         // the view.
-        let drift = content_drift(&state, &evidence, repo, worktree)
-            .await
-            .map_err(conflict)?
-            .map(|drift| {
-                format!("the Luuna-owned worktree no longer holds the frozen candidate ({drift}); the diff shows the frozen commits")
-            });
+        let reclaimed = reclaimed.contains(repo);
+        let drift = if reclaimed {
+            None
+        } else {
+            content_drift(&state, &evidence, repo, worktree)
+                .await
+                .map_err(conflict)?
+                .map(|drift| {
+                    format!("the Luuna-owned worktree no longer holds the frozen candidate ({drift}); the diff shows the frozen commits")
+                })
+        };
         let diff = state
             .git
             .review_diff(worktree, base, commit, DISPLAY_DIFF_BYTES)
@@ -526,6 +590,7 @@ pub async fn diff(
             "files": diff_files(&diff.files),
             "attention_paths": attention_paths(&diff.files),
             "worktree_drift": drift,
+            "worktree_reclaimed": reclaimed,
         }));
     }
     let mut view = repositories

@@ -601,6 +601,17 @@ async fn steward_plan_budgets_use_completed_baseline_durations() {
 /// gates. Only the external writer is synthetic: its completed attempt freezes
 /// a candidate, then a transport failure pauses validation without losing it.
 fn paused_workflow(harness: &Harness, repo: &Path, name: &str) -> luuna_domain::PlanRevision {
+    paused_workflow_in(harness, repo, name, None)
+}
+
+/// A paused workflow whose writer, when `worktree` is given, really leased and
+/// released a Git worktree there holding `HEAD` as its candidate commit.
+fn paused_workflow_in(
+    harness: &Harness,
+    repo: &Path,
+    name: &str,
+    worktree: Option<&Path>,
+) -> luuna_domain::PlanRevision {
     use luuna_domain::{Approval, AttemptState, CandidateSet, RunState, Ticket, TicketSource};
     use std::collections::BTreeMap;
 
@@ -661,6 +672,43 @@ fn paused_workflow(harness: &Harness, repo: &Path, name: &str) -> luuna_domain::
         .begin_implementation(&run.id, run.revision, &baseline.environment_fingerprint)
         .unwrap();
     let writer = format!("{name}-writer");
+    if let Some(worktree) = worktree {
+        let head = git(repo, &["rev-parse", "HEAD"]);
+        fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--quiet",
+                worktree.to_str().unwrap(),
+                &head,
+            ],
+        );
+        let lease = luuna_domain::WorktreeLease {
+            id: format!("{name}-lease"),
+            run_id: run.id.clone(),
+            project_id: "fixture".into(),
+            repository_id: "app".into(),
+            path: worktree.to_string_lossy().into_owned(),
+            base_commit: head.clone(),
+            state: luuna_domain::LeaseState::Active,
+            candidate_commit: None,
+            created_at: "2026-12-06T00:00:00Z".into(),
+            released_at: None,
+            reason: None,
+        };
+        store.acquire_worktree_lease(&lease).unwrap();
+        store
+            .release_worktree_lease(
+                &lease.id,
+                luuna_domain::LeaseState::Released,
+                Some(&head),
+                None,
+            )
+            .unwrap();
+    }
     store
         .start_attempt(&writer, &run.id, "implement", 2, json!({}))
         .unwrap();
@@ -820,6 +868,74 @@ async fn stale_paused_bindings_are_dismissed_once_and_survive_restart() {
             assert_eq!(events.last().unwrap()["type"], "run.dismissed");
         }
     }
+}
+
+#[tokio::test]
+async fn a_superseded_paused_workflow_gives_its_worktree_back() {
+    // ADR 0109: a paused workflow whose plan was superseded can only be
+    // planned again, so the steward's sweep removes its worktree and keeps
+    // the candidate commit under refs/luuna/ in the developer's repository.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let worktree = harness
+        .root
+        .join("worktrees")
+        .join("stale-workflow")
+        .join("1")
+        .join("app");
+    let plan = paused_workflow_in(&harness, repo.path(), "stale", Some(&worktree));
+    let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    assert!(worktree.join(".git").exists());
+    let path = harness.root.join("luuna.sqlite3");
+    let mut store = luuna_storage::Store::open(&path).unwrap();
+    let mut next = plan.clone();
+    next.revision += 1;
+    store.save_plan(&next.seal().unwrap()).unwrap();
+    drop(store);
+    harness.autonomy(run_setting()).await;
+    let mut removed = None;
+    for _ in 0..2400 {
+        let store = luuna_storage::Store::open(&path).unwrap();
+        removed = store
+            .events_after("stale-workflow", 0)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.event_type == "worktree.removed");
+        if removed.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let removed = removed.expect("the superseded workflow's worktree was never removed");
+    assert!(
+        removed.payload["reason"]
+            .as_str()
+            .unwrap()
+            .contains("superseded"),
+        "{:?}",
+        removed.payload
+    );
+    assert!(!worktree.exists(), "{}", worktree.display());
+    assert!(!harness.root.join("worktrees/stale-workflow").exists());
+    assert_eq!(
+        git(
+            repo.path(),
+            &[
+                "rev-parse",
+                "refs/luuna/candidates/stale-workflow/stale-lease"
+            ]
+        ),
+        head
+    );
+    assert!(!git(repo.path(), &["worktree", "list"]).contains("stale-workflow"));
+    // The run itself is unchanged: still paused, its records kept.
+    let store = luuna_storage::Store::open(&path).unwrap();
+    assert_eq!(
+        store.get_run("stale-workflow").unwrap().unwrap().state,
+        luuna_domain::RunState::Paused
+    );
+    assert_eq!(store.worktree_leases("stale-workflow").unwrap().len(), 1);
 }
 
 #[tokio::test]

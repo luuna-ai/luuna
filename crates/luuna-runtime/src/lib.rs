@@ -293,6 +293,7 @@ mod policy;
 mod preflight;
 mod projects;
 mod publication;
+mod reclaim;
 mod repo_config;
 pub mod roots;
 mod roots_init;
@@ -578,8 +579,17 @@ impl AppState {
                 }
             }
             let active = supervisor.active.clone();
+            // Reclaiming the run's worktrees (ADR 0109) borrows ownership as
+            // the steward does, so this task keeps none once the worker ends.
+            let ownership = supervisor._owner_lock.as_ref().map(Arc::downgrade);
+            let mut idle = supervisor.clone();
+            idle._owner_lock = None;
             drop(supervisor);
             recover(&active).remove(&run_id);
+            if let Some(owner) = ownership.and_then(|weak| weak.upgrade()) {
+                idle._owner_lock = Some(owner);
+                reclaim::after_settle(&idle, &run_id);
+            }
         });
     }
 
@@ -752,6 +762,7 @@ pub(crate) fn active_run_limit() -> usize {
 pub fn router(state: AppState) -> Router {
     writer::autopilot::resume_on_start(&state);
     steward::resume_on_start(&state);
+    reclaim::sweep_on_start(&state);
     let protected = Router::new()
         .route(
             "/api/v1/projects/{id}/components",
@@ -1611,13 +1622,19 @@ async fn cancel(
     // checks; storage settles it when its candidate is still pending and
     // refuses otherwise.
     if run.state.cancellable_without_worker() || run.state == RunState::Validating {
-        return store
+        let cancelled = store
             .cancel_idle_run(&id)
             .map(|run| (StatusCode::OK, Json(run)))
             .map_err(|error| match error {
                 luuna_storage::StorageError::NotFound(_) => not_found(),
                 error => crate::projects::storage_error(error),
             });
+        drop(store);
+        drop(active);
+        if cancelled.is_ok() {
+            reclaim::after_settle(&state, &id);
+        }
+        return cancelled;
     }
     Err(ApiError(
         StatusCode::CONFLICT,

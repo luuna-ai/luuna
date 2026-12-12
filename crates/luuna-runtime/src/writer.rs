@@ -1495,6 +1495,9 @@ pub async fn implement(
     request: Option<Json<Implement>>,
 ) -> Result<(StatusCode, Json<RunRecord>), crate::ApiDetailError> {
     let request = request.map(|Json(r)| r).unwrap_or_default();
+    // A writer worktree and its check output can take gigabytes: refuse to
+    // start one on a nearly full disk (ADR 0109).
+    crate::reclaim::require_free_disk(&state)?;
     // A plan with several tasks, or any advisory task (ADR 0023), runs its
     // task graph under the scheduler (M4); a single implementer task keeps
     // the writer path exactly as before.
@@ -1617,6 +1620,7 @@ async fn schedule_writer(
     inline_cancel: Option<watch::Receiver<bool>>,
     ci_failure: Option<Value>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
+    crate::reclaim::require_free_disk(&state)?;
     // Only the cheap admission checks happen here; the artifact reads behind the
     // repair feedback run after the repair is exclusively claimed, so rejected or
     // duplicate requests never pay for them.

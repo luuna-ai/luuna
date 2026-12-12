@@ -1653,6 +1653,8 @@ export interface CandidateDiff {
   truncated?: boolean;
   files?: { path: string; status: string; shown: "text" | "summary" | "omitted" }[];
   worktree_drift?: string | null;
+  /** The workflow finished and its worktrees were removed (ADR 0109); the diff was read from the repository. */
+  worktree_reclaimed?: boolean;
 }
 
 export interface CandidateActionRequest {

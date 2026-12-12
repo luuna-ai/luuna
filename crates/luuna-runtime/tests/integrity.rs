@@ -277,7 +277,9 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            if key == ".git/worktrees" || key == ".git/objects" {
+            // Reclaimed worktrees keep their candidate commits under
+            // refs/luuna/ (ADR 0109), beside the worktree bookkeeping.
+            if key == ".git/worktrees" || key == ".git/objects" || key == ".git/refs/luuna" {
                 continue;
             }
             let metadata = fs::symlink_metadata(&path).unwrap();

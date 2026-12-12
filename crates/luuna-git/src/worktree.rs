@@ -662,6 +662,55 @@ impl GitInspector {
             .await?;
         Ok(())
     }
+
+    /// Keep `commit` reachable in the repository at `root` under `reference`
+    /// (which must start with `refs/luuna/`), so removing the Luuna-owned
+    /// worktree that held it as HEAD does not leave the candidate commit to
+    /// `git gc` (ADR 0109). The developer's branches, index and files are
+    /// untouched; an existing reference is moved.
+    pub async fn pin_commit(
+        &self,
+        root: &Path,
+        reference: &str,
+        commit: &str,
+    ) -> Result<(), GitError> {
+        require_object_id(commit)?;
+        let valid = reference.strip_prefix("refs/luuna/").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with('.')
+                        && !part.ends_with(".lock")
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                        && !part.contains("..")
+                })
+        });
+        if !valid {
+            return Err(GitError::Command {
+                command: "update-ref".into(),
+                detail: "a pinned candidate reference must be a plain name under refs/luuna/"
+                    .into(),
+            });
+        }
+        let object = format!("{commit}^{{commit}}");
+        self.expect(root, &["rev-parse", "--verify", "--quiet", &object], &[])
+            .await?;
+        self.expect(
+            root,
+            &[
+                "update-ref",
+                "-m",
+                "luuna: keep a reclaimed worktree's candidate",
+                reference,
+                commit,
+            ],
+            &[],
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 fn require_object_id(value: &str) -> Result<(), GitError> {

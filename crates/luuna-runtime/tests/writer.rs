@@ -345,7 +345,9 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
-            if key == ".git/worktrees" || key == ".git/objects" {
+            // Reclaimed worktrees keep their candidate commits under
+            // refs/luuna/ (ADR 0109), beside the worktree bookkeeping.
+            if key == ".git/worktrees" || key == ".git/objects" || key == ".git/refs/luuna" {
                 continue;
             }
             if path.is_dir() {
@@ -503,6 +505,51 @@ async fn an_approved_writer_changes_only_its_worktree_and_records_a_candidate() 
         .await;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
     assert_eq!(cancelled["state"], "cancelled");
+    // A cancelled workflow gives its worktree back (ADR 0109): the files go,
+    // the lease stays on record, and the candidate commit is kept under
+    // refs/luuna/candidates/ in the developer's repository, so the diff is
+    // still served. The developer's HEAD and branch are untouched.
+    harness.wait_for_event(&run_id, "worktree.removed").await;
+    assert!(!worktree.exists(), "{} was kept", worktree.display());
+    let removed = harness
+        .events(&run_id)
+        .await
+        .into_iter()
+        .find(|e| e["type"] == "worktree.removed")
+        .unwrap();
+    let reference = removed["payload"]["candidate_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(reference.starts_with("refs/luuna/candidates/"), "{removed}");
+    assert_eq!(git(repo.path(), &["rev-parse", &reference]), commit);
+    let (_, leases) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/worktrees"), None)
+        .await;
+    assert_eq!(leases[0]["candidate_commit"], commit);
+    let (status, diff) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["commit"], commit);
+    assert_eq!(diff["worktree_reclaimed"], true);
+    assert!(diff["diff"]
+        .as_str()
+        .unwrap()
+        .contains("+print('implemented by the synthetic writer')"));
+    // A later attempt (a repair) recreates the run's directory before it
+    // freezes a new candidate; the reclaimed candidate is still read from the
+    // developer's repository rather than refused.
+    let later_attempt = worktree.parent().unwrap().with_file_name("2");
+    std::fs::create_dir_all(&later_attempt).unwrap();
+    let (status, diff) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["worktree_reclaimed"], true);
+    std::fs::remove_dir_all(worktree.parent().unwrap().parent().unwrap()).unwrap();
+    assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(repo.path(), &["branch", "--show-current"]), "main");
 }
 
 #[tokio::test]
@@ -1168,7 +1215,7 @@ async fn writer_startup_is_bounded_by_the_approved_timeout() {
 }
 
 #[tokio::test]
-async fn a_second_writer_is_refused_and_cancellation_preserves_the_worktree() {
+async fn a_second_writer_is_refused_and_cancellation_removes_the_worktree() {
     let harness = Harness::new();
     let repo = tempfile::tempdir().unwrap();
     ready(&harness, repo.path()).await;
@@ -1190,7 +1237,8 @@ async fn a_second_writer_is_refused_and_cancellation_preserves_the_worktree() {
     assert_eq!(harness.run(&second).await["state"], "approved");
     let (status, body) = harness.implement(&slow).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    // Cancel the running writer: Pi is reaped, the attempt and lease settle, files stay.
+    // Cancel the running writer: Pi is reaped, the attempt and lease settle,
+    // and the cancelled workflow's worktree is removed (ADR 0109).
     let (status, _) = harness
         .request("POST", &format!("/api/v1/runs/{slow}/cancel"), None)
         .await;
@@ -1201,9 +1249,8 @@ async fn a_second_writer_is_refused_and_cancellation_preserves_the_worktree() {
         .request("GET", &format!("/api/v1/runs/{slow}/worktrees"), None)
         .await;
     assert_eq!(leases[0]["state"], "released");
-    assert!(PathBuf::from(leases[0]["path"].as_str().unwrap())
-        .join("src/main.py")
-        .exists());
+    harness.wait_for_event(&slow, "worktree.removed").await;
+    assert!(!PathBuf::from(leases[0]["path"].as_str().unwrap()).exists());
     let (_, attempts) = harness
         .request("GET", &format!("/api/v1/runs/{slow}/attempts"), None)
         .await;

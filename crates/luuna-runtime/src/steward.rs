@@ -325,6 +325,14 @@ fn picked(pick_up: &[String], labels: &[&str]) -> bool {
 }
 
 async fn run_tick(state: &AppState, project: &str, setting: &Setting, memory: &mut Memory) {
+    // Finished, published and superseded workflows give their worktrees back
+    // first; a disk still below the threshold then stops the steward with a
+    // reason instead of filling it (ADR 0109).
+    crate::reclaim::sweep(state, Some(project)).await;
+    if let Some(low) = crate::reclaim::low_disk(&state.config.data_dir) {
+        pause_for_disk(state, project, low).await;
+        return;
+    }
     let mut ledger = ledger(state, project);
     if ledger.consecutive_failures >= setting.failure_pause_threshold {
         pause(state, project, &ledger).await;
@@ -345,6 +353,34 @@ async fn pause(state: &AppState, project: &str, ledger: &Ledger) {
     let reason = format!(
         "{} failed cycles in a row; the steward paused the project until a person resumes it",
         ledger.consecutive_failures
+    );
+    let request = crate::autonomy::PauseAutonomy {
+        by: STEWARD.into(),
+        reason: Some(reason),
+    };
+    if let Err(ApiError(_, error)) = crate::autonomy::pause_autonomy(
+        State(state.clone()),
+        Path(project.to_owned()),
+        Json(request),
+    )
+    .await
+    {
+        eprintln!("luuna-runtime: steward could not pause {project}: {error}");
+    }
+}
+
+/// The free-disk guard of ADR 0109: the steward records why and pauses the
+/// project, like the kill switch, until a person frees space and resumes it.
+async fn pause_for_disk(state: &AppState, project: &str, low: crate::reclaim::LowDisk) {
+    let reason = format!(
+        "the steward paused the project until a person resumes it: {}",
+        low.reason()
+    );
+    record(
+        state,
+        project,
+        "autonomy.disk_low",
+        json!({"available_bytes": low.available, "threshold_bytes": low.threshold, "reason": reason}),
     );
     let request = crate::autonomy::PauseAutonomy {
         by: STEWARD.into(),
@@ -1090,7 +1126,10 @@ fn dismissed(run: &luuna_storage::RunRecord) -> bool {
 
 /// Missing records and failed reads are uncertain, not proof of staleness.
 /// Use the durable plan.ready binding, not caller-supplied run metadata.
-fn stale_reason(state: &AppState, run: &luuna_storage::RunRecord) -> Option<(String, String)> {
+pub(crate) fn stale_reason(
+    state: &AppState,
+    run: &luuna_storage::RunRecord,
+) -> Option<(String, String)> {
     let store = state.store.lock().ok()?;
     let events = store.events_after(&run.id, 0).ok()?;
     let binding = events.iter().rev().find(|e| e.event_type == "plan.ready")?;
