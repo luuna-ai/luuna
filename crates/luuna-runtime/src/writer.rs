@@ -2496,7 +2496,10 @@ pub(crate) async fn automatic_repair(
         if *cancel.borrow() || state.shutting_down() {
             break Err(conflict("cancelled before automatic repair startup"));
         }
-        if let Some(reason) = baseline_settling(&state, &id) {
+        if let Some((project_id, reason)) = baseline_settling(&state, &id) {
+            // Repairs first: no new first implementation takes the slot the
+            // moment the baseline passes, ahead of this repair.
+            note_waiting_repair(&state, &id, &project_id, &hash, false);
             note_queue(&reason, BASELINE_WAIT);
             tokio::time::sleep(REPAIR_WAIT_TICK).await;
             continue;
@@ -2549,14 +2552,14 @@ pub(crate) async fn automatic_repair(
 }
 
 const REPAIR_WAIT_TICK: Duration = Duration::from_millis(200);
-const BASELINE_WAIT: &str = "the baseline at the approved base to settle; the repair starts when it passes and is refused only if it does not";
+const BASELINE_WAIT: &str = "the baseline at the workflow's base to settle; the repair starts when it passes and is refused only if it does not";
 
-/// Why the repair of `run_id` cannot be admitted yet because a baseline at
-/// its plan's base has not settled: the newest baseline at that exact commit
-/// (the one the repair gate reads) is still running, or it recorded a pass
+/// The project and why the repair of `run_id` cannot be admitted yet
+/// because a baseline at its base has not settled: the baseline the repair
+/// gate reads ([`luuna_storage::Store::repair_baseline`]) is still running, or it recorded a pass
 /// while its run has not completed yet. `None` when nothing is settling,
 /// including when there is no such baseline at all, which the gate refuses.
-fn baseline_settling(state: &AppState, run_id: &str) -> Option<String> {
+fn baseline_settling(state: &AppState, run_id: &str) -> Option<(String, String)> {
     let store = state.store.lock().ok()?;
     let run = store.get_run(run_id).ok()??;
     let plan = store
@@ -2568,9 +2571,8 @@ fn baseline_settling(state: &AppState, run_id: &str) -> Option<String> {
     if plan.purpose == TicketPurpose::TestingSetup {
         return None;
     }
-    for (repository_id, base) in &plan.base_commits {
-        let Ok(Some(evidence)) = store.latest_baseline_at(&plan.project_id, repository_id, base)
-        else {
+    for repository_id in plan.base_commits.keys() {
+        let Ok(Some(evidence)) = store.repair_baseline(run_id, &plan, repository_id) else {
             continue;
         };
         let settling = match evidence.status {
@@ -2583,9 +2585,12 @@ fn baseline_settling(state: &AppState, run_id: &str) -> Option<String> {
             _ => false,
         };
         if settling {
-            return Some(format!(
-                "baseline {} for repository {repository_id} at the approved base is still running",
-                evidence.id
+            return Some((
+                plan.project_id.clone(),
+                format!(
+                    "baseline {} for repository {repository_id} at the workflow's base is still running",
+                    evidence.id
+                ),
             ));
         }
     }

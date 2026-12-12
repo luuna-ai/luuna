@@ -229,6 +229,16 @@ impl Store {
         latest_baseline(&self.connection, project_id, repository_id)
     }
 
+    /// The baseline that admits a repair of `run_id`; see [`repair_baseline`].
+    pub fn repair_baseline(
+        &self,
+        run_id: &str,
+        plan: &PlanRevision,
+        repository_id: &str,
+    ) -> Result<Option<BaselineEvidence>> {
+        repair_baseline(&self.connection, run_id, plan, repository_id)
+    }
+
     /// The most recently recorded baseline of a repository at one exact commit.
     pub fn latest_baseline_at(
         &self,
@@ -485,6 +495,59 @@ pub(crate) fn latest_baseline_at(
         )
         .optional()?;
     id.map(|id| load_baseline(connection, &id)?.ok_or_else(|| StorageError::NotFound(id)))
+        .transpose()
+}
+
+/// The baseline that admits a repair of `run_id` in `repository_id`
+/// (luuna-a2a7): the newest one recorded at any base the workflow has built
+/// on, that is the plan's approved base or a base the workflow advanced to
+/// (`workflow.base_advanced`, read from the run's own events in this
+/// transaction). A baseline at another commit, such as one started after a
+/// merge the workflow never moved to, says nothing about the candidate; the
+/// newest one at the candidate's own base decides even when it is running or
+/// failed, so an older pass at the approved base cannot mask it.
+pub(crate) fn repair_baseline(
+    connection: &Connection,
+    run_id: &str,
+    plan: &PlanRevision,
+    repository_id: &str,
+) -> Result<Option<BaselineEvidence>> {
+    let Some(approved) = plan.base_commits.get(repository_id) else {
+        return Ok(None);
+    };
+    let mut bases = vec![approved.clone()];
+    let mut statement = connection.prepare(
+        "SELECT json_extract(envelope,'$.payload.to') FROM events WHERE run_id=?1 \
+         AND json_extract(envelope,'$.type')='workflow.base_advanced' \
+         AND json_extract(envelope,'$.payload.repository_id')=?2 ORDER BY sequence",
+    )?;
+    for base in statement.query_map(params![run_id, repository_id], |r| {
+        r.get::<_, Option<String>>(0)
+    })? {
+        if let Some(base) = base? {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
+        }
+    }
+    let mut newest: Option<(i64, String)> = None;
+    for base in &bases {
+        let found: Option<(i64, String)> = connection
+            .query_row(
+                "SELECT rowid, id FROM baselines WHERE project_id=?1 AND repository_id=?2 \
+                 AND json_extract(payload,'$.identity.commit')=?3 ORDER BY rowid DESC LIMIT 1",
+                params![plan.project_id, repository_id, base],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(found) = found {
+            if newest.as_ref().is_none_or(|(rowid, _)| found.0 > *rowid) {
+                newest = Some(found);
+            }
+        }
+    }
+    newest
+        .map(|(_, id)| load_baseline(connection, &id)?.ok_or_else(|| StorageError::NotFound(id)))
         .transpose()
 }
 
