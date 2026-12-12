@@ -1576,14 +1576,15 @@ pub async fn implement(
         )
         .with_detail("prerequisite", serde_json::to_value(prerequisite).map_err(internal)?));
     }
-    if graph {
-        return crate::graph::implement_graph(state, id, request)
-            .await
-            .map_err(Into::into);
+    let result = if graph {
+        crate::graph::implement_graph(state.clone(), id.clone(), request).await
+    } else {
+        schedule_writer(state.clone(), id.clone(), request, None, None, None).await
+    };
+    if let Err(error) = &result {
+        abandon_if_unstartable(&state, &id, error);
     }
-    schedule_writer(state, id, request, None, None, None)
-        .await
-        .map_err(Into::into)
+    result.map_err(Into::into)
 }
 
 pub async fn repair(
@@ -2041,6 +2042,54 @@ pub(crate) fn effective_plan(
 pub(crate) const MAIN_CHANGED_WRITER_PATHS: &str =
     "the default branch changed paths this plan writes";
 
+/// The start of the refusal when a plan's approved base is no longer an
+/// ancestor of the default branch (luuna-5971): the workflow can never
+/// implement, so it is abandoned and the ticket planned again.
+pub(crate) const BASE_LEFT_DEFAULT_BRANCH: &str =
+    "the approved base is no longer on the default branch";
+
+/// Refusals of a first implementation that no later attempt can pass: the
+/// workflow is abandoned (luuna-5971) so it frees its approval slot.
+const PERMANENT_REFUSALS: [&str; 2] = [MAIN_CHANGED_WRITER_PATHS, BASE_LEFT_DEFAULT_BRANCH];
+
+/// After a first implementation of `run_id` was refused, abandon the
+/// workflow when it can never implement (luuna-5971): a refusal in
+/// [`PERMANENT_REFUSALS`], or a plan bound to a ticket revision or manifest
+/// that is no longer current. An approved workflow that never started holds
+/// one of the project's `max_approved_unstarted` slots, so one that can never
+/// start would defer every new approval for good. Busy refusals ("not now")
+/// and runs with a worker are left alone; storage leaves every run that is
+/// not an approved, never-started workflow unchanged.
+fn abandon_if_unstartable(state: &AppState, run_id: &str, refusal: &ApiError) {
+    if autopilot::busy(refusal.0, &refusal.1) {
+        return;
+    }
+    let reason = PERMANENT_REFUSALS
+        .iter()
+        .any(|marker| refusal.1.contains(marker))
+        .then_some(refusal.1.as_str());
+    // As for a cancel, the active map is held while the run settles: every
+    // site that starts a worker leaves `approved` under the same map.
+    let Ok(active) = state.active.lock() else {
+        return;
+    };
+    if active.contains_key(run_id) {
+        return;
+    }
+    let abandoned = match state.store.lock() {
+        Ok(mut store) => store.abandon_unstarted_workflow(run_id, reason),
+        Err(_) => return,
+    };
+    drop(active);
+    match abandoned {
+        Ok(Some(_)) => crate::reclaim::after_settle(state, run_id),
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "luuna-runtime: could not abandon workflow {run_id} after its implementation was refused: {error}"
+        ),
+    }
+}
+
 /// The paths `plan` writes in `repository_id`: every writing task's paths.
 pub(crate) fn writer_paths(plan: &PlanRevision, repository_id: &str) -> Vec<String> {
     plan.tasks
@@ -2073,6 +2122,11 @@ pub(crate) async fn implementation_base(
         return Ok((base.to_owned(), None));
     }
     if !crate::stores::is_ancestor(state, root, base, head).await {
+        if crate::stores::left_branch(state, root, base, default_branch).await {
+            return Err(conflict(format!(
+                "repository {repository_id}: {BASE_LEFT_DEFAULT_BRANCH} {default_branch}: its approved base {base} is not an ancestor of it (history was rewritten, for example a squash merge replaced the commit); plan again"
+            )));
+        }
         return Err(conflict(format!(
             "repository {repository_id} HEAD {head} does not descend from the approved base {base} (history was rewritten or another line of work is checked out); plan again"
         )));
