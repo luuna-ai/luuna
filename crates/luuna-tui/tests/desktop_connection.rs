@@ -72,6 +72,40 @@ async fn no_saved_token_mints_one_and_prints_one_json_line() {
     assert!(health.load(Ordering::SeqCst) >= 2);
 }
 
+/// luuna-2a39: a runtime that answers health with 503 is starting. Luuna waits for it to become
+/// ready and never spawns a second runtime beside it (none is installed beside the test binary,
+/// so a spawn would fail with a missing-executable error).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_still_starting_is_waited_for_and_never_joined_by_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    save(&private, &[("LUUNA_API_TOKEN", "saved-token")]);
+    let health = Arc::new(AtomicUsize::new(0));
+    let probes = health.clone();
+    let mock =
+        serve(
+            move |request: &Request| match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/api/v1/health") if probes.fetch_add(1, Ordering::SeqCst) < 6 => {
+                    status(503, r#"{"status":"starting"}"#)
+                }
+                ("GET", "/api/v1/health") => support::json(json!({"status":"ok"})),
+                ("GET", "/api/v1/projects")
+                    if bearer(request).as_deref() == Some("saved-token") =>
+                {
+                    support::json(json!([]))
+                }
+                _ => status(401, r#"{"error":"unauthorized"}"#),
+            },
+        );
+    let url = mock.url();
+    let line = desktop_connection_with(&|_| None, &url, private)
+        .await
+        .expect("a connection to the runtime once it is ready");
+    let connection: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(connection, json!({"url": url, "token": "saved-token"}));
+    assert!(health.load(Ordering::SeqCst) >= 7);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_token_is_an_error_and_never_handed_over() {
     let dir = tempfile::tempdir().unwrap();

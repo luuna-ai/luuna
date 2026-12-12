@@ -7,7 +7,9 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use luuna_runtime::{router, serve, AppState, RuntimeConfig, ServiceSettings, Stopped};
+use luuna_runtime::{
+    router, serve, serve_opening, AppState, RuntimeConfig, ServiceSettings, StartupError, Stopped,
+};
 use serde_json::{json, Value};
 use std::{ffi::OsString, net::SocketAddr, path::PathBuf, process::Command, time::Duration};
 use tokio::{
@@ -679,4 +681,109 @@ fn an_existing_data_directory_and_its_worktrees_are_made_private() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o700);
+}
+
+/// One HTTP/1.0 request on its own connection: the status and the JSON body.
+async fn exchange(address: SocketAddr, method: &str, path: &str) -> (u16, Value) {
+    let mut stream = connect(address).await;
+    stream
+        .write_all(
+            format!("{method} {path} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let body = response
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    (status, body)
+}
+
+/// luuna-2a39: health answers `starting` while the data directory opens,
+/// and a second runtime is refused by the claim, before it listens.
+#[tokio::test(flavor = "multi_thread")]
+async fn health_answers_starting_while_the_data_directory_opens() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let claimed = AppState::claim(configuration(data.clone())).unwrap();
+    let second = AppState::claim(configuration(data.clone()))
+        .err()
+        .expect("a second claim of the same data directory");
+    assert!(
+        second
+            .to_string()
+            .contains("already owns this data directory"),
+        "{second}"
+    );
+    let (release, opening) = std::sync::mpsc::channel::<()>();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_opening(
+        listener,
+        move || {
+            opening.recv().unwrap();
+            claimed
+                .open()
+                .map_err(|error| StartupError(error.to_string()))
+        },
+        Duration::from_secs(5),
+    ));
+
+    let (status, health) = exchange(address, "GET", "/health").await;
+    assert_eq!(status, 503, "{health}");
+    assert_eq!(health["status"], "starting");
+    assert_eq!(health["pid"], std::process::id());
+    let (status, refused) = exchange(address, "GET", "/api/v1/projects").await;
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["status"], "starting");
+
+    release.send(()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let health = loop {
+        let (status, health) = exchange(address, "GET", "/api/v1/health").await;
+        if status == 200 {
+            break health;
+        }
+        assert_eq!(status, 503, "{health}");
+        assert!(tokio::time::Instant::now() < deadline, "never became ready");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_ne!(health["status"], "starting");
+    assert_eq!(health["pid"], std::process::id());
+    let (status, projects) = exchange(address, "GET", "/api/v1/projects").await;
+    assert_eq!(status, 200, "{projects}");
+
+    let (status, _) = exchange(address, "POST", "/api/v1/shutdown").await;
+    assert_eq!(status, 202);
+    let stopped = tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("the service stops")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped, Stopped::Drained);
+}
+
+/// luuna-2a39: a data directory that fails to open stops the listener and
+/// returns the failure; nothing keeps answering `starting`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_open_stops_the_starting_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let error = serve_opening(
+        listener,
+        || Err(StartupError("the database is damaged".into())),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect_err("the open failure");
+    assert_eq!(error.0, "the database is damaged");
+    assert!(TcpStream::connect(address).await.is_err());
 }

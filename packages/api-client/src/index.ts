@@ -17,6 +17,8 @@ export interface Health {
   pi_version: string;
   /** Approved writers and required checks run with the developer's host permissions. */
   native_execution?: boolean;
+  /** Process id of the runtime, so a launcher can record the runtime it started. */
+  pid?: number;
   /** Content digest of the sources the runtime binary was built from. */
   build_identity?: string;
   /** Release and commit of the compiler that built the runtime binary. */

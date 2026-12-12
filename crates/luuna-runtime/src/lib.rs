@@ -322,8 +322,60 @@ fn discovered_components() -> Option<Arc<luuna_components::Components>> {
         .clone()
 }
 
+/// A data directory this process owns, not opened yet: the settings are
+/// checked, the directories exist and the owner lock is held, so a second
+/// runtime is refused before it listens anywhere. [`ClaimedDataDir::open`]
+/// does the slower part (database integrity check, migrations, recovery).
+pub struct ClaimedDataDir {
+    config: RuntimeConfig,
+    owner_lock: RuntimeOwnership,
+}
+
+impl ClaimedDataDir {
+    /// Open the database and recover what the last runtime left behind.
+    pub fn open(self) -> Result<AppState, Box<dyn std::error::Error>> {
+        let Self { config, owner_lock } = self;
+        let mut store = Store::open(config.data_dir.join("luuna.sqlite3"))?;
+        baselines::reap_orphaned_checks(&mut store)?;
+        store.interrupt_active_runs()?;
+        baselines::remove_stale_baseline_worktrees(&config.data_dir, &mut store);
+        let git = GitInspector {
+            program: config.git_program.clone(),
+            ..GitInspector::default()
+        };
+        Ok(AppState {
+            store: Arc::new(Mutex::new(store)),
+            active: Arc::new(Mutex::new(HashMap::new())),
+            config: Arc::new(config),
+            publication: Arc::new(PublicationSettings::default()),
+            git: Arc::new(git),
+            executor: Arc::new(Executor::default()),
+            components: discovered_components(),
+            component_locks: Arc::new(tokio::sync::Mutex::new(())),
+            orbit_in_flight: Arc::new(Mutex::new(HashMap::new())),
+            listen_port: None,
+            default_store: DefaultStore::Runtime,
+            store_auto_commit: false,
+            agent_sandbox: false,
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown_requested: Arc::new(Notify::new()),
+            admission: Arc::new(RwLock::new(())),
+            request_slots: Arc::new(tokio::sync::Semaphore::new(32)),
+            stream_slots: Arc::new(tokio::sync::Semaphore::new(16)),
+            _owner_lock: Some(Arc::new(owner_lock)),
+        })
+    }
+}
+
 impl AppState {
     pub fn open(config: RuntimeConfig) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::claim(config)?.open()
+    }
+
+    /// Check the settings, create the data directory and take its owner
+    /// lock; fast, so the service can listen and answer health (as
+    /// `starting`) while [`ClaimedDataDir::open`] runs (luuna-2a39).
+    pub fn claim(config: RuntimeConfig) -> Result<ClaimedDataDir, Box<dyn std::error::Error>> {
         // A client sends the token in a header value, which must be visible
         // ASCII and loses surrounding whitespace in transit: any other token
         // would start a service that can never authenticate anyone.
@@ -366,35 +418,9 @@ impl AppState {
             .try_lock_exclusive()
             .map_err(|_| "another Luuna runtime already owns this data directory")?;
         // Own the acquired lease before fallible state initialization too.
-        let owner_lock = RuntimeOwnership(owner_lock);
-        let mut store = Store::open(config.data_dir.join("luuna.sqlite3"))?;
-        baselines::reap_orphaned_checks(&mut store)?;
-        store.interrupt_active_runs()?;
-        baselines::remove_stale_baseline_worktrees(&config.data_dir, &mut store);
-        let git = GitInspector {
-            program: config.git_program.clone(),
-            ..GitInspector::default()
-        };
-        Ok(Self {
-            store: Arc::new(Mutex::new(store)),
-            active: Arc::new(Mutex::new(HashMap::new())),
-            config: Arc::new(config),
-            publication: Arc::new(PublicationSettings::default()),
-            git: Arc::new(git),
-            executor: Arc::new(Executor::default()),
-            components: discovered_components(),
-            component_locks: Arc::new(tokio::sync::Mutex::new(())),
-            orbit_in_flight: Arc::new(Mutex::new(HashMap::new())),
-            listen_port: None,
-            default_store: DefaultStore::Runtime,
-            store_auto_commit: false,
-            agent_sandbox: false,
-            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            shutdown_requested: Arc::new(Notify::new()),
-            admission: Arc::new(RwLock::new(())),
-            request_slots: Arc::new(tokio::sync::Semaphore::new(32)),
-            stream_slots: Arc::new(tokio::sync::Semaphore::new(16)),
-            _owner_lock: Some(Arc::new(owner_lock)),
+        Ok(ClaimedDataDir {
+            config,
+            owner_lock: RuntimeOwnership(owner_lock),
         })
     }
 
@@ -760,10 +786,27 @@ pub(crate) fn active_run_limit() -> usize {
     })
 }
 
+/// The API with the work a previous runtime left unfinished resumed first,
+/// for in-process use and tests. The service ([`serve`],
+/// [`serve_opening`]) answers requests first and resumes that work after.
 pub fn router(state: AppState) -> Router {
-    writer::autopilot::resume_on_start(&state);
-    steward::resume_on_start(&state);
-    reclaim::sweep_on_start(&state);
+    resume_unfinished_work(&state);
+    routes(state)
+}
+
+/// Resume every hands-off workflow and project steward a previous runtime
+/// left unfinished, and reclaim finished worktrees (ADR 0109). Called once
+/// per opened runtime; a no-op outside a Tokio runtime. Scanning the store
+/// can take seconds on a large data directory, which is why the service does
+/// it after it is ready (luuna-2a39).
+pub fn resume_unfinished_work(state: &AppState) {
+    writer::autopilot::resume_on_start(state);
+    steward::resume_on_start(state);
+    reclaim::sweep_on_start(state);
+}
+
+/// The API routes, without resuming anything.
+fn routes(state: AppState) -> Router {
     let protected = Router::new()
         .route(
             "/api/v1/projects/{id}/components",
@@ -1008,7 +1051,19 @@ pub fn router(state: AppState) -> Router {
             get(baselines::artifact),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    let cors = CorsLayer::new()
+    Router::new()
+        .merge(protected)
+        .route("/health", get(health))
+        .route("/api/v1/health", get(health))
+        .layer(middleware::from_fn(json_errors))
+        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+        .layer(cors())
+        .with_state(state)
+}
+
+/// The origins the desktop app is served from.
+fn cors() -> CorsLayer {
+    CorsLayer::new()
         .allow_origin([
             "http://localhost:1420".parse().unwrap(),
             "http://127.0.0.1:1420".parse().unwrap(),
@@ -1026,15 +1081,7 @@ pub fn router(state: AppState) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::HeaderName::from_static("last-event-id"),
-        ]);
-    Router::new()
-        .merge(protected)
-        .route("/health", get(health))
-        .route("/api/v1/health", get(health))
-        .layer(middleware::from_fn(json_errors))
-        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
-        .layer(cors)
-        .with_state(state)
+        ])
 }
 
 /// How an orderly stop ended.
@@ -1057,13 +1104,98 @@ pub async fn serve(
     state: AppState,
     drain: Duration,
 ) -> std::io::Result<Stopped> {
-    let stopping = state.clone();
+    // The API is in place before the first connection is accepted.
+    serve_from(listener, Opening::<fn() -> _>::Open(state), drain)
+        .await
+        .map_err(|error| std::io::Error::other(error.0))
+}
+
+/// The state [`serve_from`] starts with: opened, or still to open.
+enum Opening<F> {
+    Open(AppState),
+    Pending(F),
+}
+
+/// [`serve`] for a runtime that is still opening: `open` runs on a blocking
+/// thread while the listener already answers `GET /health` with 503
+/// `{"status":"starting"}` and every other request with 503, so a launcher
+/// sees a live runtime at once and never starts a second one (luuna-2a39).
+/// Once `open` returns, the API is served and the work a previous runtime
+/// left unfinished resumes in the background. An `open` error stops the
+/// listener and is returned.
+pub async fn serve_opening<F>(
+    listener: tokio::net::TcpListener,
+    open: F,
+    drain: Duration,
+) -> Result<Stopped, StartupError>
+where
+    F: FnOnce() -> Result<AppState, StartupError> + Send + 'static,
+{
+    serve_from(listener, Opening::Pending(open), drain).await
+}
+
+async fn serve_from<F>(
+    listener: tokio::net::TcpListener,
+    opening: Opening<F>,
+    drain: Duration,
+) -> Result<Stopped, StartupError>
+where
+    F: FnOnce() -> Result<AppState, StartupError> + Send + 'static,
+{
+    let started = std::time::Instant::now();
+    let address = listener
+        .local_addr()
+        .map_err(|error| StartupError(error.to_string()))?;
+    let api = Arc::new(std::sync::OnceLock::<Router>::new());
+    let (opened, ready) = tokio::sync::oneshot::channel::<AppState>();
     let (settled, draining) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
-        stopping.wait_for_shutdown_request().await;
-        stopping.shutdown().await;
-        let _ = settled.send(());
-    });
+    let server =
+        axum::serve(listener, starting_router(api.clone())).with_graceful_shutdown(async move {
+            // A shutdown request needs the API, so none can come before it.
+            let Ok(stopping) = ready.await else {
+                return std::future::pending().await;
+            };
+            stopping.wait_for_shutdown_request().await;
+            stopping.shutdown().await;
+            let _ = settled.send(());
+        });
+    let server = server.into_future();
+    tokio::pin!(server);
+    let state = match opening {
+        Opening::Open(state) => {
+            let _ = api.set(routes(state.clone()));
+            state
+        }
+        Opening::Pending(open) => {
+            let opening = tokio::task::spawn_blocking(open);
+            let state = tokio::select! {
+                served = &mut server => {
+                    served.map_err(|error| StartupError(error.to_string()))?;
+                    return Err(StartupError(
+                        "the runtime stopped serving before it finished starting".into(),
+                    ));
+                }
+                state = opening => match state {
+                    Ok(Ok(state)) => state,
+                    Ok(Err(error)) => return Err(error),
+                    Err(error) => {
+                        return Err(StartupError(format!("opening the runtime failed: {error}")))
+                    }
+                },
+            };
+            let _ = api.set(routes(state.clone()));
+            state
+        }
+    };
+    let _ = opened.send(state.clone());
+    // Launchers and tests read this exact line as readiness: print it only
+    // now, unchanged, and the timing on its own line.
+    eprintln!("Luuna runtime listening on http://{address}");
+    eprintln!(
+        "luuna-runtime: ready in {} ms",
+        started.elapsed().as_millis()
+    );
+    tokio::spawn(resume_after_ready(state));
     let deadline = async move {
         match draining.await {
             Ok(()) => tokio::time::sleep(drain).await,
@@ -1071,8 +1203,79 @@ pub async fn serve(
         }
     };
     tokio::select! {
-        served = server.into_future() => served.map(|()| Stopped::Drained),
+        served = &mut server => served
+            .map(|()| Stopped::Drained)
+            .map_err(|error| StartupError(error.to_string())),
         () = deadline => Ok(Stopped::DeadlineExceeded),
+    }
+}
+
+/// Serves the API once it is set, and the starting answers until then.
+fn starting_router(api: Arc<std::sync::OnceLock<Router>>) -> Router {
+    let starting = Router::new()
+        .route("/health", get(starting_health))
+        .route("/api/v1/health", get(starting_health))
+        .fallback(starting_refusal)
+        .layer(cors());
+    Router::new().fallback(move |request: axum::extract::Request| {
+        use tower::ServiceExt;
+        let router = api.get().cloned().unwrap_or_else(|| starting.clone());
+        async move {
+            match router.oneshot(request).await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            }
+        }
+    })
+}
+
+/// Health while the data directory opens: alive, not ready yet. 503 keeps
+/// every client that waits for a 200 waiting; `pid` lets a launcher record
+/// the runtime it started however long the start takes.
+async fn starting_health() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "1")],
+        Json(json!({
+            "status": STARTING,
+            "pid": std::process::id(),
+            "build_identity": env!("LUUNA_BUILD_IDENTITY"),
+        })),
+    )
+        .into_response()
+}
+
+async fn starting_refusal() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "1")],
+        Json(json!({
+            "error": "the Luuna runtime is starting; try again in a moment",
+            "status": STARTING,
+        })),
+    )
+        .into_response()
+}
+
+/// The `status` health reports while the runtime is starting.
+pub const STARTING: &str = "starting";
+
+/// Resume unfinished work once the API answers. Holding an admission guard
+/// keeps a shutdown that starts meanwhile from racing the resumed drivers;
+/// once shutdown has begun, nothing is resumed (the next start resumes it).
+async fn resume_after_ready(state: AppState) {
+    let _admission = state.admission.read().await;
+    if state.shutting_down() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let resuming = state.clone();
+    match tokio::task::spawn_blocking(move || resume_unfinished_work(&resuming)).await {
+        Ok(()) => eprintln!(
+            "luuna-runtime: resumed unfinished work in {} ms",
+            started.elapsed().as_millis()
+        ),
+        Err(error) => eprintln!("luuna-runtime: resuming unfinished work failed: {error}"),
     }
 }
 
@@ -1088,7 +1291,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     // `native_execution`: approved writers and required checks run with the
     // developer's host permissions; the tool-free demo is one run profile.
     Json(
-        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
+        json!({"status":status,"pi_version":luuna_engine_pi::last_version().unwrap_or_else(|| "latest (not run yet)".into()),"pi_minimum_version":PI_MIN_VERSION,"pi_version_status":"latest release; at least the minimum, checked on every run","native_execution":true,"pid":std::process::id(),"build_identity":env!("LUUNA_BUILD_IDENTITY"),"build_rustc":env!("LUUNA_BUILD_RUSTC"),"build_rustc_sha256":env!("LUUNA_BUILD_RUSTC_SHA256"),"build_rustc_wrapper":env!("LUUNA_BUILD_RUSTC_WRAPPER"),"build_flags":env!("LUUNA_BUILD_FLAGS")}),
     )
 }
 
