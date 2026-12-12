@@ -999,6 +999,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (13, MIGRATION_13),
     (14, MIGRATION_14),
     (15, MIGRATION_15),
+    (16, MIGRATION_16),
 ];
 
 /// The highest schema version this build creates and understands. A database
@@ -1233,6 +1234,18 @@ pub(crate) fn refuse_removed_project(connection: &Connection, project_id: &str) 
 /// A removed project stays on disk with its history; `removed_at` takes it off
 /// every list and frees its checkouts (ADR 0063).
 /// Every revision of a project's autonomy setting (ADR 0106).
+/// A manifest revision stays immutable; when a squash merge takes its
+/// confirmed base out of the default branch's history, the runtime appends
+/// the base it moved to here instead (luuna-154a).
+const MIGRATION_16: &str = "
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS manifest_base_rebinds(project_id TEXT NOT NULL, revision INTEGER NOT NULL, repository_id TEXT NOT NULL,
+ from_commit TEXT NOT NULL, to_commit TEXT NOT NULL, recorded_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS manifest_base_rebinds_revision ON manifest_base_rebinds(project_id,revision);
+CREATE TRIGGER IF NOT EXISTS immutable_manifest_base_rebinds_update BEFORE UPDATE ON manifest_base_rebinds BEGIN SELECT RAISE(ABORT,'immutable manifest base rebind'); END;
+INSERT OR IGNORE INTO schema_migrations(version) VALUES (16);
+COMMIT;
+";
 const MIGRATION_15: &str = "
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS autonomy_settings(project_id TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT, payload TEXT NOT NULL,

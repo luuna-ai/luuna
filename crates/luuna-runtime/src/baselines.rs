@@ -962,7 +962,28 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
         .cloned();
     let stop = match confirmed {
         Some(base) if crate::stores::is_ancestor(&state, &root, &base, &head).await => Some(base),
-        _ => None,
+        // A squash-merged confirmed base stops where a new plan's walk
+        // stops, so the baseline binds to that plan's base (luuna-154a).
+        Some(base) => match job
+            .manifest
+            .manifest
+            .repositories
+            .iter()
+            .find(|r| r.id == job.registration.repository_id)
+        {
+            Some(repository) => {
+                crate::stores::squash_merged_base(
+                    &state,
+                    &root,
+                    &head,
+                    &repository.default_branch,
+                    &base,
+                )
+                .await
+            }
+            None => None,
+        },
+        None => None,
     };
     let commit = crate::stores::store_base(&state, &root, &head, stop.as_deref()).await;
     let tree = match state.git.commit_tree(&root, &commit).await {

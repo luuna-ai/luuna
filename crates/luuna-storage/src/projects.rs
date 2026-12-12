@@ -593,6 +593,69 @@ impl Store {
             .ok_or_else(|| StorageError::NotFound(project_id.into()))
     }
 
+    /// Move one repository's base on the current manifest revision from
+    /// `from` to `to`, recorded as `manifest.base_rebound` (luuna-154a). The
+    /// runtime does this when a squash merge took the confirmed base out of
+    /// the default branch's history and the manifest itself is unchanged, so
+    /// no person has to re-confirm it. The manifest revision, its hash and
+    /// the project revision stay as they are: the rebind is its own
+    /// append-only row, which [`Store::get_manifest`] lays over the confirmed
+    /// base. Nothing changes, and `false` is returned, when `revision` is no
+    /// longer current or the base is no longer `from` (another caller rebound
+    /// it first, or the manifest was re-confirmed).
+    pub fn rebind_manifest_base(
+        &mut self,
+        project_id: &str,
+        revision: u64,
+        repository_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<bool> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(project) = get_project(&tx, project_id)? else {
+            return Err(StorageError::NotFound(project_id.into()));
+        };
+        if project.revision != revision || from == to {
+            return Ok(false);
+        }
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT base_commits FROM manifest_revisions WHERE project_id=?1 AND revision=?2",
+                params![project_id, revision],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(stored) = stored else {
+            return Ok(false);
+        };
+        let mut base_commits: BTreeMap<String, String> = serde_json::from_str(&stored)?;
+        apply_base_rebinds(&tx, project_id, revision, &mut base_commits)?;
+        if base_commits.get(repository_id).map(String::as_str) != Some(from) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO manifest_base_rebinds(project_id,revision,repository_id,from_commit,to_commit,recorded_at) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![project_id, revision, repository_id, from, to, now()],
+        )?;
+        append_project_event(
+            &tx,
+            project_id,
+            "manifest.base_rebound",
+            json!({
+                "revision": revision,
+                "repository_id": repository_id,
+                "from": from,
+                "to": to,
+                "reason": "the confirmed base is not in the default branch's history and never reached origin (a squash merge); the manifest is unchanged",
+            }),
+        )?;
+        tx.commit()?;
+        self.mirror_logs(&[project_id]);
+        Ok(true)
+    }
+
     pub fn get_manifest(&self, project_id: &str, revision: u64) -> Result<Option<ManifestRecord>> {
         let row = self
             .connection
@@ -610,12 +673,14 @@ impl Store {
             )
             .optional()?;
         row.map(|(hash, payload, base_commits, confirmed_at)| {
+            let mut base_commits = serde_json::from_str(&base_commits)?;
+            apply_base_rebinds(&self.connection, project_id, revision, &mut base_commits)?;
             Ok(ManifestRecord {
                 project_id: project_id.into(),
                 revision,
                 hash,
                 manifest: serde_json::from_str(&payload)?,
-                base_commits: serde_json::from_str(&base_commits)?,
+                base_commits,
                 confirmed_at,
             })
         })
@@ -765,6 +830,27 @@ fn repositories(connection: &Connection, project_id: &str) -> Result<Vec<Reposit
         })
     })
     .collect()
+}
+
+/// Lay the runtime's base rebinds of one manifest revision (luuna-154a) over
+/// the bases it was confirmed at: the latest rebind of each repository wins.
+fn apply_base_rebinds(
+    connection: &Connection,
+    project_id: &str,
+    revision: u64,
+    base_commits: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut statement = connection.prepare(
+        "SELECT repository_id,to_commit FROM manifest_base_rebinds WHERE project_id=?1 AND revision=?2 ORDER BY rowid",
+    )?;
+    let rows = statement.query_map(params![project_id, revision], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (repository_id, to) = row?;
+        base_commits.insert(repository_id, to);
+    }
+    Ok(())
 }
 
 pub(crate) fn append_project_event(
