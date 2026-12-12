@@ -25,6 +25,9 @@ pub const CATEGORY_LABELS: [(&str, TicketCategory); 6] = [
 /// bug --labels dogfood`); an older `task` with it is a bug report.
 pub const DOGFOOD_LABEL: &str = "dogfood";
 
+/// The label of a ticket that unblocks the runtime's own queue (luuna-eef8).
+pub const PIPELINE_LABEL: &str = "pipeline";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TicketCategory {
@@ -139,6 +142,14 @@ impl Ticket {
     pub fn category(&self) -> TicketCategory {
         TicketCategory::of(self.ticket_type, &self.labels)
     }
+
+    /// Whether the ticket is in the pipeline lane (luuna-eef8): labelled
+    /// `pipeline`, or a P0 `dogfood` report. Fixes to the runtime's own flow
+    /// are scouted, approved and implemented before other tickets.
+    pub fn in_pipeline_lane(&self) -> bool {
+        let has = |label: &str| self.labels.iter().any(|l| l == label);
+        has(PIPELINE_LABEL) || (self.priority == 0 && has(DOGFOOD_LABEL))
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +210,36 @@ mod tests {
             let json = serde_json::to_value(category).unwrap();
             assert_eq!(json, category.as_str());
         }
+    }
+
+    #[test]
+    fn the_pipeline_lane_is_the_pipeline_label_or_a_p0_dogfood_report() {
+        let lane = |priority: u8, labels: &[&str]| {
+            Ticket {
+                schema_version: crate::SCHEMA_VERSION.into(),
+                id: "ticket-1".into(),
+                project_id: "project".into(),
+                revision: 1,
+                source: crate::TicketSource::LuunaSqliteTemporary,
+                title: "t".into(),
+                intent: "i".into(),
+                acceptance_criteria: vec![],
+                repository_ids: vec!["app".into()],
+                purpose: Default::default(),
+                ticket_type: TicketType::Bug,
+                priority,
+                labels: labels.iter().map(|l| l.to_string()).collect(),
+                status: Default::default(),
+                created_at: String::new(),
+                updated_at: String::new(),
+            }
+            .in_pipeline_lane()
+        };
+        assert!(lane(2, &["pipeline"]));
+        assert!(lane(4, &["runtime", "pipeline"]));
+        assert!(lane(0, &["dogfood"]));
+        assert!(!lane(1, &["dogfood"]));
+        assert!(!lane(0, &["runtime"]));
+        assert!(!lane(0, &[]));
     }
 }

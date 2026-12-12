@@ -168,8 +168,21 @@ pub(crate) async fn implement_graph(
                 usage.elapsed_seconds, plan.budgets.timeout_seconds, usage.cost_usd_micros, plan.budgets.cost_usd_micros
             )));
         }
+        let repositories: Vec<String> = plan
+            .tasks
+            .iter()
+            .map(|task| task.repository_id.clone())
+            .collect();
         if resume.is_none() {
             crate::writer::repairs_first(&state, &store, &plan.project_id, &run.id)?;
+            crate::lane::lane_first(
+                &state,
+                &store,
+                &ticket,
+                &run.id,
+                &plan.project_id,
+                &repositories,
+            )?;
         }
         let leases = store.active_worktree_leases().map_err(internal)?;
         for task in &plan.tasks {
@@ -177,12 +190,23 @@ pub(crate) async fn implement_graph(
                 .iter()
                 .any(|l| l.project_id == plan.project_id && l.repository_id == task.repository_id)
             {
+                if resume.is_none() {
+                    // A pipeline-lane graph waits first in line (luuna-eef8).
+                    crate::lane::note_waiting(
+                        &state,
+                        &ticket,
+                        &run.id,
+                        &plan.project_id,
+                        &repositories,
+                    );
+                }
                 return Err(conflict(format!(
                     "repository {} already has an active writer; one writer per repository",
                     task.repository_id
                 )));
             }
         }
+        crate::lane::forget(&state, &run.id);
         (run, plan, ticket, registrations, manifest, resume)
     };
     let _components = state.component_locks.lock().await;

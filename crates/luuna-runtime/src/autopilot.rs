@@ -464,6 +464,7 @@ fn spawn(state: &AppState, run_id: String, settings: HandsOff) {
         };
         driver.drive().await;
         crate::writer::forget_waiting_repair(&driver.state, &driver.run_id);
+        crate::lane::forget(&driver.state, &driver.run_id);
         // The AppState clone drops here, before the driver slot is freed.
         drop(driver);
         if let Ok(mut set) = drivers().lock() {
