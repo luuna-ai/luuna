@@ -1417,6 +1417,28 @@ fn merge_changes(
     Ok(())
 }
 
+/// What Luuna adds to the environment of the runtime it starts or restarts,
+/// beyond what the runtime inherits: every saved setting the shell does not
+/// set (provider keys in the settings file included), then every credential
+/// `lu auth set` kept in the keychain (ADR 0070, luuna-e088). Keychain values
+/// go to the runtime alone; the list of their names stays bookkeeping. A
+/// value the shell exports, unless blank, wins over both.
+pub fn runtime_environment(
+    vars: &BTreeMap<String, String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    keychain: Option<&dyn crate::credentials::Keychain>,
+) -> Vec<(String, String)> {
+    let unset = |name: &str| env(name).is_none_or(|v| v.trim().is_empty());
+    let mut runtime: Vec<(String, String)> = vars
+        .iter()
+        .filter(|(name, _)| unset(name) && *name != crate::credentials::KEYCHAIN_NAMES)
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    // Later entries win, as they did when each was set on the command.
+    runtime.extend(crate::credentials::from_keychain(env, vars, keychain));
+    runtime
+}
+
 /// The service token and URL of the local runtime, starting the installed
 /// runtime with the private settings when nothing answers on the URL.
 pub async fn start_runtime(vars: &BTreeMap<String, String>) -> io::Result<Client> {
@@ -1474,17 +1496,8 @@ async fn start_runtime_with_path(
         )?;
     }
     let mut command = Command::new(executable);
-    for (name, value) in vars {
-        if unset(name) && name != crate::credentials::KEYCHAIN_NAMES {
-            command.env(name, value);
-        }
-    }
-    // Credentials kept in the keychain reach only the runtime (ADR 0070).
     let keychain = crate::credentials::system();
-    let env = |name: &str| std::env::var(name).ok();
-    for (name, value) in crate::credentials::from_keychain(&env, vars, keychain.as_deref()) {
-        command.env(name, value);
-    }
+    command.envs(runtime_environment(vars, &process_env, keychain.as_deref()));
     // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
     // launcher (ADR 0089); the saved settings keep the plain form.
     if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
@@ -1769,6 +1782,100 @@ mod tests {
         for name in ["LUUNA_API_TOKEN", "LUUNA_DATA_DIR", "LUUNA_PI_AUTH_FILE"] {
             assert_eq!(names.contains(&name.to_owned()), unset(name), "{name}");
         }
+    }
+
+    /// A keychain that keeps secrets in memory, standing in for the macOS
+    /// Keychain or the Secret Service.
+    #[derive(Default)]
+    struct MemoryKeychain(std::cell::RefCell<BTreeMap<String, String>>);
+    impl crate::credentials::Keychain for MemoryKeychain {
+        fn name(&self) -> &'static str {
+            "memory"
+        }
+        fn get(&self, account: &str) -> Option<String> {
+            self.0.borrow().get(account).cloned()
+        }
+        fn set(&self, account: &str, value: &str) -> io::Result<()> {
+            self.0.borrow_mut().insert(account.into(), value.into());
+            Ok(())
+        }
+        fn remove(&self, account: &str) -> io::Result<()> {
+            self.0.borrow_mut().remove(account);
+            Ok(())
+        }
+    }
+
+    /// luuna-e088: on a fresh install, `lu auth set OPENROUTER_API_KEY`
+    /// keeps the key in the keychain, and the runtime Luuna starts (or
+    /// restarts) next gets it, without the settings file ever holding it.
+    #[test]
+    fn a_key_set_in_the_keychain_reaches_the_runtime_luuna_starts() {
+        let keychain = MemoryKeychain::default();
+        let mut vars = BTreeMap::from([
+            ("LUUNA_API_TOKEN".to_owned(), "service".to_owned()),
+            ("LUUNA_DATA_DIR".to_owned(), "/data".to_owned()),
+        ]);
+        // What `lu auth set OPENROUTER_API_KEY` does with a keychain.
+        let at = crate::credentials::store(
+            "OPENROUTER_API_KEY",
+            "synthetic-openrouter",
+            &mut vars,
+            Some(&keychain),
+        )
+        .unwrap();
+        assert_eq!(at, crate::credentials::Source::Keychain);
+        assert!(!vars.contains_key("OPENROUTER_API_KEY"));
+        // A key kept in the settings file (no keychain when it was set).
+        vars.insert("OPENAI_API_KEY".into(), "synthetic-openai".into());
+        let nothing = |_: &str| None;
+        let runtime: BTreeMap<String, String> =
+            runtime_environment(&vars, &nothing, Some(&keychain))
+                .into_iter()
+                .collect();
+        assert_eq!(runtime["OPENROUTER_API_KEY"], "synthetic-openrouter");
+        assert_eq!(runtime["OPENAI_API_KEY"], "synthetic-openai");
+        assert_eq!(runtime["LUUNA_API_TOKEN"], "service");
+        assert_eq!(runtime["LUUNA_DATA_DIR"], "/data");
+        // The list of keychain names is bookkeeping, never runtime settings.
+        assert!(!runtime.contains_key(crate::credentials::KEYCHAIN_NAMES));
+        // Without a usable keychain, the keychain key stays out; nothing else
+        // stands in for it.
+        let without: BTreeMap<String, String> = runtime_environment(&vars, &nothing, None)
+            .into_iter()
+            .collect();
+        assert!(!without.contains_key("OPENROUTER_API_KEY"));
+        assert_eq!(without["OPENAI_API_KEY"], "synthetic-openai");
+    }
+
+    #[test]
+    fn the_shells_values_win_over_the_keychain_and_the_settings_file() {
+        let keychain = MemoryKeychain::default();
+        let mut vars = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "from-file".to_owned())]);
+        crate::credentials::store(
+            "OPENROUTER_API_KEY",
+            "from-keychain",
+            &mut vars,
+            Some(&keychain),
+        )
+        .unwrap();
+        // Exported in the shell that starts the runtime: the child inherits
+        // them, so Luuna sets neither.
+        let shell = |name: &str| {
+            matches!(name, "OPENAI_API_KEY" | "OPENROUTER_API_KEY").then(|| "exported".to_owned())
+        };
+        let runtime = runtime_environment(&vars, &shell, Some(&keychain));
+        assert!(
+            runtime.is_empty(),
+            "{:?}",
+            runtime.iter().map(|(n, _)| n).collect::<Vec<_>>()
+        );
+        // A blank export does not count as set.
+        let blank = |name: &str| (name == "OPENROUTER_API_KEY").then(|| "  ".to_owned());
+        let runtime: BTreeMap<String, String> = runtime_environment(&vars, &blank, Some(&keychain))
+            .into_iter()
+            .collect();
+        assert_eq!(runtime["OPENROUTER_API_KEY"], "from-keychain");
+        assert_eq!(runtime["OPENAI_API_KEY"], "from-file");
     }
 
     #[test]
