@@ -91,12 +91,127 @@ fn looks_like_placeholder(value: &str) -> bool {
         || matches!(lower.as_str(), "null" | "none" | "true" | "false")
 }
 
+/// A test fixture named as one: `fixture-` or `fixture_` followed by words
+/// without digits (`fixture-access-token`). A random value behind the prefix
+/// (`fixture-Xk9f2mQ8vL3pR7wZa1b2`) carries digits and stays a candidate, and
+/// `fixture` elsewhere in a value marks nothing (PR #149's review).
+fn named_fixture(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["fixture-", "fixture_"].iter().any(|prefix| {
+        lower.strip_prefix(prefix).is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+        })
+    })
+}
+
+/// An identifier as code writes it: a letter or `_`, then letters, digits
+/// and `_`. Returns its length at the start of `text`, 0 if none.
+fn identifier_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    if !bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+    {
+        return 0;
+    }
+    1 + token_run(bytes, 1, |b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A name as people write one in code: not credential-shaped, with at most
+/// one run of digits, and digits only where a word ends (`oauth2_token`,
+/// `sha256Hash`, `token2`), where generated values scatter digits through
+/// the name (`er9zjI6sV`, `r30dlxc`).
+fn code_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let digit_runs = bytes
+        .split(|b| !b.is_ascii_digit())
+        .filter(|run| !run.is_empty())
+        .count();
+    let digit_inside_word = bytes
+        .windows(2)
+        .any(|pair| pair[0].is_ascii_digit() && pair[1].is_ascii_lowercase());
+    digit_runs <= 1 && !digit_inside_word && !credential_shaped(name)
+}
+
+/// Postfix operators code puts after a name: `!` and `?` (Swift, Kotlin,
+/// TypeScript unwraps) and an empty call `()`. Returns the bytes taken.
+fn postfix_len(text: &str) -> usize {
+    let mut taken = 0;
+    loop {
+        let rest = &text[taken..];
+        if rest.starts_with("()") {
+            taken += 2;
+        } else if rest.starts_with('!') || rest.starts_with('?') {
+            taken += 1;
+        } else {
+            return taken;
+        }
+    }
+}
+
+/// Reads `.name` members with their postfixes from the start of `text`,
+/// each name an identifier that is not credential-shaped on its own.
+/// Returns the bytes taken, or `None` when a member is not such a name.
+fn members_len(text: &str) -> Option<usize> {
+    let mut taken = 0;
+    while text[taken..].starts_with('.') {
+        let name = identifier_len(&text[taken + 1..]);
+        if name == 0 || !code_name(&text[taken + 1..taken + 1 + name]) {
+            return None;
+        }
+        taken += 1 + name;
+        taken += postfix_len(&text[taken..]);
+    }
+    Some(taken)
+}
+
+/// An unquoted value that reads as code, not as a literal (luuna-3b99): a
+/// name or member chain (`replacement`, `model.luunaWorkToken`,
+/// `self.token!`, `makeToken()`), optionally closed by the call or
+/// brackets around it and continued by the enclosing expression
+/// (`replacement))`, `supplied).get()`), optionally ending in `,` or `;`.
+///
+/// It cannot be a literal credential: its first name starts with a
+/// lowercase letter or `_`, as a variable does (a capitalised passphrase such
+/// as `Correct.Horse.Battery.Staple` is not code), every name reads as one
+/// ([`code_name`], so not `xk9f2mQ8vL3pR7wZa1b2`), and nothing else
+/// may appear in it, so `admin:Pa55w0rd99`, `Summer!2024xyzQ` and
+/// `prod,Xk9f2mQ8vL3pR7wZa1b2` are not code.
+fn code_read(value: &str) -> bool {
+    let first = identifier_len(value);
+    if first == 0
+        || !value.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        || !code_name(&value[..first])
+    {
+        return false;
+    }
+    let mut at = first + postfix_len(&value[first..]);
+    let Some(members) = members_len(&value[at..]) else {
+        return false;
+    };
+    at += members;
+    // The enclosing expression: closers, then more members, repeatedly.
+    while value[at..].starts_with([')', ']', '}']) {
+        at += 1 + postfix_len(&value[at + 1..]);
+        let Some(members) = members_len(&value[at..]) else {
+            return false;
+        };
+        at += members;
+    }
+    matches!(&value[at..], "" | "," | ";")
+}
+
 /// A literal that could be a credential: at least 12 characters, no
 /// whitespace, mixing letters and digits (or punctuation typical of
 /// generated secrets); a long mixed-case value needs only one of either.
 fn credential_shaped(value: &str) -> bool {
     let value = value.trim_matches(|c| c == '"' || c == '\'' || c == '`' || c == ',' || c == ';');
-    if value.len() < 12 || value.chars().any(char::is_whitespace) || looks_like_placeholder(value) {
+    if value.len() < 12
+        || value.chars().any(char::is_whitespace)
+        || looks_like_placeholder(value)
+        || named_fixture(value)
+    {
         return false;
     }
     let letters = value.chars().filter(|c| c.is_ascii_alphabetic()).count();
@@ -111,8 +226,12 @@ fn credential_shaped(value: &str) -> bool {
 }
 
 /// A `key = value` / `key: value` assignment whose key ends in a secret
-/// identifier and whose value is a credential-shaped literal.
-fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
+/// identifier and whose value is a credential-shaped literal. With
+/// `skip_code`, an unquoted value that reads as code ([`code_read`]) is not
+/// a literal when it is written as code writes it: after `= ` or `: ` with
+/// a space, or as a call argument (`f(token=x)`, `f(a, token:x)`). Config
+/// files write `KEY=value` with no space, so those values stay literals.
+fn secret_assignment(line: &str, shaped: fn(&str) -> bool, skip_code: bool) -> bool {
     let bytes = line.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -132,18 +251,26 @@ fn secret_assignment(line: &str, shaped: fn(&str) -> bool) -> bool {
                     .iter()
                     .any(|name| identifier.ends_with(name))
             {
-                let mut rest = line[index + 1..].trim_start();
+                let after = &line[index + 1..];
+                let mut rest = after.trim_start();
                 if rest.starts_with('=') {
                     // `==` comparisons are never assignments.
                     index += 1;
                     continue;
                 }
+                let spaced = rest.len() < after.len();
+                let argument = key[..key_end].trim_end().ends_with(['(', ',']);
+                let unquoted = !rest.starts_with(['"', '\'']);
                 if let Some(stripped) = rest.strip_prefix("\"") {
                     rest = stripped.split('"').next().unwrap_or_default();
                 } else if let Some(stripped) = rest.strip_prefix('\'') {
                     rest = stripped.split('\'').next().unwrap_or_default();
                 } else {
                     rest = rest.split_whitespace().next().unwrap_or_default();
+                }
+                if skip_code && unquoted && (spaced || argument) && code_read(rest) {
+                    index += 1;
+                    continue;
                 }
                 if shaped(rest) {
                     return true;
@@ -328,7 +455,7 @@ pub fn line_finding(line: &str, known: &[String]) -> Option<(&'static str, &'sta
     if url_credential(line) {
         return Some(("url-credential", "a password inside a URL"));
     }
-    if secret_assignment(line, credential_shaped) {
+    if secret_assignment(line, credential_shaped, true) {
         return Some((
             "secret-assignment",
             "a credential-shaped literal assigned to a secret-named key",
@@ -394,7 +521,7 @@ pub fn redact(text: &str, known: &[String]) -> String {
         .split('\n')
         .map(|line| {
             if line_finding(line, &[]).is_some()
-                || secret_assignment(line, assigned_value)
+                || secret_assignment(line, assigned_value, false)
                 || bearer_value(line)
             {
                 "[redacted token-like line]"
@@ -565,6 +692,61 @@ mod tests {
             "password: changeme-please-now",
         ] {
             assert!(line_finding(line, NONE).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_code_read_is_not_a_secret_assignment() {
+        // luuna-c843, luuna-3f88, luuna-08e1, luuna-3b99: an unquoted
+        // expression after a secret-named key or label is code, not a
+        // literal; each line here was refused at publish.
+        for line in [
+            "let oldToken = model.luunaWorkToken",
+            "XCTAssertNil(model.connectLuuna(origin: first.description, token: replacement))",
+            "let effective = try settings.save(origin: first, token: supplied).get()",
+            "let token = config.api_token",
+            "api_token = config.api_token",
+            "connect(token=config.api_token)",
+            "    token: config.api_token,",
+            "    token: settings.storedToken.clone(),",
+            "store(token: self.storedToken!)",
+            "let secret = model.token?.value ?? fallback",
+            "let token = makeSessionToken()",
+            "unmatched.key = \"fixture-old\"",
+            "tokens(second).key = \"fixture-b\"",
+            "token = \"fixture-old\"",
+            "token = \"fixture-access-token\"",
+        ] {
+            assert!(line_finding(line, NONE).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_credential_that_looks_partly_like_code_is_still_found() {
+        // The review of PR #149: main finds each of these, and a fix for
+        // code reads must keep finding them.
+        for line in [
+            "password: admin:Pa55w0rd99",
+            "password=Summer!2024xyzQ",
+            "API_TOKEN=prod,Xk9f2mQ8vL3pR7wZa1b2",
+            "token: Bearer:Xk9f2mQ8vL3pR7wZa1b2",
+            "token = \"mockA8f9k2l3m4n5p6q7\"",
+            "secret = \"Xk9fake2mQ8vL3pR7wZa\"",
+            "client_secret=Correct.Horse.Battery.Staple",
+            "token: \"Xk9f2mQ8vL3pR7wZa1b2\"",
+            "token = \"fixture-Xk9f2mQ8vL3pR7wZa1b2\"",
+            // Unquoted, shaped like identifiers or calls, but credentials.
+            "password=correct.horse.battery.staple",
+            "PASSWORD=summer!2024xyzq",
+            "token = xk9f2mQ8vL3pR7wZa1b2",
+            "token: config.Xk9f2mQ8vL3pR7wZa1b2",
+            "token: abc)Xk9f2mQ8vL3pR7",
+            "api_key: Xk9f2mQ8vL3pR7wZa1b2",
+            "password = hunter2hunter2xx",
+            "token = r30dlxc_.l2Tn",
+            "secret: zDgA.er9zjI6sV!",
+        ] {
+            assert!(line_finding(line, NONE).is_some(), "{line}");
         }
     }
 
