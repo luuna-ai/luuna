@@ -165,7 +165,19 @@ impl Harness {
     /// Enable components, the standing policy, and one open Missions issue
     /// labelled `jev`; returns the issue id.
     async fn prepared(&self, repo: &Path, forbidden: &[&str]) -> String {
-        self.register(repo, vec![check(PASSING)]).await;
+        self.prepared_with(repo, forbidden, check(PASSING), false)
+            .await
+    }
+    /// [`Harness::prepared`] with the manifest's one required check and the
+    /// policy's baseline requirement chosen by the test.
+    async fn prepared_with(
+        &self,
+        repo: &Path,
+        forbidden: &[&str],
+        required: Value,
+        require_passing_baseline: bool,
+    ) -> String {
+        self.register(repo, vec![required]).await;
         let (status, view) = self
             .request("POST", "/api/v1/projects/fixture/components", None)
             .await;
@@ -185,7 +197,7 @@ impl Harness {
                         "max_workers": 2,
                         "max_repairs": 2,
                         "forbid": ["dependencies", "lockfiles", "migrations", "ci", "secrets"],
-                        "require_passing_baseline": false,
+                        "require_passing_baseline": require_passing_baseline,
                         "expires_at": "2099-01-01T00:00:00Z",
                     }}),
                 ),
@@ -1247,6 +1259,113 @@ async fn a_queued_workflow_whose_paths_changed_on_main_is_scouted_again() {
     );
     assert!(
         !events.iter().any(|e| e["type"] == "autonomy.cycle_failed"),
+        "{events:#?}"
+    );
+}
+
+/// luuna-9e7c: a merge to the default branch moves the base every new plan
+/// needs a baseline at. Here the baseline at the plan's base fails, then a
+/// merge fixes the default branch. The steward starts exactly one baseline at
+/// the new current base, scouts the stale waiting plan again on it, and the
+/// new plan is approved, with no client call.
+#[tokio::test]
+async fn a_merge_while_a_plan_waits_for_its_baseline_starts_one_baseline_at_the_new_base() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    // The required check fails while the gate file exists, so the test
+    // decides when the default branch is "broken".
+    let gate = harness.root.join("main-is-broken");
+    let gated = format!(
+        "import os, sys; bad = os.path.exists({gate:?}); print('running 1 tests'); print('test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured' if bad else 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured'); sys.exit(1 if bad else 0)",
+        gate = gate.to_string_lossy().replace('\\', "/")
+    );
+    harness
+        .prepared_with(repo.path(), &["secrets/**"], check(&gated), true)
+        .await;
+    // A merge breaks the default branch: the baseline at the new base fails.
+    fs::write(&gate, "broken\n").unwrap();
+    fs::write(repo.path().join("README.md"), "fixture, broken\n").unwrap();
+    git(repo.path(), &["commit", "-q", "-am", "docs: break main"]);
+    let broken = git(repo.path(), &["rev-parse", "HEAD"]);
+
+    harness.autonomy(run_setting()).await;
+    let started = harness
+        .wait_project_event("autonomy.baseline_started")
+        .await;
+    assert_eq!(started["payload"]["commit"], broken.as_str(), "{started}");
+    let failed_run = started["payload"]["run"].as_str().unwrap().to_owned();
+    for _ in 0..1200 {
+        if harness.run(&failed_run).await["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(harness.run(&failed_run).await["state"], "failed");
+    // The plan now waits on a failed baseline, and says so.
+    let mut waiting = None;
+    for _ in 0..2400 {
+        waiting = harness.autonomy_events().await.into_iter().find(|e| {
+            e["type"] == "autonomy.plan_waiting"
+                && e["payload"]["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("settled Failed"))
+        });
+        if waiting.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let waiting =
+        waiting.unwrap_or_else(|| panic!("the plan never said it waits on the failed baseline"));
+    let ticket = waiting["payload"]["ticket"].as_str().unwrap().to_owned();
+
+    // The next merge fixes the default branch.
+    fs::remove_file(&gate).unwrap();
+    fs::write(repo.path().join("README.md"), "fixture, fixed\n").unwrap();
+    git(repo.path(), &["commit", "-q", "-am", "docs: fix main"]);
+    let fixed = git(repo.path(), &["rev-parse", "HEAD"]);
+
+    let replan = harness.wait_project_event("autonomy.replan").await;
+    assert_eq!(replan["payload"]["ticket"], ticket.as_str(), "{replan}");
+    let reason = replan["payload"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains(&broken) && reason.contains(&fixed),
+        "{reason}"
+    );
+    // The ticket is scouted on the new base and its plan is approved.
+    for _ in 0..2400 {
+        if harness
+            .autonomy_events()
+            .await
+            .iter()
+            .any(|e| e["type"] == "autonomy.approved" && e["payload"]["ticket"] == ticket.as_str())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let events = harness.autonomy_events().await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "autonomy.approved" && e["payload"]["ticket"] == ticket.as_str()),
+        "{events:#?}"
+    );
+    // Exactly one baseline ran at each base, and none silently.
+    let at = |commit: &str| {
+        events
+            .iter()
+            .filter(|e| {
+                e["type"] == "autonomy.baseline_started" && e["payload"]["commit"] == commit
+            })
+            .count()
+    };
+    assert_eq!(at(&broken), 1, "{events:#?}");
+    assert_eq!(at(&fixed), 1, "{events:#?}");
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["type"] == "autonomy.cycle_failed" || e["type"] == "autonomy.needs_human"),
         "{events:#?}"
     );
 }
