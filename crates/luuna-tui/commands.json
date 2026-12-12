@@ -2581,7 +2581,7 @@
     {
       "id": "runs.publication.repair",
       "name": "publication-repair",
-      "action": "Repair after a CI failure",
+      "action": "Repair after a CI failure or review findings",
       "context": "run",
       "args": [
         {
@@ -2590,6 +2590,13 @@
         }
       ],
       "flags": {
+        "finding": {
+          "repeat": true,
+          "description": "a problem a person found reviewing the published pull request, as text or <path>:<line>: <text> (repeatable); sends the candidate to a repair carrying the findings even when CI passed"
+        },
+        "by": {
+          "description": "the name of the person who reviewed the pull request (required with --finding)"
+        },
         "candidate-hash": {
           "description": "the candidate hash shown by `publication`, complete or its first 8+ hex digits (read from the run when omitted); the complete hash is sent"
         },

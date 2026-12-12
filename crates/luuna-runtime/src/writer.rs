@@ -1608,17 +1608,19 @@ pub async fn repair(
 }
 
 /// The repair path entered after a published candidate's pull request failed
-/// CI (A24, ADR 0018): the reviewed candidate has already been invalidated by
-/// the publication route, and the repair writer's evidence carries the
-/// observed CI failure (`ci_failure`: repository, pull request, check names,
-/// statuses and conclusions as observed, never log content) beside the
-/// previous candidate's own checks and review. The gates, budgets, worktree
-/// and scope rules are exactly those of `POST …/repair`.
-pub(crate) async fn repair_after_ci_failure(
+/// CI (A24, ADR 0018) or a person's review of it found problems (luuna-2c07):
+/// the reviewed candidate has already been invalidated by the publication
+/// route, and the repair writer's evidence carries what was observed on the
+/// pull request (`ci_failure`: repository, pull request, check names,
+/// statuses and conclusions as observed, never log content; `review_findings`:
+/// the reviewer's name and findings) beside the previous candidate's own
+/// checks and review. The gates, budgets, worktree and scope rules are
+/// exactly those of `POST …/repair`.
+pub(crate) async fn repair_after_publication(
     state: AppState,
     id: String,
     request: crate::candidates::CandidateRequest,
-    ci_failure: Value,
+    evidence: Value,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
     schedule_writer(
         state,
@@ -1630,7 +1632,7 @@ pub(crate) async fn repair_after_ci_failure(
         },
         Some(request.candidate_hash),
         None,
-        Some(ci_failure),
+        Some(evidence),
     )
     .await
 }
@@ -1641,7 +1643,7 @@ async fn schedule_writer(
     request: Implement,
     repair_hash: Option<String>,
     inline_cancel: Option<watch::Receiver<bool>>,
-    ci_failure: Option<Value>,
+    publication_evidence: Option<Value>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
     crate::reclaim::require_free_disk(&state)?;
     // Only the cheap admission checks happen here; the artifact reads behind the
@@ -1937,9 +1939,12 @@ async fn schedule_writer(
             // Provenance survives the attempt's settlement. An automatic
             // repair writer runs on the provider and model of the validation
             // request that started it, as recorded here.
-            let trigger = match (&repair_hash, &inline_cancel, &ci_failure) {
+            let trigger = match (&repair_hash, &inline_cancel, &publication_evidence) {
                 (None, _, _) => "implement",
                 (Some(_), None, None) => "repair",
+                (Some(_), None, Some(evidence)) if evidence.get("review_findings").is_some() => {
+                    "review_repair"
+                }
                 (Some(_), None, Some(_)) => "ci_repair",
                 (Some(_), Some(_), _) => "automatic_repair",
             };
@@ -1987,7 +1992,7 @@ async fn schedule_writer(
             &state,
             &run.id,
             previous_evidence,
-            ci_failure,
+            publication_evidence,
             &job.plan,
             &cancel,
         )
@@ -2003,7 +2008,7 @@ async fn schedule_writer(
             &worker_state,
             &run_id,
             previous_evidence,
-            ci_failure,
+            publication_evidence,
             &job.plan,
             &rx,
         )
@@ -2218,14 +2223,14 @@ async fn base_is_ancestor(state: &AppState, root: &FsPath, base: &str, head: &st
 
 /// The repair writer's feedback: the previous candidate's reason, check records,
 /// review, the bounded, redacted tail of each failed check's verified
-/// artifacts and, for a repair after a published candidate failed CI, the
-/// observed CI failure (`ci_failure`). A lost blocking task yields feedback
-/// without quoted output.
+/// artifacts and, for a repair after publication, what was observed on the
+/// pull request (`ci_failure`, `review_findings`). A lost blocking task
+/// yields feedback without quoted output.
 async fn repair_feedback(
     state: &AppState,
     run_id: &str,
     evidence: Option<luuna_domain::CandidateEvidence>,
-    ci_failure: Option<Value>,
+    publication_evidence: Option<Value>,
     plan: &PlanRevision,
     cancel: &watch::Receiver<bool>,
 ) -> (Option<String>, u64) {
@@ -2278,11 +2283,14 @@ async fn repair_feedback(
         .await
     };
     let mut raw = json!({"reason":evidence.reason.as_deref().map(path_free),"checks":model_check_view(&evidence.results),"check_output":check_output,"review":evidence.review});
-    if let Some(ci_failure) = ci_failure {
+    if let Some(Value::Object(observed)) = publication_evidence {
         // Observed on the pull request after the review: check names,
-        // statuses and conclusions per repository, never GitHub log content.
-        // It sits inside the same marker-delimited envelope as the rest.
-        raw["ci_failure"] = ci_failure;
+        // statuses and conclusions per repository (never GitHub log content)
+        // and a person's review findings. They sit inside the same
+        // marker-delimited envelope as the rest.
+        for (key, value) in observed {
+            raw[key] = value;
+        }
     }
     let prompt = repair_evidence_envelope(&repair_evidence_json(&raw, &secrets));
     // Verify the final text: JSON escaping, clipping marks or the delimiters
