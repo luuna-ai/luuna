@@ -1850,6 +1850,291 @@ async fn a_person_review_of_the_published_pull_request_drives_a_bounded_repair_c
     assert_eq!(harness.requests("PATCH", "/pulls"), 0);
 }
 
+/// The fake reports the fixture repository's pull requests as conflicting
+/// with their base, as GitHub does once another merge touched the same lines.
+fn set_conflicting(harness: &Harness, conflicting: bool) {
+    let mut fake = harness.fake.lock().unwrap();
+    if conflicting {
+        fake.conflicting.insert("fixture".into());
+    } else {
+        fake.conflicting.remove("fixture");
+    }
+}
+
+#[tokio::test]
+async fn a_published_pull_request_that_conflicts_with_main_is_refreshed_onto_main() {
+    // luuna-5d9d: after another pull request merged, GitHub reports this
+    // one as conflicting. The publication repair re-applies the candidate
+    // onto the default branch's current base (a clean three-way merge),
+    // records the advance, and the repair writer starts from that content;
+    // the next revision validates, reviews and publishes on the new base.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let (run_id, _ticket, candidate) = harness.reviewed_with(repo.path(), "conflict_refresh").await;
+    let hash = candidate["hash"].clone();
+    let first_commit = candidate["repository_commits"]["app"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let approved_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    let (status, _) = harness.publish(&run_id, &hash, "publish-conflict").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let open = harness.publication_settled(&run_id).await;
+    assert_eq!(open["publication_state"], "pr_open", "{open}");
+    set_check_runs(
+        &harness,
+        vec![json!({"name": "ci-unit", "status": "completed", "conclusion": "success"})],
+    );
+    // The observation reads GitHub's mergeability.
+    let (_, observed) = harness.publication(&run_id).await;
+    assert_eq!(
+        observed["repositories"]["app"]["merge"]["mergeable"], true,
+        "{observed}"
+    );
+
+    // GitHub reports a conflict, but the checkout has nothing past the
+    // candidate's base yet: the refresh is refused, naming the next step,
+    // and nothing is invalidated.
+    set_conflicting(&harness, true);
+    let (status, refused) = harness.repair_publication(&run_id, &hash).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let reason = refused["error"].as_str().unwrap();
+    assert!(reason.contains("conflicts with"), "{reason}");
+    assert!(reason.contains("update the checkout"), "{reason}");
+    let (_, observed) = harness.publication(&run_id).await;
+    assert_eq!(
+        observed["repositories"]["app"]["merge"]["mergeable"], false,
+        "{observed}"
+    );
+    assert_eq!(
+        observed["repositories"]["app"]["merge"]["mergeable_state"],
+        "dirty"
+    );
+    assert_eq!(harness.run(&run_id).await["state"], "reviewed");
+
+    // Another change lands on main: a new file under the plan's paths and a
+    // README edit. The candidate re-applies onto it cleanly.
+    fs::write(repo.path().join("src/helper.py"), "HELPER = 1\n").unwrap();
+    fs::write(
+        repo.path().join("README.md"),
+        "fixture, now with a helper\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "another merge"]);
+    let new_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    let (status, accepted) = harness.repair_publication(&run_id, &hash).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    assert_eq!(accepted["superseded_by_repair"], true, "{accepted}");
+    assert_eq!(accepted["run"]["state"], "implementing", "{accepted}");
+    let superseded_reason = accepted["superseded_reason"].as_str().unwrap();
+    assert!(
+        superseded_reason.contains("pull request #1"),
+        "{superseded_reason}"
+    );
+    assert!(
+        superseded_reason.contains("conflicts with main"),
+        "{superseded_reason}"
+    );
+    let settled = harness.settled(&run_id).await;
+    assert_eq!(settled["state"], "validating", "{settled}");
+    let events = harness.events(&run_id).await;
+    let requested = events
+        .iter()
+        .find(|e| e["type"] == "publication.repair_requested")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    let refresh = &requested["payload"]["merge_conflict"][0];
+    assert_eq!(refresh["repository_id"], "app", "{requested}");
+    assert_eq!(refresh["pull_request"]["number"], 1);
+    assert_eq!(refresh["from"], approved_base.as_str());
+    assert_eq!(refresh["to"], new_base.as_str());
+    // Kept so a repair retried after the writer's admission refused still
+    // applies the refresh (`writer::pending_refresh`).
+    assert_eq!(refresh["candidate"], first_commit.as_str());
+    assert!(refresh["tree"].is_string(), "{requested}");
+    let advanced = events
+        .iter()
+        .find(|e| e["type"] == "workflow.base_advanced")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    assert_eq!(advanced["payload"]["from"], approved_base.as_str());
+    assert_eq!(advanced["payload"]["to"], new_base.as_str());
+    let (_, attempts) = harness
+        .request("GET", &format!("/api/v1/runs/{run_id}/attempts"), None)
+        .await;
+    let attempts = attempts.as_array().unwrap();
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(
+        attempts[1]["payload"]["trigger"], "conflict_repair",
+        "{attempts:?}"
+    );
+
+    // The next revision is one commit on the new base holding both changes;
+    // the synthetic writer changed nothing because its evidence named the
+    // conflict.
+    let pending = harness.candidate(&run_id).await;
+    assert_eq!(pending["evidence"]["status"], "pending", "{pending}");
+    assert_eq!(pending["evidence"]["candidate"]["revision"], 2);
+    let second_hash = pending["evidence"]["candidate"]["hash"].clone();
+    let second_commit = pending["evidence"]["candidate"]["repository_commits"]["app"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(second_commit, first_commit);
+    assert_eq!(
+        git(repo.path(), &["rev-parse", &format!("{second_commit}^")]),
+        new_base
+    );
+    let worktree = harness.worktree(&run_id).await;
+    assert_eq!(
+        fs::read_to_string(worktree.join("src/main.py"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "print('implemented by the synthetic writer')\n"
+    );
+    assert_eq!(
+        fs::read_to_string(worktree.join("src/helper.py")).unwrap(),
+        "HELPER = 1\n"
+    );
+    let (status, body) = harness.validate(&run_id, &second_hash).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let reviewed = harness.candidate_settled(&run_id).await;
+    assert_eq!(reviewed["evidence"]["status"], "reviewed", "{reviewed}");
+
+    // Publishing it opens pull request 2 at the refreshed commit; the first
+    // pull request stays the developer's.
+    set_conflicting(&harness, false);
+    let (status, accepted) = harness
+        .publish(&run_id, &second_hash, "publish-conflict-2")
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let second = harness.publication_settled(&run_id).await;
+    assert_eq!(second["publication_state"], "pr_open", "{second}");
+    assert_eq!(second["repositories"]["app"]["pull_request"]["number"], 2);
+    let branch = second["repositories"]["app"]["branch"].as_str().unwrap();
+    assert_eq!(
+        remote_branch(repo.path(), branch).as_deref(),
+        Some(second_commit.as_str())
+    );
+    {
+        let fake = harness.fake.lock().unwrap();
+        let body = fake.pull_requests[1]["body"].as_str().unwrap();
+        assert!(body.contains("## Supersedes"), "{body}");
+        assert!(body.contains("conflicts with main"), "{body}");
+    }
+    assert_no_merge_requests(&harness.fake);
+    assert_eq!(harness.requests("PATCH", "/pulls"), 0);
+    // The developer checkout is untouched.
+    assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]), new_base);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("src/main.py")).unwrap(),
+        "print('fixture')\n"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_refresh_writer_leaves_the_reapplied_tree_recorded_with_the_base_advance() {
+    // luuna-5d9d (Codex review): the refresh advances the base before its
+    // writer runs. When that writer fails before recording a candidate, the
+    // base advance keeps the re-applied tree and the candidate it came from,
+    // so a later repair of the same candidate restarts from that tree on the
+    // new base (`writer::pending_refresh_tree`) rather than from the old
+    // candidate commit, which would undo main's change.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let (run_id, _ticket, candidate) = harness
+        .reviewed_with(repo.path(), "conflict_refresh_fails")
+        .await;
+    let hash = candidate["hash"].clone();
+    let first_commit = candidate["repository_commits"]["app"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = harness.publish(&run_id, &hash, "publish-fails").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let open = harness.publication_settled(&run_id).await;
+    assert_eq!(open["publication_state"], "pr_open", "{open}");
+    fs::write(repo.path().join("src/helper.py"), "HELPER = 1\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "another merge"]);
+    let new_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    set_conflicting(&harness, true);
+    let (status, accepted) = harness.repair_publication(&run_id, &hash).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let settled = harness.settled(&run_id).await;
+    assert_eq!(settled["state"], "failed", "{settled}");
+    let events = harness.events(&run_id).await;
+    assert!(!events
+        .iter()
+        .skip_while(|e| e["type"] != "workflow.base_advanced")
+        .any(|e| e["type"] == "candidate.recorded"));
+    let advanced = events
+        .iter()
+        .find(|e| e["type"] == "workflow.base_advanced")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    assert_eq!(advanced["payload"]["reason"], "publication_refresh");
+    assert_eq!(advanced["payload"]["to"], new_base.as_str());
+    assert_eq!(advanced["payload"]["candidate"], first_commit.as_str());
+    let tree = advanced["payload"]["tree"].as_str().unwrap();
+    // The recorded tree is main's tree with the candidate's change in it.
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{tree}:src/helper.py")]),
+        "HELPER = 1"
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{tree}:src/main.py")]),
+        "print('implemented by the synthetic writer')"
+    );
+}
+
+#[tokio::test]
+async fn a_conflict_that_does_not_merge_cleanly_is_recorded_and_refused_for_a_new_plan() {
+    // luuna-5d9d: main changed the same lines as the candidate. No mechanical
+    // refresh exists; the conflict is recorded with its paths, the candidate
+    // keeps its review, and the refusal says to plan again.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let (run_id, _ticket, candidate) = harness.reviewed_with(repo.path(), "conflict_refresh").await;
+    let hash = candidate["hash"].clone();
+    let (status, _) = harness.publish(&run_id, &hash, "publish-clash").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let open = harness.publication_settled(&run_id).await;
+    assert_eq!(open["publication_state"], "pr_open", "{open}");
+    fs::write(
+        repo.path().join("src/main.py"),
+        "print('main changed it')\n",
+    )
+    .unwrap();
+    git(repo.path(), &["commit", "-q", "-am", "a clashing merge"]);
+    set_conflicting(&harness, true);
+    let (status, refused) = harness.repair_publication(&run_id, &hash).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let reason = refused["error"].as_str().unwrap();
+    assert!(reason.contains("src/main.py"), "{reason}");
+    assert!(reason.contains("plan again"), "{reason}");
+    let events = harness.events(&run_id).await;
+    let found = events
+        .iter()
+        .find(|e| e["type"] == "publication.conflict_found")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    assert_eq!(found["payload"]["repository_id"], "app");
+    assert_eq!(found["payload"]["pull_request"]["number"], 1);
+    assert_eq!(found["payload"]["paths"], json!(["src/main.py"]));
+    let types = event_types(&events);
+    assert!(
+        !types
+            .iter()
+            .any(|e| e == "publication.repair_requested" || e == "candidate.invalidated"),
+        "{types:?}"
+    );
+    assert_eq!(harness.run(&run_id).await["state"], "reviewed");
+    assert_eq!(
+        harness.candidate(&run_id).await["evidence"]["status"],
+        "reviewed"
+    );
+    let (_, record) = harness.publication(&run_id).await;
+    assert!(record.get("superseded_by_repair").is_none(), "{record}");
+}
+
 #[tokio::test]
 async fn editing_the_ticket_after_the_review_refuses_publication_as_source_changed() {
     let harness = Harness::new().await;

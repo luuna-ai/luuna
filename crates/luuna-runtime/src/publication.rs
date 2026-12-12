@@ -970,7 +970,15 @@ pub async fn repair(
         .filter(|(_, r)| r.ci.state == CiState::Failure)
         .map(|(id, r)| (id.clone(), r.clone()))
         .collect();
-    if failing.is_empty() && review.is_none() {
+    // A pull request GitHub reports as conflicting with its base after
+    // another merge is refreshed onto the default branch (luuna-5d9d).
+    let conflicting: Vec<(String, RepositoryPublication)> = record
+        .repositories
+        .iter()
+        .filter(|(_, r)| r.merge.conflicting())
+        .map(|(id, r)| (id.clone(), r.clone()))
+        .collect();
+    if failing.is_empty() && review.is_none() && conflicting.is_empty() {
         let states: Vec<String> = record
             .repositories
             .iter()
@@ -981,8 +989,13 @@ pub async fn repair(
                     CiState::Success => "CI passed; there is nothing to repair and merging is the developer's decision on GitHub",
                     CiState::Failure => "",
                 };
+                let merge = match r.merge.mergeable {
+                    Some(true) => "",
+                    Some(false) => " (merge conflict)",
+                    None => "; GitHub has not reported whether it conflicts with its base yet",
+                };
                 format!(
-                    "repository {repository_id}: ci {}{}; {next}",
+                    "repository {repository_id}: ci {}{}; {next}{merge}",
                     ci_state_text(&r.ci.state),
                     r.ci
                         .reason
@@ -993,7 +1006,7 @@ pub async fn repair(
             })
             .collect();
         return Err(conflict(format!(
-            "a CI repair needs an observed CI failure on at least one pull request; none is observed: {}. A person's review findings on the pull request are sent with review_findings and reviewed_by (lu publication-repair <run> --finding <text> --by <name>)",
+            "a CI repair needs an observed CI failure on at least one pull request; none is observed: {}. A person's review findings on the pull request are sent with review_findings and reviewed_by (lu publication-repair <run> --finding <text> --by <name>); a pull request GitHub reports as conflicting with its base is refreshed onto it by the same request",
             states.join("; ")
         )));
     }
@@ -1016,6 +1029,70 @@ pub async fn repair(
             StorageError::Domain(error) => conflict(format!("CI repair refused: {error}")),
             other => storage_error(other),
         })?;
+    // The refresh is computed before the reviewed evidence is touched: a
+    // conflict that does not merge cleanly is recorded and refused, and the
+    // candidate keeps its review (luuna-5d9d). The budget gate above admits
+    // a single repository only, so there is at most one.
+    let mut refresh: Option<(crate::writer::Refresh, Option<PullRequestRef>, String)> = None;
+    if let Some((repository_id, repository)) = conflicting.first() {
+        match crate::writer::refresh_onto_default_branch(
+            &state,
+            &id,
+            repository_id,
+            &repository.commit,
+        )
+        .await
+        .map_err(|error| {
+            ApiError(
+                error.0,
+                format!(
+                    "pull request {} conflicts with {}: {}",
+                    pull_request_text(repository.pull_request.as_ref()),
+                    repository.base_branch,
+                    error.1
+                ),
+            )
+        })? {
+            crate::writer::Refreshed::Clean(refreshed) => {
+                refresh = Some((
+                    refreshed,
+                    repository.pull_request.clone(),
+                    repository.base_branch.clone(),
+                ));
+            }
+            crate::writer::Refreshed::Conflicted { from, to, paths } => {
+                let shown = paths.iter().take(20).cloned().collect::<Vec<_>>();
+                let _ = state.event(
+                    &id,
+                    "publication.conflict_found",
+                    json!({
+                        "candidate_hash": record.candidate_hash,
+                        "repository_id": repository_id,
+                        "pull_request": repository.pull_request,
+                        "base_branch": repository.base_branch,
+                        "from": from,
+                        "to": to,
+                        "paths": shown,
+                        "path_count": paths.len(),
+                        "observed_at": record.observed_at,
+                    }),
+                );
+                return Err(conflict(format!(
+                    "{}: pull request {} conflicts with {} in {}{}; the candidate keeps its review and nothing was invalidated; plan again so the next plan revision starts from the current {} (the conflict is recorded as publication.conflict_found)",
+                    crate::writer::NON_MECHANICAL_CONFLICT,
+                    pull_request_text(repository.pull_request.as_ref()),
+                    repository.base_branch,
+                    shown.join(", "),
+                    if paths.len() > shown.len() {
+                        format!(" and {} more", paths.len() - shown.len())
+                    } else {
+                        String::new()
+                    },
+                    repository.base_branch,
+                )));
+            }
+        }
+    }
     let mut summary = Vec::new();
     let mut sentences = Vec::new();
     for (repository_id, repository) in &failing {
@@ -1090,8 +1167,18 @@ pub async fn repair(
                 .collect(),
         )
     });
-    let reason = match &review {
-        Some((by, findings)) => {
+    let conflict_sentence = refresh.as_ref().map(|(refreshed, pr, branch)| {
+        format!(
+            "the published pull request {} conflicts with {branch} after another merge; the candidate was re-applied cleanly onto {branch}'s current base {}",
+            pull_request_text(pr.as_ref()),
+            refreshed.to
+        )
+    });
+    let reason = match (&review, &conflict_sentence) {
+        (None, Some(sentence)) if sentences.is_empty() => format!(
+            "{sentence} and is sent to a bounded repair: the reviewed evidence is invalidated, the pull request stays open for the developer, and the next candidate revision is implemented in a fresh worktree on that base with the re-applied change and the conflict in its evidence"
+        ),
+        (Some((by, findings)), _) => {
             let listed: Vec<String> = findings
                 .iter()
                 .map(|f| match (&f.path, f.line) {
@@ -1117,11 +1204,33 @@ pub async fn repair(
                 listed.join("; ")
             )
         }
-        None => format!(
+        (None, _) => format!(
             "CI failed on the published pull request ({}); the developer sent the candidate to a bounded repair: the reviewed evidence is invalidated, the pull request stays open for the developer, and the next candidate revision is implemented in a fresh worktree with the CI failure in its evidence",
             sentences.join("; ")
         ),
     };
+    // A conflict beside a CI failure or review findings: the reason says so.
+    let reason = match &conflict_sentence {
+        Some(sentence) if !reason.starts_with(sentence.as_str()) => {
+            format!("{reason}. Also, {sentence}")
+        }
+        _ => reason,
+    };
+    let merge_conflict: Option<Value> = refresh.as_ref().map(|(refreshed, pr, branch)| {
+        json!([{
+            "repository_id": refreshed.repository_id,
+            "pull_request": pr,
+            "base_branch": branch,
+            "from": refreshed.from,
+            "to": refreshed.to,
+            "changed_on_main": refreshed.changed_on_main,
+            "changed_count": refreshed.changed_count,
+            // Kept so a repair retried after the writer's admission refused
+            // still applies the refresh (`writer::pending_refresh`).
+            "tree": refreshed.tree,
+            "candidate": refreshed.candidate,
+        }])
+    });
     let hash = record.candidate_hash.clone();
     let invalidated = state
         .store
@@ -1153,6 +1262,9 @@ pub async fn repair(
                     payload["reviewed_by"] = json!(by);
                     payload["review_findings"] = json!(findings);
                 }
+                if let Some(merge_conflict) = &merge_conflict {
+                    payload["merge_conflict"] = merge_conflict.clone();
+                }
                 payload
             }),
         )
@@ -1178,6 +1290,15 @@ pub async fn repair(
             }),
         );
     }
+    if let Some(merge_conflict) = &merge_conflict {
+        evidence.insert(
+            "merge_conflict".into(),
+            json!({
+                "repositories": merge_conflict,
+                "note": "GitHub reported the published pull request as conflicting with its base after another merge; the runtime re-applied the candidate's change onto the default branch's current base (`to`) with a clean three-way merge, and the working directory starts there with that change as uncommitted content. `changed_on_main` lists what the default branch changed since the candidate's base; check the change still meets the acceptance criteria against it and change nothing else",
+            }),
+        );
+    }
     let candidate_request = crate::candidates::CandidateRequest {
         candidate_hash: request.candidate_hash,
         auto_repair: false,
@@ -1189,6 +1310,7 @@ pub async fn repair(
         id.clone(),
         candidate_request,
         Value::Object(evidence),
+        refresh.map(|(refreshed, _, _)| refreshed),
     )
     .await
             .map_err(|error| {
@@ -1203,6 +1325,12 @@ pub async fn repair(
     let mut body = view(&state, &record)?;
     body["run"] = serde_json::to_value(run).map_err(internal)?;
     Ok((status, Json(body)))
+}
+
+/// `#<number> (<url>)`, or `unknown` when the pull request is not recorded.
+fn pull_request_text(pr: Option<&PullRequestRef>) -> String {
+    pr.map(|pr| format!("#{} ({})", pr.number, pr.url))
+        .unwrap_or_else(|| "unknown".into())
 }
 
 fn state_text(state: &PublicationState) -> String {
@@ -1843,11 +1971,11 @@ impl Job {
             body.push_str("\n## Supersedes\n\n");
             match &previous.pull_request {
                 Some(pr) => body.push_str(&format!(
-                    "- Pull request #{} ({}) of candidate `{}` (branch `{}`) is superseded by this candidate revision after CI failed on it; Luuna leaves it to the developer to close.\n",
+                    "- Pull request #{} ({}) of candidate `{}` (branch `{}`) is superseded by this candidate revision after a repair; Luuna leaves it to the developer to close.\n",
                     pr.number, pr.url, earlier.candidate_hash, previous.branch
                 )),
                 None => body.push_str(&format!(
-                    "- Branch `{}` of candidate `{}` is superseded by this candidate revision after CI failed on it.\n",
+                    "- Branch `{}` of candidate `{}` is superseded by this candidate revision after a repair.\n",
                     previous.branch, earlier.candidate_hash
                 )),
             }
@@ -2094,6 +2222,8 @@ async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(),
                     reason: Some(
                         "LUUNA_GITHUB_TOKEN is not configured; merges cannot be observed".into(),
                     ),
+                    mergeable: None,
+                    mergeable_state: None,
                 },
             ),
             Some(Err(reason)) => (
@@ -2107,6 +2237,8 @@ async fn observe(state: &AppState, record: &mut PublicationRecord) -> Result<(),
                     merged: repository.merge.merged,
                     observed_at: Some(now.clone()),
                     reason: Some(reason.clone()),
+                    mergeable: None,
+                    mergeable_state: None,
                     ..repository.merge.clone()
                 },
             ),
@@ -2193,6 +2325,8 @@ async fn observe_pull_request(
                     merged_by: repository.merge.merged_by.clone(),
                     observed_at: Some(now.to_owned()),
                     reason: Some(reason),
+                    mergeable: None,
+                    mergeable_state: None,
                 },
             );
         }
@@ -2203,6 +2337,12 @@ async fn observe_pull_request(
         merged_by: pull["merged_by"]["login"].as_str().map(ToOwned::to_owned),
         observed_at: Some(now.to_owned()),
         reason: None,
+        // `null` while GitHub is still computing it (luuna-5d9d).
+        mergeable: pull["mergeable"].as_bool(),
+        mergeable_state: pull["mergeable_state"]
+            .as_str()
+            .filter(|state| state.len() <= 64)
+            .map(ToOwned::to_owned),
     };
     let sha = pull["head"]["sha"]
         .as_str()

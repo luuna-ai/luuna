@@ -519,6 +519,29 @@ def run_writer(request_id, kind, scenario, prompt):
         write_file("src/main.py", "print('repaired after the review finding')\n" if repaired
                    else "print('repaired without the review finding')\n" if repairing
                    else "print('implemented by the synthetic writer')\n")
+    elif scenario == "conflict_refresh":
+        # luuna-5d9d: the published pull request conflicts with main after
+        # another merge. The runtime re-applies the candidate onto main as
+        # uncommitted content before the repair writer starts; the synthetic
+        # writer changes nothing when its evidence names the conflict, so the
+        # re-applied change alone becomes the next candidate.
+        repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
+        if not repairing:
+            write_file("src/main.py", "print('implemented by the synthetic writer')\n")
+        elif "merge_conflict" not in prompt:
+            write_file("src/main.py", "print('refreshed without the conflict evidence')\n")
+    elif scenario == "conflict_refresh_fails":
+        # luuna-5d9d: as `conflict_refresh`, but the writer the refresh starts
+        # fails before it records a candidate (a scope-guard extension error);
+        # the repair requested after it changes nothing, so its candidate is
+        # whatever tree it starts on.
+        repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
+        if not repairing:
+            write_file("src/main.py", "print('implemented by the synthetic writer')\n")
+        elif "merge_conflict" in prompt:
+            send({"type": "extension_error", "extensionPath": "luuna-scope-guard.js",
+                  "event": "tool_call", "error": "synthetic scope guard failure"})
+            write_file("src/main.py", "print('must not become a candidate')\n")
     elif scenario == "extension_error":
         send({"type": "extension_error", "extensionPath": "luuna-scope-guard.js",
               "event": "tool_call", "error": "synthetic scope guard failure"})

@@ -2639,7 +2639,7 @@
     {
       "id": "runs.publication.repair",
       "name": "publication-repair",
-      "action": "Repair after a CI failure or review findings",
+      "action": "Repair after a CI failure, review findings or a merge conflict",
       "context": "run",
       "args": [
         {

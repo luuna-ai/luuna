@@ -55,6 +55,21 @@ pub struct MergeObservation {
     pub observed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Whether GitHub can merge the pull request into its base without a
+    /// conflict, as GitHub computed it; absent until GitHub has (luuna-5d9d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<bool>,
+    /// GitHub's `mergeable_state` (`clean`, `dirty` for a conflict,
+    /// `behind`, `blocked`, …), as observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable_state: Option<String>,
+}
+
+impl MergeObservation {
+    /// GitHub reported a conflict with the pull request's base.
+    pub fn conflicting(&self) -> bool {
+        !self.merged && self.mergeable == Some(false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

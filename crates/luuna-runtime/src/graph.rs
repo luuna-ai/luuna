@@ -697,6 +697,7 @@ impl Scheduler {
             model: self.model.clone(),
             previous_candidate: None,
             history_clean: false,
+            refreshed_tree: None,
             repair_feedback: None,
             preparation_seconds: 0,
             component_resources: self.component_resources.clone(),

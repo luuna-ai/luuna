@@ -1311,6 +1311,11 @@ pub(crate) struct WriterJob {
     /// uncommitted content, so the refused commit is never pushed as an
     /// ancestor of the repaired one.
     pub(crate) history_clean: bool,
+    /// A publication refresh (luuna-5d9d): the tree of the previous
+    /// candidate re-applied onto the workflow's new base. The repair
+    /// worktree starts at that base holding this tree as uncommitted
+    /// content, so the next candidate is one commit on the new base.
+    pub(crate) refreshed_tree: Option<String>,
     pub(crate) repair_feedback: Option<String>,
     /// Seconds spent preparing the attempt (the repair feedback read), charged to
     /// the workflow's durable elapsed time like the writer's own run.
@@ -1621,8 +1626,9 @@ pub(crate) async fn repair_after_publication(
     id: String,
     request: crate::candidates::CandidateRequest,
     evidence: Value,
+    refresh: Option<Refresh>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
-    schedule_writer(
+    schedule_writer_with(
         state,
         id,
         Implement {
@@ -1633,6 +1639,7 @@ pub(crate) async fn repair_after_publication(
         Some(request.candidate_hash),
         None,
         Some(evidence),
+        refresh,
     )
     .await
 }
@@ -1644,6 +1651,28 @@ async fn schedule_writer(
     repair_hash: Option<String>,
     inline_cancel: Option<watch::Receiver<bool>>,
     publication_evidence: Option<Value>,
+) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
+    schedule_writer_with(
+        state,
+        id,
+        request,
+        repair_hash,
+        inline_cancel,
+        publication_evidence,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn schedule_writer_with(
+    state: AppState,
+    id: String,
+    request: Implement,
+    repair_hash: Option<String>,
+    inline_cancel: Option<watch::Receiver<bool>>,
+    publication_evidence: Option<Value>,
+    refresh: Option<Refresh>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
     crate::reclaim::require_free_disk(&state)?;
     // Only the cheap admission checks happen here; the artifact reads behind the
@@ -1821,8 +1850,55 @@ async fn schedule_writer(
         .get(&task.repository_id)
         .cloned()
         .unwrap_or_default();
+    // A publication refresh that never produced a replacement candidate
+    // still applies to a later repair of the same candidate: refused before
+    // its writer was admitted, it is applied now; admitted but failed, the
+    // base is already advanced and the repair restarts from the recorded
+    // re-applied tree, never from the candidate on its old base.
+    let mut refresh = refresh;
+    let mut pending_tree = None;
+    if refresh.is_none() && repair_hash.is_some() {
+        let previous_commit = previous_candidate
+            .as_ref()
+            .and_then(|candidate| candidate.repository_commits.get(&task.repository_id))
+            .cloned();
+        let store = state.store.lock().map_err(internal)?;
+        match previous_commit.and_then(|commit| {
+            pending_refresh(&store, &run.id, &task.repository_id, &base, &commit)
+        }) {
+            Some(PendingRefresh::Advanced(tree)) => pending_tree = Some(tree),
+            Some(PendingRefresh::NotAdvanced(pending)) => refresh = Some(pending),
+            None => {}
+        }
+    }
     let mut plan = plan;
-    let advance = if repair_hash.is_some() {
+    let advance = if let Some(refresh) = refresh
+        .as_ref()
+        .filter(|r| r.repository_id == task.repository_id)
+    {
+        // A publication refresh (luuna-5d9d) moves the base to the one the
+        // candidate was re-applied onto, checked against the base the
+        // refresh started from: a workflow whose base moved since is
+        // refused rather than rebased twice.
+        if refresh.from != base {
+            return Err(conflict(format!(
+                "repository {}: the workflow's base moved from {} to {base} since the refresh was computed; read the publication again (GET /publication) and request the repair again",
+                task.repository_id, refresh.from
+            )));
+        }
+        plan.base_commits
+            .insert(task.repository_id.clone(), refresh.to.clone());
+        Some(json!({
+            "repository_id": task.repository_id,
+            "from": refresh.from,
+            "to": refresh.to,
+            "reason": "publication_refresh",
+            // Kept so a repair retried after this writer failed restarts
+            // from the same re-applied tree (see `pending_refresh`).
+            "tree": refresh.tree,
+            "candidate": refresh.candidate,
+        }))
+    } else if repair_hash.is_some() {
         let at_base =
             crate::stores::at_planned_base(&state, &root, &base, &observation.head_commit).await;
         if !at_base && !base_is_ancestor(&state, &root, &base, &observation.head_commit).await {
@@ -1942,6 +2018,7 @@ async fn schedule_writer(
             let trigger = match (&repair_hash, &inline_cancel, &publication_evidence) {
                 (None, _, _) => "implement",
                 (Some(_), None, None) => "repair",
+                (Some(_), None, Some(_)) if refresh.is_some() => "conflict_repair",
                 (Some(_), None, Some(evidence)) if evidence.get("review_findings").is_some() => {
                     "review_repair"
                 }
@@ -1975,6 +2052,7 @@ async fn schedule_writer(
         model,
         previous_candidate,
         history_clean,
+        refreshed_tree: refresh.map(|r| r.tree).or(pending_tree),
         repair_feedback: None,
         preparation_seconds: 0,
         component_resources,
@@ -2198,6 +2276,233 @@ pub(crate) async fn implementation_base(
         current.clone(),
         Some(json!({"repository_id": repository_id, "from": base, "to": current})),
     ))
+}
+
+/// A published candidate re-applied onto the default branch's current base
+/// (luuna-5d9d): its pull request conflicted after another merge.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Refresh {
+    pub(crate) repository_id: String,
+    /// The base the candidate was built on.
+    pub(crate) from: String,
+    /// The default branch's current base it was re-applied onto.
+    pub(crate) to: String,
+    /// The tree of `to` with the candidate's change merged in.
+    pub(crate) tree: String,
+    /// The published candidate commit that was re-applied.
+    pub(crate) candidate: String,
+    /// The paths the commits from `from` to `to` change (Luuna's store left
+    /// out), at most [`REFRESH_PATHS_SHOWN`] of them.
+    pub(crate) changed_on_main: Vec<String>,
+    /// How many paths those commits change in all.
+    pub(crate) changed_count: usize,
+}
+
+/// Most paths changed on the default branch a refresh carries as evidence.
+const REFRESH_PATHS_SHOWN: usize = 50;
+
+/// What re-applying a published candidate onto the default branch gave.
+pub(crate) enum Refreshed {
+    Clean(Refresh),
+    /// The three-way merge conflicts in these paths: no mechanical refresh.
+    Conflicted {
+        from: String,
+        to: String,
+        paths: Vec<String>,
+    },
+}
+
+/// The start of the refusal when a published pull request's conflict with
+/// the default branch does not merge cleanly (luuna-5d9d).
+pub(crate) const NON_MECHANICAL_CONFLICT: &str =
+    "the published candidate does not re-apply cleanly onto the default branch";
+
+/// Re-apply the published candidate `candidate_commit` of `run_id` onto the
+/// current base of the default branch in the registered checkout, with a
+/// three-way merge computed in the object database: the checkout's refs,
+/// index and files never change. The checkout must be on the default branch
+/// and its base must descend from the workflow's base and differ from it
+/// (the rules of [`implementation_base`], except that commits touching the
+/// plan's paths are what a refresh exists for).
+pub(crate) async fn refresh_onto_default_branch(
+    state: &AppState,
+    run_id: &str,
+    repository_id: &str,
+    candidate_commit: &str,
+) -> Result<Refreshed, ApiError> {
+    let (plan, registration, default_branch) = {
+        let store = state.store.lock().map_err(internal)?;
+        let run = store
+            .get_run(run_id)
+            .map_err(internal)?
+            .ok_or_else(not_found)?;
+        let plan_id = run.metadata["plan_id"].as_str().unwrap_or_default();
+        let plan_revision = run.metadata["plan_revision"].as_u64().unwrap_or_default();
+        let plan = store
+            .get_plan(plan_id, plan_revision)
+            .map_err(internal)?
+            .ok_or_else(|| unprocessable("the workflow's plan revision is missing"))?;
+        let plan = effective_plan(&store, run_id, plan);
+        let registration = store
+            .repositories(&plan.project_id)
+            .map_err(internal)?
+            .into_iter()
+            .find(|r| r.repository_id == repository_id)
+            .ok_or_else(|| unprocessable("the published repository is not registered"))?;
+        let manifest = store
+            .current_manifest(&plan.project_id)
+            .map_err(internal)?
+            .ok_or_else(|| unprocessable("the project has no confirmed manifest"))?;
+        let default_branch = manifest
+            .manifest
+            .repositories
+            .iter()
+            .find(|r| r.id == repository_id)
+            .map(|r| r.default_branch.clone())
+            .ok_or_else(|| unprocessable("repository is not part of the confirmed manifest"))?;
+        (plan, registration, default_branch)
+    };
+    let base = plan
+        .base_commits
+        .get(repository_id)
+        .cloned()
+        .unwrap_or_default();
+    let root = PathBuf::from(&registration.local_path);
+    let observation = state
+        .git
+        .inspect(&root)
+        .await
+        .map_err(|e| unprocessable(format!("repository inspection failed: {e}")))?;
+    registration
+        .observation
+        .identity
+        .matches(&observation.identity)
+        .map_err(|e| crate::projects::identity_changed(&plan.project_id, repository_id, e))?;
+    let (to, advance) = implementation_base(
+        state,
+        &root,
+        repository_id,
+        observation.branch.as_deref(),
+        &observation.head_commit,
+        &default_branch,
+        &base,
+        &[],
+    )
+    .await?;
+    if advance.is_none() {
+        return Err(conflict(format!(
+            "the published pull request conflicts with {default_branch} on GitHub, but the checkout's {default_branch} has no commit past the candidate's base {base}: update the checkout (pull {default_branch}), then request the repair again"
+        )));
+    }
+    let reapplied = state
+        .git
+        .reapply_onto(&root, &base, &to, candidate_commit)
+        .await
+        .map_err(|e| {
+            conflict(format!(
+                "repository {repository_id}: could not re-apply the candidate onto {default_branch} ({e})"
+            ))
+        })?;
+    let tree = match reapplied {
+        luuna_git::Reapplied::Clean(tree) => tree,
+        luuna_git::Reapplied::Conflicted(paths) => {
+            return Ok(Refreshed::Conflicted {
+                from: base,
+                to,
+                paths,
+            })
+        }
+    };
+    let changed = state
+        .git
+        .developer_paths_between(&root, &base, &to)
+        .await
+        .map_err(|e| {
+            conflict(format!(
+                "repository {repository_id}: could not read what changed between {base} and {to} ({e})"
+            ))
+        })?;
+    Ok(Refreshed::Clean(Refresh {
+        repository_id: repository_id.to_owned(),
+        from: base,
+        to,
+        tree,
+        candidate: candidate_commit.to_owned(),
+        changed_count: changed.len(),
+        changed_on_main: changed.into_iter().take(REFRESH_PATHS_SHOWN).collect(),
+    }))
+}
+
+/// A publication refresh (luuna-5d9d) that has not produced a replacement
+/// candidate yet, found from the run's events.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PendingRefresh {
+    /// The base was advanced (the refresh's writer was admitted and failed):
+    /// the re-applied tree to restart from.
+    Advanced(String),
+    /// The refresh was requested but its writer was refused before the base
+    /// advanced: the refresh to apply now.
+    NotAdvanced(Refresh),
+}
+
+/// The pending refresh of `candidate_commit` in `repository_id`, whose
+/// workflow base is `base`. Advanced: the latest base advance for the
+/// repository is a refresh onto `base` that re-applied that commit.
+/// Not advanced: the latest `publication.repair_requested`, newer than any
+/// base advance of the repository, carries a refresh of that commit from
+/// `base`.
+pub(crate) fn pending_refresh(
+    store: &luuna_storage::Store,
+    run_id: &str,
+    repository_id: &str,
+    base: &str,
+    candidate_commit: &str,
+) -> Option<PendingRefresh> {
+    let events = store.events_after(run_id, 0).ok()?;
+    let advanced = events.iter().rposition(|e| {
+        e.event_type == BASE_ADVANCED_EVENT && e.payload["repository_id"] == repository_id
+    });
+    let requested = events
+        .iter()
+        .rposition(|e| e.event_type == "publication.repair_requested");
+    if let Some(index) = advanced {
+        let payload = &events[index].payload;
+        if payload["reason"] == "publication_refresh"
+            && payload["to"] == base
+            && payload["candidate"] == candidate_commit
+        {
+            if let Some(tree) = payload["tree"].as_str() {
+                return Some(PendingRefresh::Advanced(tree.to_owned()));
+            }
+        }
+    }
+    let requested = requested.filter(|r| advanced.is_none_or(|a| *r > a))?;
+    let entry = events[requested].payload["merge_conflict"]
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry["repository_id"] == repository_id
+                && entry["from"] == base
+                && entry["candidate"] == candidate_commit
+        })?;
+    let text = |key: &str| entry[key].as_str().map(str::to_owned);
+    Some(PendingRefresh::NotAdvanced(Refresh {
+        repository_id: repository_id.to_owned(),
+        from: base.to_owned(),
+        to: text("to")?,
+        tree: text("tree")?,
+        candidate: candidate_commit.to_owned(),
+        changed_on_main: entry["changed_on_main"]
+            .as_array()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        changed_count: entry["changed_count"].as_u64().unwrap_or_default() as usize,
+    }))
 }
 
 /// Whether `base` is an ancestor of `head` in the developer's checkout.
@@ -3405,7 +3710,14 @@ fn worktree_origin(
     base: &str,
     previous: Option<(u64, &str)>,
     history_clean: bool,
+    refreshed: bool,
 ) -> (String, String) {
+    if let (Some((revision, _)), true) = (previous, refreshed) {
+        return (
+            base.to_owned(),
+            format!(" It holds the changes of candidate revision {revision} as uncommitted content, re-applied by a clean three-way merge onto the default branch's current base {base}: its published pull request conflicted with the default branch after another merge. Keep those changes; change only what the repair evidence shows the newer base needs, and do not start over."),
+        );
+    }
     if let (Some((revision, _)), true) = (previous, history_clean) {
         return (
             base.to_owned(),
@@ -3451,6 +3763,7 @@ fn writer_system_prompt(job: &WriterJob, worktree: &FsPath) -> String {
                 .map(|commit| (candidate.revision, commit.as_str()))
         }),
         job.history_clean,
+        job.refreshed_tree.is_some(),
     );
     let operations: Vec<String> = job
         .task
@@ -3682,9 +3995,14 @@ async fn writer_attempt(
         .cloned();
     // A history-clean repair starts at the approved base and restores the
     // refused candidate's tree as uncommitted content below.
-    let restored_tree = previous_commit.clone().filter(|_| job.history_clean);
+    // A publication refresh starts at the new base and restores the
+    // re-applied tree the same way (luuna-5d9d).
+    let restored_tree = job
+        .refreshed_tree
+        .clone()
+        .or_else(|| previous_commit.clone().filter(|_| job.history_clean));
     let base = previous_commit
-        .filter(|_| !job.history_clean)
+        .filter(|_| !job.history_clean && job.refreshed_tree.is_none())
         .or_else(|| job.plan.base_commits.get(&repository_id).cloned())
         .unwrap_or_default();
     let settle = |state: &AppState,
@@ -4780,6 +5098,68 @@ fn formatter_checks(state: &AppState, job: &WriterJob) -> Vec<ManifestCheck> {
 
 #[cfg(test)]
 mod redaction_tests {
+    #[test]
+    fn a_pending_refresh_is_the_latest_refresh_of_the_current_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = luuna_storage::Store::open(dir.path().join("luuna.db")).unwrap();
+        store.create_run("run-1", "fixture", json!({})).unwrap();
+        let pending = |store: &luuna_storage::Store, repo: &str, base: &str, commit: &str| {
+            pending_refresh(store, "run-1", repo, base, commit)
+        };
+        assert_eq!(pending(&store, "app", "a", "c1"), None);
+        // Requested, refused before the writer was admitted: not advanced.
+        store
+            .append_event(
+                "run-1",
+                "publication.repair_requested",
+                json!({"merge_conflict": [{"repository_id": "app", "from": "a", "to": "b",
+                    "tree": "tree-b", "candidate": "c1", "changed_on_main": ["src/x.py"],
+                    "changed_count": 1}]}),
+            )
+            .unwrap();
+        match pending(&store, "app", "a", "c1") {
+            Some(PendingRefresh::NotAdvanced(refresh)) => {
+                assert_eq!(
+                    (
+                        refresh.from.as_str(),
+                        refresh.to.as_str(),
+                        refresh.tree.as_str()
+                    ),
+                    ("a", "b", "tree-b")
+                );
+                assert_eq!(refresh.changed_on_main, vec!["src/x.py".to_owned()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(pending(&store, "app", "a", "c2"), None);
+        assert_eq!(pending(&store, "lib", "a", "c1"), None);
+        // Admitted: the base advanced; a failed writer leaves the tree.
+        store
+            .append_event(
+                "run-1",
+                BASE_ADVANCED_EVENT,
+                json!({"repository_id": "app", "from": "a", "to": "b",
+                    "reason": "publication_refresh", "tree": "tree-b", "candidate": "c1"}),
+            )
+            .unwrap();
+        assert_eq!(
+            pending(&store, "app", "b", "c1"),
+            Some(PendingRefresh::Advanced("tree-b".into()))
+        );
+        // A replacement candidate or another base: none.
+        assert_eq!(pending(&store, "app", "b", "c2"), None);
+        assert_eq!(pending(&store, "app", "a", "c1"), None);
+        // A later ordinary base advance supersedes the refresh.
+        store
+            .append_event(
+                "run-1",
+                BASE_ADVANCED_EVENT,
+                json!({"repository_id": "app", "from": "b", "to": "b"}),
+            )
+            .unwrap();
+        assert_eq!(pending(&store, "app", "b", "c1"), None);
+    }
+
     use super::*;
     use luuna_secrets::{redact_pem_blocks, scrub_remaining};
 
@@ -5620,11 +6000,11 @@ mod redaction_tests {
     fn a_repair_writer_is_told_it_starts_from_the_previous_candidate() {
         let base = "a".repeat(40);
         assert_eq!(
-            worktree_origin(&base, None, false),
+            worktree_origin(&base, None, false, false),
             (base.clone(), String::new())
         );
         let commit = "b".repeat(40);
-        let (start, note) = worktree_origin(&base, Some((2, &commit)), false);
+        let (start, note) = worktree_origin(&base, Some((2, &commit)), false, false);
         assert_eq!(start, commit);
         assert!(
             note.contains("candidate revision 2")
@@ -5634,11 +6014,22 @@ mod redaction_tests {
         );
         // After a policy refusal the repair starts at the base with the
         // refused candidate's changes uncommitted.
-        let (start, note) = worktree_origin(&base, Some((2, &commit)), true);
+        let (start, note) = worktree_origin(&base, Some((2, &commit)), true, false);
         assert_eq!(start, base);
         assert!(
             note.contains("uncommitted content")
                 && note.contains("pre-push policy refused")
+                && !note.contains(&commit),
+            "{note}"
+        );
+        // A publication refresh (luuna-5d9d) starts at the new base with the
+        // re-applied changes uncommitted.
+        let (start, note) = worktree_origin(&base, Some((2, &commit)), false, true);
+        assert_eq!(start, base);
+        assert!(
+            note.contains("uncommitted content")
+                && note.contains("three-way merge")
+                && note.contains(&base)
                 && !note.contains(&commit),
             "{note}"
         );
