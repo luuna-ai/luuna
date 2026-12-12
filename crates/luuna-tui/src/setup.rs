@@ -451,6 +451,143 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     .await
 }
 
+/// The runtime `lu restart` is about to stop, as its newest `runtime.started`
+/// record describes it (luuna-fe51): read before the stop, so the replacement
+/// opens the same data folder and the wait follows the stopping runtime's own
+/// writer drain rather than this shell's settings.
+#[derive(Debug, Clone, Default)]
+pub struct RunningRuntime {
+    /// Its absolute data folder, when it names one.
+    pub data_dir: Option<std::path::PathBuf>,
+    /// How long it waits for implementing writers before it stops.
+    pub writer_drain: Option<Duration>,
+}
+
+/// Reads [`RunningRuntime`] from the runtime that answers now; empty when it
+/// does not answer or keeps no such record.
+pub async fn running_runtime(vars: &BTreeMap<String, String>) -> RunningRuntime {
+    let value = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| vars.get(name).cloned())
+    };
+    let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
+    let Some(client) = value("LUUNA_API_TOKEN").and_then(|token| Client::new(&url, &token).ok())
+    else {
+        return RunningRuntime::default();
+    };
+    let Ok(Ok(events)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get("/runtime/events", &Signal::never()),
+    )
+    .await
+    else {
+        return RunningRuntime::default();
+    };
+    let Some(started) = events
+        .items()
+        .iter()
+        .rev()
+        .find(|event| event.get("type").as_str() == Some("runtime.started"))
+    else {
+        return RunningRuntime::default();
+    };
+    let payload = started.get("payload");
+    RunningRuntime {
+        data_dir: payload
+            .get("data_dir")
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .filter(|folder| folder.is_absolute()),
+        writer_drain: payload
+            .get("writer_drain_seconds")
+            .as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(Duration::from_secs_f64),
+    }
+}
+
+/// After `lu restart` recorded a restart (luuna-fe51): waits for the local
+/// runtime Luuna starts to stop, up to its writer drain, then starts it again
+/// on the same data folder with the saved settings and says which build it
+/// runs. A runtime that is not stopping (the request was refused, or only
+/// help was printed) is left alone; so is one on another URL, which its own
+/// launcher starts again, and one whose data folder is unknown.
+pub async fn complete_restart(
+    vars: &BTreeMap<String, String>,
+    running: &RunningRuntime,
+) -> io::Result<()> {
+    let value = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| vars.get(name).cloned())
+    };
+    let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
+    if value("LUUNA_API_TOKEN").is_none() {
+        return Ok(());
+    }
+    if url != crate::cli::DEFAULT_URL {
+        eprintln!("The runtime at {url} is stopping; start it again the way it was started.");
+        return Ok(());
+    }
+    if health_of(&url)
+        .await
+        .is_some_and(|health| health.get("status").as_str() != Some("shutting_down"))
+    {
+        return Ok(());
+    }
+    let Some(data_dir) = running.data_dir.as_deref() else {
+        eprintln!(
+            "The runtime is stopping, but Luuna could not tell which data folder it uses; start it again the way it was started."
+        );
+        return Ok(());
+    };
+    let drain = running.writer_drain.unwrap_or_else(|| writer_drain(vars));
+    wait_for_stop(&url, Duration::from_secs(20), drain + Duration::from_secs(30))
+        .await
+        .map_err(|_| {
+            io::Error::other(
+                "The runtime recorded the restart but has not stopped yet; it starts again on the next lu command once it has",
+            )
+        })?;
+    eprintln!("The runtime stopped; starting it again…");
+    let client = start_runtime_with_path(
+        vars,
+        None,
+        &process_env,
+        crate::cli::DEFAULT_URL,
+        Some(data_dir),
+    )
+    .await?;
+    let started = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get("/runtime/events", &Signal::never()),
+    )
+    .await;
+    let latest = match &started {
+        Ok(Ok(events)) => events.items().last().cloned(),
+        _ => None,
+    };
+    match latest.filter(|event| event.get("type").as_str() == Some("runtime.started")) {
+        Some(event) => {
+            let payload = event.get("payload");
+            let after = payload.get("build_identity").js();
+            if payload.get("build_changed") == &crate::js::J::Bool(true) {
+                eprintln!(
+                    "The runtime restarted with a new build: {} -> {after}.",
+                    payload.get("build_identity_before").js()
+                );
+            } else {
+                eprintln!("The runtime restarted with the same build: {after}.");
+            }
+        }
+        None => eprintln!("The runtime started again."),
+    }
+    Ok(())
+}
+
 /// How long the runtime may wait for implementing writers before it stops
 /// (luuna-6adb): `LUUNA_WRITER_DRAIN_SECONDS` from the environment or the
 /// saved settings, else the runtime's default of 600 seconds.
@@ -1442,7 +1579,7 @@ pub fn runtime_environment(
 /// The service token and URL of the local runtime, starting the installed
 /// runtime with the private settings when nothing answers on the URL.
 pub async fn start_runtime(vars: &BTreeMap<String, String>) -> io::Result<Client> {
-    start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL).await
+    start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL, None).await
 }
 
 async fn start_runtime_with_path(
@@ -1450,6 +1587,7 @@ async fn start_runtime_with_path(
     path: Option<std::ffi::OsString>,
     env: &dyn Fn(&str) -> Option<String>,
     default_url: &str,
+    data_dir: Option<&std::path::Path>,
 ) -> io::Result<Client> {
     let value = |name: &str| {
         env(name)
@@ -1491,6 +1629,10 @@ async fn start_runtime_with_path(
     let mut command = Command::new(executable);
     let keychain = crate::credentials::system();
     command.envs(runtime_environment(vars, &process_env, keychain.as_deref()));
+    // A restart reopens the folder the stopped runtime used (luuna-fe51).
+    if let Some(data_dir) = data_dir {
+        command.env("LUUNA_DATA_DIR", data_dir);
+    }
     // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
     // launcher (ADR 0089); the saved settings keep the plain form.
     if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
@@ -1718,7 +1860,7 @@ pub async fn desktop_connection_with(
             "The desktop starts only the default local runtime; unset LUUNA_URL",
         ));
     }
-    start_runtime_with_path(&vars, Some(desktop_search_path()), env, default_url).await?;
+    start_runtime_with_path(&vars, Some(desktop_search_path()), env, default_url, None).await?;
     // A token the running runtime rejects is never handed to the desktop
     // (ADR 0089); an unconfirmed check keeps the connection as before.
     if matches!(check_token(&url, &token).await, TokenCheck::Rejected) {

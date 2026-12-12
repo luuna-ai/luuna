@@ -2113,6 +2113,11 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "orbit.status" => format_orbit(v, colour)?,
         "orbit.exec" | "orbit.run" | "orbit.sync" | "orbit.tidy" => format_orbit_execution(v, colour)?,
         "orbit.sandbox" => format_sandbox_plan(v, colour)?,
+        "runtime.restart" => format!(
+            "Restart recorded ({}); the runtime is stopping, and {} run(s) in flight resume after it starts again.",
+            s(f(v, "event_id")?),
+            o(v, "in_flight").items().len()
+        ),
         "shutdown" => format!("Runtime {}. Runs, candidates and worktrees stay durable; start it again with the same data directory and token.", s(f(v, "status")?)),
         _ => match v {
             J::Str(text) => text.clone(),

@@ -1670,6 +1670,25 @@ export interface CandidateActionRequest {
   model?: string;
 }
 
+/** A recorded runtime restart (luuna-fe51). */
+export interface RestartRuntimeRequest {
+  /** Why the runtime restarts; recorded on `runtime.restart_requested` and `runtime.started`. */
+  reason: string;
+  /** Who asks. */
+  requested_by?: string;
+  /** Restart even while a baseline runs in the developer checkout. */
+  force?: boolean;
+}
+
+export interface RestartRuntimeAnswer {
+  status: "restarting";
+  /** The `runtime.restart_requested` event the next start links to. */
+  event_id: string;
+  build_identity: string;
+  in_flight: Array<{ run_id: string; project_id: string; state: string; kind: string | null }>;
+  writer_drain_seconds: number;
+}
+
 /** Hands a stopped hands-off workflow back to the runtime under its existing approval. */
 export interface ResumeHandsOffRequest {
   /** Who resumes it; recorded on `workflow.hands_off_resumed`. */
@@ -2005,6 +2024,16 @@ export class LuunaClient {
   /** Asks the runtime to stop in an orderly way (ADR 0010); it answers 202 and drains. */
   shutdown(signal?: AbortSignal): Promise<{ status: string }> {
     return this.request("/shutdown", { method: "POST", signal });
+  }
+
+  /**
+   * Asks the runtime to restart as a recorded action (luuna-fe51): it records who asked, why,
+   * the runs in flight and its build as `runtime.restart_requested`, then stops in the orderly
+   * way. Whoever started the runtime starts it again; that start records `runtime.started`.
+   */
+  restartRuntime(request: RestartRuntimeRequest, signal?: AbortSignal): Promise<RestartRuntimeAnswer> {
+    if (!request.reason.trim()) throw new Error("Name why the runtime restarts.");
+    return this.request("/runtime/restart", { method: "POST", body: JSON.stringify(request), signal });
   }
 
   /**

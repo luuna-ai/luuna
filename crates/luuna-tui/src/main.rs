@@ -288,7 +288,18 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
             }
-            if init || !vars.is_empty() {
+            // `lu restart` records the restart and the runtime stops
+            // (luuna-fe51); Luuna then starts it again once the old process
+            // has stopped, also when its settings come only from this shell.
+            let restart =
+                !init && !offline(&argv) && argv.first().map(String::as_str) == Some("restart");
+            if init || restart || !vars.is_empty() {
+                // Before the stop: the running runtime's folder and writer drain.
+                let saved = if restart {
+                    Some((vars.clone(), luuna_tui::setup::running_runtime(&vars).await))
+                } else {
+                    None
+                };
                 let mut command = tokio::process::Command::new(std::env::current_exe()?);
                 command
                     .args(&argv)
@@ -296,7 +307,11 @@ async fn main() -> std::process::ExitCode {
                 for (name, value) in luuna_tui::setup::relaunch_environment(vars) {
                     command.env(name, value);
                 }
-                return command.status().await.map(Some);
+                let status = command.status().await?;
+                if let Some((vars, running)) = saved.filter(|_| status.success()) {
+                    luuna_tui::setup::complete_restart(&vars, &running).await?;
+                }
+                return Ok(Some(status));
             }
             Ok::<_, io::Error>(None)
         }

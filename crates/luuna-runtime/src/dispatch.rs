@@ -11,8 +11,13 @@ use axum::{
 use serde_json::json;
 
 pub(crate) async fn request(state: AppState, request: Request, next: Next) -> Response {
-    // Shutdown must remain reachable when ordinary request capacity is full.
-    if request.uri().path() == "/api/v1/shutdown" {
+    // Shutdown, and a restart (which is a recorded shutdown, luuna-fe51),
+    // must remain reachable when ordinary request capacity is full; holding
+    // admission would also keep the stop they start from closing it.
+    if matches!(
+        request.uri().path(),
+        "/api/v1/shutdown" | "/api/v1/runtime/restart"
+    ) {
         return next.run(request).await;
     }
     let Ok(permit) = state.request_slots.clone().try_acquire_owned() else {

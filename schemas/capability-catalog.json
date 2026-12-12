@@ -2191,6 +2191,28 @@
       ]
     },
     {
+      "id": "runtime.restart",
+      "title": "Restart the runtime as a recorded action: who asked, why, the runs in flight and the build before and after",
+      "method": "POST",
+      "route": "/api/v1/runtime/restart",
+      "client_method": "restartRuntime",
+      "desktop": "runtime.restart",
+      "desktop_note": "The desktop has no control for it yet; the terminal client restarts the runtime with `lu restart --reason <why>`.",
+      "tui": "restart",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0004-service-lifecycle.md"
+      ]
+    },
+    {
       "id": "orbit.status",
       "title": "Show every registered checkout of a project: branch, upstream, dirty state and recipes",
       "method": "GET",
