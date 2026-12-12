@@ -16,6 +16,18 @@ For every change to this repository:
 
 `lu` with no arguments, `lu plan`, `lu run`, `lu scout` and the other runtime commands are how work is done here. Use them. The runtime's own tests and `scripts/*-smoke.mjs` remain product checks.
 
+## Agent threads that work a ticket outside the runtime
+
+When the owner has a ticket worked outside the runtime, for example by a cloud agent thread on a `duet/<ticket>` branch, the rest of this file still applies, and so do these steps. They come from the retro of the first three batches (PRs #163-#172), where most of the lost time was re-run test suites and review findings merged unread.
+
+1. **Check the ticket against the code before planning.** Read `git log` for the paths it names and the ADRs it touches. Tickets often describe a symptom, or were partly fixed by a later change. Say in the PR which part was already done and which part this change does.
+2. **Find the tests that assert the behaviour you change.** Search for them before the first full run and update them in the same commit, naming them in the PR. A full run that fails only on those tests is a wasted run.
+3. **Run focused tests while you work.** Use `cargo test --locked -p <crate>` and the integration test file you touched (`--test <name>`). Keep the full workspace run for the end.
+4. **Merge the latest `origin/main` right before the final checks, then run them once.** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` (clean on `main`, so any warning is the change's) and `cargo test --workspace --locked --no-fail-fast`. If `main` moves after that and the merge is clean, re-run the tests of the crates both changes touch; a conflict means the full run again.
+5. **A failure in a test the change does not touch:** run that test alone three times. If it passes, name it in the PR as flaky and carry on; do not re-run the whole suite blindly.
+6. **Wait for the Codex review of the head commit before merging.** Codex posts a summary comment whose `codex-review-state` names the `commit_sha` it reviewed and `has_unresolved_findings`. Merge only when that sha is the PR's head and the flag is false, after reading every inline finding on the PR. Each push starts a new review, which takes about 3-4 minutes. Copilot review currently fails for lack of quota; do not wait for it.
+7. **A finding you will not fix in the PR:** reply on it with the reason and list it in the PR description as a follow-up, so it is not lost after the merge.
+
 ## Read and preserve
 
 Read `docs/CURRENT-ARCHITECTURE.md` and `docs/decisions/` before implementation. Current architecture and accepted ADRs resolve conflicts in older proposals. Original requirements remain full-v1 obligations unless explicitly revised. Preserve existing functionality. Superseded proposals, audits and status reports were removed from the tree in December 2026; they remain in the `v0.1.0` tag (see `docs/README.md`).
