@@ -61,3 +61,12 @@ The owner clarified the roles.
   - The confirm step is enforced by the application, not by the model. The manager's app profile may propose changes to authority (policy, autonomy, approving a refused plan) but may not apply them. It may do everything else directly: read status, explain, start a scout, pause or resume the loop.
 
   The assistant reads untrusted text (ticket bodies, logs, pull request comments). This one boundary keeps an injected instruction from becoming the owner's decision, and it is the only boundary.
+
+## Amendment (2026-12-12): a merge moves the base a waiting plan's baseline binds
+
+Every merge to the default branch moves the current base, and a baseline binds only the current base (luuna-9e7c). A plan that fails the standing policy only on `baseline` is handled this way:
+
+- **One baseline at the current base.** The steward starts a baseline at each repository's current base, not at the plan's base. It starts none when the latest baseline is already at that commit and manifest hash, or one it started this process is still pending, so many waiting plans share one baseline. A refused start (another baseline running, the active-run limit) is tried again next tick and recorded as `autonomy.baseline_refused` once per reason. A baseline a restart interrupted is started again.
+- **A stale waiting plan is scouted again.** When the current base is no longer the plan's base, no baseline can ever bind the plan. The steward records `autonomy.replan` with both commits and scouts the ticket again on the new base. Like the replan of the 2026-12-12 amendment to ADR 0105, it uses one of the ticket's cycles but is not a failed cycle.
+- **Nothing is silent.** A plan that waits says on what: the running baseline, a refusal, or a baseline at the current base that failed. A failed baseline is not restarted; the plan waits until a person fixes the default branch or runs the baseline again.
+- **No reuse of evidence across commits.** Manifest checks do not declare which files they read, so the steward cannot tell that a docs-only merge left them unchanged. It runs a new baseline instead.
