@@ -1725,8 +1725,21 @@ async fn schedule_writer(
                 plan.budgets.max_attempts
             )));
         }
+        let repositories = [task.repository_id.clone()];
         if repair_hash.is_none() {
             repairs_first(&state, &store, &plan.project_id, &run.id)?;
+            crate::lane::lane_first(
+                &state,
+                &store,
+                &ticket,
+                &run.id,
+                &plan.project_id,
+                &repositories,
+            )?;
+            // A pipeline-lane workflow is recorded as waiting until it leaves
+            // `approved`, so no first implementation outside the lane takes
+            // the slot ahead of it, whatever refuses this try (luuna-eef8).
+            crate::lane::note_waiting(&state, &ticket, &run.id, &plan.project_id, &repositories);
         }
         if store
             .active_worktree_leases()

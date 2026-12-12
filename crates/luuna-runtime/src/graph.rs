@@ -168,8 +168,24 @@ pub(crate) async fn implement_graph(
                 usage.elapsed_seconds, plan.budgets.timeout_seconds, usage.cost_usd_micros, plan.budgets.cost_usd_micros
             )));
         }
+        let repositories: Vec<String> = plan
+            .tasks
+            .iter()
+            .map(|task| task.repository_id.clone())
+            .collect();
         if resume.is_none() {
             crate::writer::repairs_first(&state, &store, &plan.project_id, &run.id)?;
+            crate::lane::lane_first(
+                &state,
+                &store,
+                &ticket,
+                &run.id,
+                &plan.project_id,
+                &repositories,
+            )?;
+            // A pipeline-lane graph waits first in line until it leaves
+            // `approved`, whatever refuses this try (luuna-eef8).
+            crate::lane::note_waiting(&state, &ticket, &run.id, &plan.project_id, &repositories);
         }
         let leases = store.active_worktree_leases().map_err(internal)?;
         for task in &plan.tasks {

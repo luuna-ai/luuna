@@ -147,6 +147,10 @@ impl Harness {
         panic!("no {kind} event: {:?}", self.events(id).await);
     }
     async fn register(&self, repo: &Path, checks: Vec<Value>) {
+        self.register_with(repo, checks, json!({})).await
+    }
+    /// `register`, with extra manifest policy fields.
+    async fn register_with(&self, repo: &Path, checks: Vec<Value>, policy: Value) {
         clean_repository(repo);
         let (status, view) = self
             .request(
@@ -164,6 +168,10 @@ impl Harness {
             "policy": {"approval": "plan", "testing_prerequisite": true, "publish": "automatic_pr", "merge": "human",
                 "max_explorers": 1, "max_implementers": 1, "max_task_repairs": 2},
         });
+        let mut manifest = manifest;
+        for (key, value) in policy.as_object().into_iter().flatten() {
+            manifest["policy"][key] = value.clone();
+        }
         let (status, view) = self
             .request(
                 "PUT",
@@ -200,6 +208,16 @@ impl Harness {
         budgets: Value,
         max_task_repairs: Option<u32>,
     ) -> String {
+        self.approve_labelled(scenario, budgets, max_task_repairs, &[])
+            .await
+    }
+    async fn approve_labelled(
+        &self,
+        scenario: &str,
+        budgets: Value,
+        max_task_repairs: Option<u32>,
+        labels: &[&str],
+    ) -> String {
         let (status, ticket) = self
             .request(
                 "POST",
@@ -210,6 +228,7 @@ impl Harness {
                     "intent": "Make src/main.py print the greeting.",
                     "acceptance_criteria": [format!("fixture:{scenario}"), "main prints the greeting"],
                     "repository_ids": ["app"],
+                    "labels": labels,
                 })),
             )
             .await;
@@ -635,6 +654,52 @@ async fn a_waiting_repair_takes_the_writer_slot_before_any_new_first_implementat
     }
     assert_eq!(harness.payloads(&a, "workflow.queued").await.len(), 1);
     assert_eq!(harness.pull_requests(), 3);
+    assert_no_merge_requests(&harness.fake);
+}
+
+/// luuna-eef8: a workflow whose ticket is in the pipeline lane (label
+/// `pipeline`) takes the repository writer slot before feature workflows that
+/// were approved earlier and already wait for it.
+#[tokio::test]
+async fn a_pipeline_workflow_approved_last_implements_before_waiting_features() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    // Room for every waiting workflow to be approved, not deferred.
+    harness
+        .register_with(
+            repo.path(),
+            vec![check(PASSING)],
+            json!({"max_approved_unstarted": 4}),
+        )
+        .await;
+    let blocker = harness.approve_hands_off("write_hold_3").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    let mut features = Vec::new();
+    for _ in 0..3 {
+        let id = harness.approve_hands_off("write_in_scope").await;
+        harness.wait_for_event(&id, "workflow.queued").await;
+        features.push(id);
+    }
+    let pipeline = harness
+        .approve_labelled(
+            "write_hold_1",
+            json!({"max_attempts": 2}),
+            None,
+            &["pipeline"],
+        )
+        .await;
+    harness.wait_for_event(&pipeline, "workflow.queued").await;
+    harness.wait_for_event(&pipeline, "attempt.started").await;
+    for id in &features {
+        assert!(
+            harness.payloads(id, "attempt.started").await.is_empty(),
+            "feature {id} took the writer slot before the pipeline workflow"
+        );
+    }
+    for id in features.iter().chain([&blocker, &pipeline]) {
+        harness.published(id).await;
+    }
+    assert_eq!(harness.pull_requests(), 5);
     assert_no_merge_requests(&harness.fake);
 }
 

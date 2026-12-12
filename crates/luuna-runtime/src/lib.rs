@@ -311,6 +311,7 @@ mod explore_schema;
 mod explore_session;
 mod graph;
 mod integrations;
+mod lane;
 mod memory_starter;
 mod missions;
 mod orbit;

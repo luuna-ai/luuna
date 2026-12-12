@@ -32,7 +32,6 @@ use tokio::sync::Notify;
 
 /// The label that hands a ticket to a person; the steward never picks it up.
 pub(crate) const NEEDS_HUMAN: &str = "needs-human";
-const PIPELINE: &str = "pipeline";
 /// Who the steward's safety pause names.
 const STEWARD: &str = "luuna steward";
 const DEFAULT_TICK: Duration = Duration::from_secs(20);
@@ -491,7 +490,8 @@ async fn adopt(state: &AppState, project: &str, setting: &Setting, ledger: &Ledg
     }
 }
 
-/// Open tickets the steward may work on, pipeline label first, then priority.
+/// Open tickets the steward may work on, the pipeline lane first (luuna-eef8),
+/// then priority.
 fn candidates(state: &AppState, project: &str, setting: &Setting) -> Vec<Ticket> {
     let mut tickets: Vec<Ticket> = state
         .store
@@ -510,13 +510,7 @@ fn candidates(state: &AppState, project: &str, setting: &Setting) -> Vec<Ticket>
                 )
         })
         .collect();
-    tickets.sort_by_key(|t| {
-        (
-            !t.labels.iter().any(|l| l == PIPELINE),
-            t.priority,
-            t.title.clone(),
-        )
-    });
+    tickets.sort_by_key(|t| (!t.in_pipeline_lane(), t.priority, t.title.clone()));
     tickets
 }
 
@@ -574,11 +568,15 @@ async fn follow(
     ledger: &mut Ledger,
     memory: &mut Memory,
 ) {
-    let tracks: Vec<(String, Track)> = ledger
+    let mut tracks: Vec<(String, Track)> = ledger
         .tracks
         .iter()
         .map(|(id, t)| (id.clone(), t.clone()))
         .collect();
+    // Plans are offered for approval in lane order (luuna-eef8): when an
+    // approval slot frees, a pipeline-lane plan takes it before older work.
+    let order = lane_order(state, project);
+    tracks.sort_by_key(|(ticket, _)| order.get(ticket).copied().unwrap_or((true, u8::MAX)));
     for (ticket, track) in tracks {
         if track.needs_human {
             continue;
@@ -696,6 +694,19 @@ async fn follow(
         }
     }
     *ledger = self::ledger(state, project);
+}
+
+/// Each ticket's place in line: the pipeline lane first, then priority.
+fn lane_order(state: &AppState, project: &str) -> HashMap<String, (bool, u8)> {
+    state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.tickets(project).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| (t.id.clone(), (!t.in_pipeline_lane(), t.priority)))
+        .collect()
 }
 
 fn failed(state: &AppState, project: &str, ticket: &str, reason: &str) {

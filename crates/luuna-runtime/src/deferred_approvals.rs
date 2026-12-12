@@ -48,13 +48,15 @@ pub(crate) fn start(state: &AppState) {
                         }
                     }
                     if let Some((timestamp, intent)) = intent {
-                        pending.push((timestamp, run.id, intent));
+                        // The pipeline lane goes first (luuna-eef8), then FIFO.
+                        let later = !crate::lane::run_in_lane(&store, &run);
+                        pending.push((later, timestamp, run.id, intent));
                     }
                 }
-                pending.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                pending.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
                 pending
             };
-            for (_, run_id, intent) in pending {
+            for (_, _, run_id, intent) in pending {
                 if state.shutting_down() {
                     return;
                 }
