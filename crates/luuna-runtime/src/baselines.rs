@@ -502,7 +502,7 @@ async fn remove_baseline_worktree(
 /// other (`luuna_git::worktree_binding`), that entry, so Git no longer lists
 /// the worktree; an entry that cannot be verified is left for `git worktree
 /// prune`.
-fn remove_owned_worktree(worktree: &std::path::Path) -> Result<(), String> {
+pub(crate) fn remove_owned_worktree(worktree: &std::path::Path) -> Result<(), String> {
     use std::io::ErrorKind;
     let gone = |error: &std::io::Error| {
         matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)

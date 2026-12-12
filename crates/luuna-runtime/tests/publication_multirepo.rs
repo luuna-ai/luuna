@@ -531,7 +531,9 @@ impl Fixture {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                if key == ".git/worktrees" || key == ".git/objects" {
+                // Reclaimed worktrees keep their candidate commits under
+                // refs/luuna/ (ADR 0109), beside the worktree bookkeeping.
+                if key == ".git/worktrees" || key == ".git/objects" || key == ".git/refs/luuna" {
                     continue;
                 }
                 if path.is_dir() {
