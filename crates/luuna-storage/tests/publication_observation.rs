@@ -76,6 +76,7 @@ fn seen(
                 merged_by: merged.then(|| "dev".to_owned()),
                 observed_at: Some(at.into()),
                 reason: None,
+                ..MergeObservation::default()
             },
         ),
     )])

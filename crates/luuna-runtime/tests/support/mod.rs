@@ -32,6 +32,9 @@ pub struct FakeGitHub {
     pub check_runs: BTreeMap<String, Vec<Value>>,
     /// Repositories whose pull requests a person has merged.
     pub merged: BTreeSet<String>,
+    /// Repositories whose open pull requests GitHub reports as conflicting
+    /// with their base (`mergeable: false`, `mergeable_state: dirty`).
+    pub conflicting: BTreeSet<String>,
 }
 
 pub type Fake = Arc<Mutex<FakeGitHub>>;
@@ -134,8 +137,11 @@ async fn get_pull(
         format!("/repos/{owner}/{repo}/pulls/{number}"),
     ));
     let merged = fake.merged.contains(&repo);
+    let conflicting = fake.conflicting.contains(&repo);
     match fake.pull_request(&repo, number) {
         Some(mut pr) => {
+            pr["mergeable"] = json!(!conflicting);
+            pr["mergeable_state"] = json!(if conflicting { "dirty" } else { "clean" });
             if merged {
                 pr["merged"] = json!(true);
                 pr["merged_at"] = json!("2026-10-21T12:00:00Z");

@@ -31,12 +31,14 @@ pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 mod panel;
 mod remote;
+mod refresh;
 mod store_commit;
 mod sync;
 mod tidy;
 mod worktree;
 pub use panel::*;
 pub use remote::*;
+pub use refresh::*;
 pub use store_commit::*;
 pub use sync::*;
 pub use tidy::*;
