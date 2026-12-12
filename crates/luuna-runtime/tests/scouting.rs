@@ -766,3 +766,37 @@ async fn a_no_code_ticket_is_never_scouted() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
     assert!(refusal.to_string().contains("no-code"), "{refusal}");
 }
+
+/// A same-key retry replays its run even after the ticket's category moved:
+/// the omitted scout count is the one that run resolved.
+#[tokio::test]
+async fn a_retry_replays_its_run_after_the_category_changes() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path()).await;
+    let ticket_id = categorized_ticket(&harness, "retry", "task", json!([])).await;
+    let (status, view) = harness.start(&ticket_id, json!({"key": "retry"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let id = view["id"].as_str().unwrap().to_owned();
+    assert_eq!(view["scouts"].as_array().unwrap().len(), 3, "{view}");
+    harness.settled(&id).await;
+    for change in [json!({"type": "bug"}), json!({"labels": ["no-code"]})] {
+        let (_, ticket) = harness
+            .request("GET", &format!("/api/v1/tickets/{ticket_id}"), None)
+            .await;
+        let mut edit = change.clone();
+        edit["expected_revision"] = ticket["revision"].clone();
+        let (status, edited) = harness
+            .request("PUT", &format!("/api/v1/tickets/{ticket_id}"), Some(edit))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        let (status, again) = harness.start(&ticket_id, json!({"key": "retry"})).await;
+        assert_eq!(status, StatusCode::OK, "{change}: {again}");
+        assert_eq!(again["id"], id.as_str(), "{change}");
+    }
+    // A different scout count is still a different request.
+    let (status, refused) = harness
+        .start(&ticket_id, json!({"key": "retry", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+}
