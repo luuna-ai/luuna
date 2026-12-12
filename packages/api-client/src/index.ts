@@ -1689,6 +1689,27 @@ export interface RestartRuntimeAnswer {
   writer_drain_seconds: number;
 }
 
+/** Hands a ticket the steward labelled `needs-human` back to it (luuna-2529). */
+export interface ReturnTicketRequest {
+  /** The person handing it back; recorded on `autonomy.returned`. */
+  by: string;
+  /** Why the steward may try again. */
+  reason: string;
+}
+
+/** The runtime's answer to a ticket handed back to the steward. */
+export interface ReturnedTicket {
+  ticket: string;
+  project_id: string;
+  returned_by: string;
+  reason: string;
+  /** Cycles the ticket had used before the fresh budget. */
+  cycles_used: number;
+  /** Whether the `needs-human` label was removed. */
+  label_removed: boolean;
+  event_id: string;
+}
+
 /** Hands a stopped hands-off workflow back to the runtime under its existing approval. */
 export interface ResumeHandsOffRequest {
   /** Who resumes it; recorded on `workflow.hands_off_resumed`. */
@@ -2648,6 +2669,14 @@ export class LuunaClient {
   /** Requests a bounded writer repair under the existing approval. */
   repairCandidate(runId: string, request: CandidateActionRequest, signal?: AbortSignal): Promise<RunRecord> {
     return this.candidateAction(runId, "repair", request, signal);
+  }
+
+  /** Hands a `needs-human` ticket back to the steward with a fresh cycle budget. */
+  returnTicketToSteward(ticketId: string, request: ReturnTicketRequest, signal?: AbortSignal): Promise<ReturnedTicket> {
+    const problem = autonomyNameProblem(request.by);
+    if (problem) throw new Error(problem);
+    if (!request.reason.trim()) throw new Error("Say why the steward may try this ticket again.");
+    return this.request(`/tickets/${encodeURIComponent(ticketId)}/autonomy/return`, { method: "POST", body: JSON.stringify({ by: request.by.trim(), reason: request.reason.trim() }), signal });
   }
 
   /** Resumes hands-off driving of a workflow whose driving stopped, under the existing approval. */

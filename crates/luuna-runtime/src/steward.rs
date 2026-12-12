@@ -226,6 +226,11 @@ struct Ledger {
 /// unlike `autonomy.cycle_failed` it does not count toward pausing the project.
 const REPLAN_EVENT: &str = "autonomy.replan";
 
+/// A person's record that a `needs-human` ticket goes back to the steward
+/// (luuna-2529). The ticket's cycles and needs-human state are rebuilt from
+/// events, so removing the label alone changes nothing; this event does.
+const RETURNED_EVENT: &str = "autonomy.returned";
+
 fn ledger(state: &AppState, project: &str) -> Ledger {
     let events = state
         .store
@@ -296,6 +301,13 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
                 track.scouting = None;
                 track.waiting_plan = None;
                 track.workflow = None;
+                // A cycle the runtime's own infrastructure failed (a worktree
+                // it could not create) is not the ticket's cycle (luuna-2529).
+                // It still counts toward pausing the project, so a broken
+                // disk stops the steward instead of retrying every tick.
+                if p["infrastructure"].as_bool() == Some(true) {
+                    track.cycles = track.cycles.saturating_sub(1);
+                }
                 consecutive_failures += 1;
             }
             REPLAN_EVENT => {
@@ -311,6 +323,14 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
                 track.scouting = None;
                 track.waiting_plan = None;
                 track.needs_human = true;
+            }
+            RETURNED_EVENT => {
+                // A person handed the ticket back (luuna-2529): the steward
+                // takes it up again with a fresh cycle budget.
+                track.cycles = 0;
+                track.needs_human = false;
+                track.scouting = None;
+                track.waiting_plan = None;
             }
             _ => {}
         }
@@ -610,6 +630,18 @@ async fn follow(
             }
             let Some(plan_id) = view["plan_id"].as_str() else {
                 let why = view["error"].as_str().unwrap_or("no plan was proposed");
+                if infrastructure_failure(why) {
+                    record(
+                        state,
+                        project,
+                        "autonomy.cycle_failed",
+                        json!({"ticket": ticket, "scouting": scouting, "infrastructure": true,
+                        "reason": format!(
+                            "scouting {scouting} could not start its work: {why}; not counted as one of the ticket's cycles"
+                        )}),
+                    );
+                    continue;
+                }
                 failed(
                     state,
                     project,
@@ -707,6 +739,12 @@ fn lane_order(state: &AppState, project: &str) -> HashMap<String, (bool, u8)> {
         .into_iter()
         .map(|t| (t.id.clone(), (!t.in_pipeline_lane(), t.priority)))
         .collect()
+}
+
+/// Whether a scouting run ended for the runtime's own reason before any scout
+/// ran: the ticket did nothing wrong, so it keeps its cycle (luuna-2529).
+fn infrastructure_failure(error: &str) -> bool {
+    error.starts_with(crate::scout_session::WORKTREE_FAILURE)
 }
 
 fn failed(state: &AppState, project: &str, ticket: &str, reason: &str) {
@@ -1090,6 +1128,96 @@ pub(crate) async fn needs_human(
             "failing": failing, "labelled": labelled,
             "reason": reason}),
     );
+}
+
+/// The body of `POST /api/v1/tickets/{id}/autonomy/return`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnTicket {
+    /// The person handing the ticket back; never an agent or a policy.
+    pub by: String,
+    /// Why the steward may try again, for example what the person fixed.
+    pub reason: String,
+}
+
+/// `POST /api/v1/tickets/{id}/autonomy/return` (luuna-2529): a person hands
+/// a ticket the steward labelled `needs-human` back to it. The label is
+/// removed and `autonomy.returned` resets the ticket's cycles and
+/// needs-human state, so the steward scouts it again with a fresh budget.
+pub async fn return_ticket(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<ReturnTicket>,
+) -> Result<Json<Value>, ApiError> {
+    use axum::http::StatusCode;
+    let refused = |message: &str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into());
+    if !luuna_domain::valid_policy_acknowledgement(&request.by) {
+        return Err(refused(
+            "by must name the person handing the ticket back; agents and policies cannot",
+        ));
+    }
+    let by = request.by.trim().to_owned();
+    let reason = request.reason.trim().to_owned();
+    if reason.is_empty() || reason.chars().count() > 2000 {
+        return Err(refused(
+            "reason must say why the steward may try again, in at most 2000 characters",
+        ));
+    }
+    let not_found = || ApiError(StatusCode::NOT_FOUND, "ticket not found".into());
+    let ticket = state
+        .store
+        .lock()
+        .map_err(crate::internal)?
+        .get_ticket(&id)
+        .map_err(crate::internal)?
+        .ok_or_else(not_found)?;
+    let project = ticket.project_id.clone();
+    let track = ledger(&state, &project)
+        .tracks
+        .get(&ticket.id)
+        .cloned()
+        .unwrap_or_default();
+    let labelled = ticket.labels.iter().any(|l| l == NEEDS_HUMAN);
+    if !track.needs_human && !labelled {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the ticket is not handed to a person; there is nothing to return".into(),
+        ));
+    }
+    if labelled {
+        let labels: Vec<&String> = ticket.labels.iter().filter(|l| *l != NEEDS_HUMAN).collect();
+        let update = serde_json::from_value::<crate::writer::UpdateTicket>(
+            json!({"expected_revision": ticket.revision, "labels": labels}),
+        )
+        .map_err(crate::internal)?;
+        let _ = crate::writer::update_ticket(
+            State(state.clone()),
+            Path(ticket.id.clone()),
+            Json(update),
+        )
+        .await?;
+    }
+    let event = state
+        .store
+        .lock()
+        .map_err(crate::internal)?
+        .record_project_event(
+            &project,
+            RETURNED_EVENT,
+            json!({"ticket": ticket.id, "by": by, "reason": reason,
+                "cycles_used": track.cycles, "label_removed": labelled}),
+        )
+        .map_err(crate::internal)?;
+    ensure(&state, &project);
+    Ok(Json(json!({
+        "ticket": ticket.id,
+        "project_id": project,
+        "returned_by": by,
+        "reason": reason,
+        "cycles_used": track.cycles,
+        "label_removed": labelled,
+        "event_id": event.event_id,
+    })))
 }
 
 /// The workflow time budget the steward asks for: `LUUNA_STEWARD_PLAN_SECONDS`,
@@ -1552,6 +1680,87 @@ mod tests {
             day_ago,
         );
         assert_eq!(failed.consecutive_failures, 1);
+    }
+
+    fn envelope(kind: &str, payload: Value) -> luuna_domain::EventEnvelope {
+        luuna_domain::EventEnvelope {
+            schema_version: "1".into(),
+            event_id: kind.into(),
+            sequence: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            project_id: "project".into(),
+            run_id: String::new(),
+            event_type: kind.into(),
+            payload,
+        }
+    }
+
+    /// luuna-2529: a person's `autonomy.returned` hands a needs-human ticket
+    /// back with a fresh cycle budget.
+    #[test]
+    fn a_returned_ticket_is_no_longer_handed_over_and_gets_fresh_cycles() {
+        let day_ago = chrono::Utc::now() - chrono::Duration::hours(24);
+        let started = envelope(
+            "autonomy.scouting_started",
+            json!({"ticket": "t", "scouting": "s"}),
+        );
+        let failed = envelope("autonomy.cycle_failed", json!({"ticket": "t"}));
+        let mut events = vec![
+            started.clone(),
+            failed.clone(),
+            started.clone(),
+            failed,
+            envelope("autonomy.needs_human", json!({"ticket": "t"})),
+        ];
+        let handed = fold(&events, day_ago);
+        assert!(handed.tracks["t"].needs_human);
+        assert_eq!(handed.tracks["t"].cycles, 2);
+        events.push(envelope(
+            "autonomy.returned",
+            json!({"ticket": "t", "by": "Ada", "reason": "disk cleaned"}),
+        ));
+        let returned = fold(&events, day_ago);
+        let track = &returned.tracks["t"];
+        assert!(!track.needs_human);
+        assert_eq!(track.cycles, 0);
+        // The idempotency key still moves on.
+        assert_eq!(track.attempts, 2);
+        // A return is a person's decision about one ticket, not a resume.
+        assert_eq!(returned.consecutive_failures, 2);
+        events.push(started);
+        assert_eq!(fold(&events, day_ago).tracks["t"].cycles, 1);
+    }
+
+    /// luuna-2529: a cycle that failed for an infrastructure reason is not
+    /// the ticket's cycle, but it still counts toward pausing the project.
+    #[test]
+    fn an_infrastructure_failure_does_not_use_a_cycle() {
+        let day_ago = chrono::Utc::now() - chrono::Duration::hours(24);
+        let ledger = fold(
+            &[
+                envelope(
+                    "autonomy.scouting_started",
+                    json!({"ticket": "t", "scouting": "s"}),
+                ),
+                envelope(
+                    "autonomy.cycle_failed",
+                    json!({"ticket": "t", "infrastructure": true}),
+                ),
+            ],
+            day_ago,
+        );
+        let track = &ledger.tracks["t"];
+        assert_eq!(track.cycles, 0);
+        assert!(track.scouting.is_none());
+        assert_eq!(track.attempts, 1);
+        assert_eq!(ledger.consecutive_failures, 1);
+        assert!(infrastructure_failure(
+            "cannot create the scouting worktree of app: fatal: could not create leading directories: No space left on device"
+        ));
+        assert!(!infrastructure_failure("no plan was proposed"));
+        assert!(!infrastructure_failure(
+            "scout testing failed: the model refused"
+        ));
     }
 
     #[test]

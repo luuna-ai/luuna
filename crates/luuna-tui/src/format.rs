@@ -2057,6 +2057,13 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "autonomy.show" | "autonomy.set" | "autonomy.pause" | "autonomy.resume" => {
             format_autonomy(v)
         }
+        "autonomy.return" => format!(
+            "Handed {} back to the steward with a fresh cycle budget ({} cycle(s) used before), by {}: {}",
+            sid(f(v, "ticket")?),
+            s(f(v, "cycles_used")?),
+            s(f(v, "returned_by")?),
+            s(f(v, "reason")?)
+        ),
         "runs.stream" => format!("Followed {}: {} event(s), last sequence {}, run {}.", sid(f(v, "run_id")?), s(f(v, "events_followed")?), s(f(v, "last_sequence")?), s(f(v, "state")?)),
         "runs.candidate" => format_candidate(v, colour)?,
         "runs.diff" => {

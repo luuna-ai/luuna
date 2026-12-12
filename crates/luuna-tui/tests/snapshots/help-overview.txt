@@ -327,6 +327,8 @@ PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
                                     named human
   plan autonomy-pause [project]     Pause a project's autonomy at once, named by a human
   plan autonomy-resume [project]    Resume a project's paused autonomy, named by a human
+  plan autonomy-return <ticket>     Hand a ticket the steward labelled needs-human back to it with a
+                                    fresh cycle budget, named by a human
 
 RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
   run list                          List runs, newest first

@@ -2333,6 +2333,45 @@ pub async fn run(
             ];
             client.request("PUT", &path, Some(&body), s).await
         }
+        "autonomy.return" => {
+            let mut name = input.text_if("as").map(|t| js_trim(&t)).unwrap_or_default();
+            if name.is_empty() && io.interactive() {
+                name = js_trim(
+                    &io.prompt("Type your name to hand this ticket back to the steward".into())
+                        .await?,
+                );
+            }
+            if let Some(problem) = autonomy_name_problem(&name) {
+                return Err(refusal(problem));
+            }
+            if bytes(&name) > LIMIT_APPROVER {
+                return Err(refusal(format!(
+                    "The name is {} bytes; the runtime accepts at most {LIMIT_APPROVER} (UTF-8).",
+                    bytes(&name)
+                )));
+            }
+            let mut reason = input
+                .text_if("reason")
+                .map(|t| js_trim(&t))
+                .unwrap_or_default();
+            if reason.is_empty() && io.interactive() {
+                reason = js_trim(
+                    &io.prompt("Why may the steward try this ticket again?".into())
+                        .await?,
+                );
+            }
+            if reason.is_empty() {
+                return Err(refusal("Say why the steward may try again with --reason."));
+            }
+            let body = obj![("by", name), ("reason", reason)];
+            client
+                .post(
+                    &format!("/tickets/{}/autonomy/return", e(0)),
+                    Some(&body),
+                    s,
+                )
+                .await
+        }
         "runs.cancel" => {
             client
                 .post(&format!("/runs/{}/cancel", e(0)), None, s)
@@ -3226,7 +3265,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 109);
+        assert_eq!(table.commands.len(), 110);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

@@ -190,6 +190,7 @@ plan
   plan set-autonomy     -> runtime set-autonomy
   plan autonomy-pause   -> runtime autonomy-pause
   plan autonomy-resume  -> runtime autonomy-resume
+  plan autonomy-return  -> runtime autonomy-return
 run
   run list             -> runtime runs
   run show             -> runtime run

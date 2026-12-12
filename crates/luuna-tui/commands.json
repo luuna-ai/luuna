@@ -1130,6 +1130,37 @@
       }
     },
     {
+      "id": "autonomy.return",
+      "name": "autonomy-return",
+      "action": "Ticket return",
+      "context": "ticket",
+      "args": [
+        {
+          "name": "ticket",
+          "context": true
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "your own name (required; agent: and policy: identities are refused)",
+          "prompt": "Type your name to hand this ticket back to the steward"
+        },
+        "reason": {
+          "description": "why the steward may try again (required), recorded on autonomy.returned",
+          "prompt": "Why may the steward try this ticket again?"
+        }
+      },
+      "example": {
+        "args": [
+          "ticket-1"
+        ],
+        "flags": {
+          "as": "Ada",
+          "reason": "the disk is clean again"
+        }
+      }
+    },
+    {
       "id": "memory.starter",
       "name": "memory-starter",
       "action": "Starter memory",
