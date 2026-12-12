@@ -1372,6 +1372,18 @@ fn stale_binding_reason(
     }
 }
 
+fn candidate_hash(state: &AppState, run_id: &str) -> Option<String> {
+    state
+        .store
+        .lock()
+        .ok()?
+        .current_candidate(run_id)
+        .ok()??
+        .candidate
+        .hash
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1490,16 +1502,4 @@ mod tests {
         run.state = RunState::Failed;
         assert!(!dismissed(&run));
     }
-}
-
-fn candidate_hash(state: &AppState, run_id: &str) -> Option<String> {
-    state
-        .store
-        .lock()
-        .ok()?
-        .current_candidate(run_id)
-        .ok()??
-        .candidate
-        .hash
-        .into()
 }
