@@ -15,6 +15,8 @@ RUNS AND CANDIDATES  Implement, follow, validate and review a candidate.
                                             an independent review
   luuna-tui run repair <run>                Request a bounded writer repair under the existing
                                             approval
+  luuna-tui run hands-off <run>             Resume hands-off driving of a stopped workflow under its
+                                            existing approval
   luuna-tui run tasks <run>                 List the workflow's task graph: per-task state, attempt
                                             and exact candidate commit
   luuna-tui run attempts <run>              List the workflow's writer attempts

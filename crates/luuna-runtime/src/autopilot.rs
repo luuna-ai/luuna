@@ -30,6 +30,8 @@ const PUBLICATION_PENDING: &str = "publication.pending";
 const PUBLICATION_PENDING_CLEARED: &str = "publication.pending_cleared";
 const STOPPED_EVENT: &str = "workflow.hands_off_stopped";
 const RESUMED_EVENT: &str = "workflow.hands_off_resumed";
+const VALIDATION_STARTED: &str = "workflow.validation_started";
+const VALIDATION_REFUSED: &str = "workflow.validation_refused";
 const TICK: Duration = Duration::from_millis(200);
 
 /// Drivers in this process, by store identity and run, so one runtime never
@@ -129,6 +131,122 @@ pub fn resume_on_start(state: &AppState) {
     }
 }
 
+/// `POST /api/v1/runs/{id}/hands-off`: hand a workflow whose hands-off
+/// driving stopped back to the runtime under its existing approval
+/// (luuna-6bc5), so a person's one fix does not leave them driving the rest.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeHandsOff {
+    /// Who resumed it, recorded on `workflow.hands_off_resumed`.
+    pub by: String,
+    /// Overrides of the provider and model the approval named.
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+pub async fn resume(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<ResumeHandsOff>,
+) -> Result<(StatusCode, Json<luuna_storage::RunRecord>), crate::ApiError> {
+    use crate::ApiError;
+    let refuse = |status: StatusCode, reason: String| ApiError(status, reason);
+    let by = request.by.trim().to_owned();
+    if by.is_empty() || by.len() > 200 {
+        return Err(refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "name who resumes hands-off (`by`, 1 to 200 bytes)".into(),
+        ));
+    }
+    let field =
+        |value: Option<String>, limit: usize| value.filter(|v| !v.is_empty() && v.len() <= limit);
+    let run = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let run = store
+            .get_run(&id)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or_else(|| refuse(StatusCode::NOT_FOUND, "not found".into()))?;
+        if run.metadata["kind"] != "workflow" {
+            return Err(refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "only a plan workflow can be driven hands-off".into(),
+            ));
+        }
+        if settings_of(&store, &id).is_some() {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                "hands-off is already driving this workflow".into(),
+            ));
+        }
+        let Some(last) = last_settings(&store, &id) else {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                "the workflow's approval did not ask for hands-off; approve the plan with --hands-off".into(),
+            ));
+        };
+        if !matches!(
+            run.state,
+            RunState::Approved
+                | RunState::Implementing
+                | RunState::Validating
+                | RunState::Reviewing
+                | RunState::Interrupted
+                | RunState::Reviewed
+        ) {
+            return Err(refuse(
+                StatusCode::CONFLICT,
+                format!(
+                    "workflow is {}; hands-off resumes an approved, validating or reviewed workflow (repair a failed candidate with `lu run repair` first)",
+                    words(run.state)
+                ),
+            ));
+        }
+        let approved_by = store
+            .events_after(&id, 0)
+            .ok()
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .rev()
+                    .find(|e| e.event_type == HANDS_OFF_EVENT)
+                    .map(|e| e.payload["approved_by"].clone())
+            })
+            .unwrap_or(Value::Null);
+        let settings = HandsOff {
+            provider: field(request.provider, 128).or(last.provider),
+            model: field(request.model, 256).or(last.model),
+        };
+        // Both events or neither: a resumption without its record of who
+        // resumed it would read as the approval's own choice.
+        store
+            .append_events(
+                &id,
+                &[
+                    (
+                        HANDS_OFF_EVENT,
+                        json!({"provider": settings.provider, "model": settings.model,
+                            "approved_by": approved_by, "publish": "per manifest policy",
+                            "resumed_by": by}),
+                    ),
+                    (
+                        RESUMED_EVENT,
+                        json!({"by": by, "reason": "a person resumed hands-off driving under the existing approval"}),
+                    ),
+                ],
+            )
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        drop(store);
+        spawn(&state, id.clone(), settings);
+        run
+    };
+    Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
 pub(crate) fn settings_of(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff> {
     let events = store.events_after(run_id, 0).ok()?;
     let mut settings = None;
@@ -147,6 +265,136 @@ pub(crate) fn settings_of(store: &luuna_storage::Store, run_id: &str) -> Option<
         }
     }
     settings
+}
+
+/// The settings the workflow's approval last asked hands-off driving with,
+/// whether or not driving has since stopped; `None` for a workflow that was
+/// never hands-off.
+fn last_settings(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff> {
+    store
+        .events_after(run_id, 0)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|event| event.event_type == HANDS_OFF_EVENT)
+        .and_then(|event| serde_json::from_value::<HandsOffEvent>(event.payload).ok())
+        .map(|e| HandsOff {
+            provider: e.provider,
+            model: e.model,
+        })
+}
+
+/// The candidate a hands-off workflow whose driving stopped is waiting to
+/// have validated: the run is at `validating` with a pending candidate and no
+/// driver will come for it. Returns the validation request to make.
+fn stranded_candidate(store: &luuna_storage::Store, run_id: &str) -> Option<CandidateRequest> {
+    if settings_of(store, run_id).is_some() {
+        return None;
+    }
+    let settings = last_settings(store, run_id)?;
+    let run = store.get_run(run_id).ok()??;
+    if run.metadata["kind"] != "workflow" || run.state != RunState::Validating {
+        return None;
+    }
+    let evidence = store.current_candidate(run_id).ok()??;
+    if evidence.status != CandidateStatus::Pending {
+        return None;
+    }
+    Some(CandidateRequest {
+        candidate_hash: evidence.candidate.hash,
+        // Hands-off stopped: a person drives repairs until they resume it.
+        auto_repair: false,
+        provider: settings.provider,
+        model: settings.model,
+    })
+}
+
+/// After a run's worker settles (luuna-6bc5): a candidate recorded on a
+/// workflow whose hands-off driving stopped, typically by a person's
+/// `lu run repair`, is validated without another client call. While
+/// hands-off is on the driver validates it; a workflow that was never
+/// hands-off stays client-driven. A busy runtime is waited out; any other
+/// refusal is recorded so the candidate never sits silently at `validating`.
+pub(crate) fn after_settle(state: &AppState, run_id: &str) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let Some(owner) = state._owner_lock.as_ref() else {
+        return;
+    };
+    let eligible = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| stranded_candidate(&store, run_id))
+        .is_some();
+    if !eligible {
+        return;
+    }
+    // Borrow the runtime's ownership per try, as the steward does, so a
+    // waiting validation never keeps the data directory owned.
+    let ownership = std::sync::Arc::downgrade(owner);
+    let mut idle = state.clone();
+    idle._owner_lock = None;
+    let run_id = run_id.to_owned();
+    tokio::spawn(async move {
+        loop {
+            let Some(owner) = ownership.upgrade() else {
+                return;
+            };
+            let mut state = idle.clone();
+            state._owner_lock = Some(owner);
+            if state.shutting_down() {
+                return;
+            }
+            let Some(request) = state
+                .store
+                .lock()
+                .ok()
+                .and_then(|store| stranded_candidate(&store, &run_id))
+            else {
+                return;
+            };
+            let hash = request.candidate_hash.clone();
+            match crate::candidates::validate(
+                State(state.clone()),
+                Path(run_id.clone()),
+                Json(request),
+            )
+            .await
+            {
+                Ok(_) => {
+                    record(
+                        &state,
+                        &run_id,
+                        VALIDATION_STARTED,
+                        json!({"candidate_hash": hash,
+                        "reason": "a candidate was recorded after hands-off driving stopped; the runtime validates it",
+                        "next_step": "Run `lu run hands-off <run>` to let the runtime drive the rest."}),
+                    );
+                    return;
+                }
+                Err(error) if busy(error.0, &error.1) => {}
+                Err(error) => {
+                    record(
+                        &state,
+                        &run_id,
+                        VALIDATION_REFUSED,
+                        json!({"candidate_hash": hash, "reason": error.1}),
+                    );
+                    return;
+                }
+            }
+            drop(state);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+}
+
+fn record(state: &AppState, run_id: &str, kind: &str, payload: Value) {
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.append_event(run_id, kind, payload);
+    }
 }
 
 #[derive(serde::Deserialize)]

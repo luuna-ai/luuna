@@ -616,6 +616,9 @@ impl AppState {
             if let Some(owner) = ownership.and_then(|weak| weak.upgrade()) {
                 idle._owner_lock = Some(owner);
                 reclaim::after_settle(&idle, &run_id);
+                // A candidate recorded after hands-off stopped is validated
+                // without another client call (luuna-6bc5).
+                writer::autopilot::after_settle(&idle, &run_id);
             }
         });
     }
@@ -942,6 +945,10 @@ fn routes(state: AppState) -> Router {
         .route("/api/v1/runs/{id}/diff", get(candidates::diff))
         .route("/api/v1/runs/{id}/validate", post(candidates::validate))
         .route("/api/v1/runs/{id}/repair", post(writer::repair))
+        .route(
+            "/api/v1/runs/{id}/hands-off",
+            post(writer::autopilot::resume),
+        )
         .route("/api/v1/runs/{id}/publish", post(publication::publish))
         .route("/api/v1/runs/{id}/publication", get(publication::get))
         .route(

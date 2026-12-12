@@ -443,6 +443,7 @@ pub const GROUPS: &[Group] = &[
             rt("diff", "diff"),
             rt("validate", "validate"),
             rt("repair", "repair"),
+            rt("hands-off", "hands-off"),
             rt("tasks", "tasks"),
             rt("attempts", "attempts"),
             rt("worktrees", "worktrees"),

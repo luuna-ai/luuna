@@ -656,7 +656,11 @@ async fn follow(
                         "reason": format!("workflow {run_id} needs a new plan: {}", stop_reason(state, run_id))}),
                 );
             } else if events.iter().any(|e| e == "publication.failed")
-                || events.iter().any(|e| e == "workflow.hands_off_stopped")
+                || events
+                    .iter()
+                    .rev()
+                    .find(|e| *e == "workflow.hands_off" || *e == "workflow.hands_off_stopped")
+                    .is_some_and(|e| e == "workflow.hands_off_stopped")
             {
                 failed(
                     state,

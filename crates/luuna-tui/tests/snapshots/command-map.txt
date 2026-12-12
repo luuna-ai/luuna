@@ -201,6 +201,7 @@ run
   run diff             -> runtime diff
   run validate         -> runtime validate
   run repair           -> runtime repair
+  run hands-off        -> runtime hands-off
   run tasks            -> runtime tasks
   run attempts         -> runtime attempts
   run worktrees        -> runtime worktrees
