@@ -424,6 +424,7 @@ pub const GROUPS: &[Group] = &[
             rt("set-autonomy", "set-autonomy"),
             rt("autonomy-pause", "autonomy-pause"),
             rt("autonomy-resume", "autonomy-resume"),
+            rt("autonomy-return", "autonomy-return"),
         ],
     },
     Group {

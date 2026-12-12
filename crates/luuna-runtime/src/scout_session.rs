@@ -193,6 +193,9 @@ fn request_hash(
 
 /// Most failing checks and review findings a `prior_attempt` carries.
 const MAX_PRIOR_ITEMS: usize = 20;
+/// How a scouting run that could not create its worktree ends; the steward
+/// does not count it as the ticket's cycle (luuna-2529).
+pub(crate) const WORKTREE_FAILURE: &str = "cannot create the scouting worktree";
 /// Longest reason or finding explanation a `prior_attempt` carries, in bytes.
 const MAX_PRIOR_TEXT: usize = 2000;
 
@@ -895,9 +898,7 @@ pub(crate) async fn worker(
                 );
             }
             Err(error) => {
-                failure = Some(format!(
-                    "cannot create the scouting worktree of {repository_id}: {error}"
-                ));
+                failure = Some(format!("{WORKTREE_FAILURE} of {repository_id}: {error}"));
                 break;
             }
         }

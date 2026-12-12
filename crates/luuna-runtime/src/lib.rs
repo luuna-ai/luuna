@@ -1184,6 +1184,10 @@ fn routes(state: AppState) -> Router {
             post(autonomy::resume_autonomy),
         )
         .route(
+            "/api/v1/tickets/{id}/autonomy/return",
+            post(steward::return_ticket),
+        )
+        .route(
             "/api/v1/projects",
             get(projects::list_projects).post(projects::register_project),
         )
