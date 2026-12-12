@@ -1311,21 +1311,7 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
     let busy = |t: &Track| t.scouting.is_some() || t.waiting_plan.is_some() || t.workflow.is_some();
     let mut in_flight = ledger.tracks.values().filter(|t| busy(t)).count();
     let limit = setting.max_concurrent + setting.max_approved_unstarted;
-    // Closed tickets, and every ticket of the project, for breakdown holds.
-    let (closed, known): (HashSet<String>, HashSet<String>) = state
-        .store
-        .lock()
-        .ok()
-        .and_then(|s| s.tickets(project).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .fold(Default::default(), |(mut closed, mut known), t| {
-            if t.status.is_closed() {
-                closed.insert(t.id.clone());
-            }
-            known.insert(t.id);
-            (closed, known)
-        });
+    let (closed, known) = statuses(state, project);
     let done = |id: &str| closed.contains(id) || !known.contains(id);
     for ticket in candidates(state, project, setting) {
         if in_flight >= limit || state.shutting_down() {
@@ -1385,7 +1371,11 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
             .tracks
             .remove(&ticket.id)
             .unwrap_or_default();
-        if busy(&fresh) || fresh.needs_human || hold(&fresh, done) != Hold::Free {
+        // Ticket statuses too: a part reopened since the snapshot holds the
+        // next one again, and reopening takes the same lock.
+        let (closed, known) = statuses(state, project);
+        let done_now = |id: &str| closed.contains(id) || !known.contains(id);
+        if busy(&fresh) || fresh.needs_human || hold(&fresh, done_now) != Hold::Free {
             continue;
         }
         let spent = spent_workflow(state, &ticket);
@@ -1441,6 +1431,24 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
             }
         }
     }
+}
+
+/// The project's closed tickets, and all of its tickets, for breakdown holds.
+fn statuses(state: &AppState, project: &str) -> (HashSet<String>, HashSet<String>) {
+    state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.tickets(project).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .fold(Default::default(), |(mut closed, mut known), t| {
+            if t.status.is_closed() {
+                closed.insert(t.id.clone());
+            }
+            known.insert(t.id);
+            (closed, known)
+        })
 }
 
 /// Whether the ticket already has a published or running workflow for its
