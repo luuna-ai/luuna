@@ -42,6 +42,7 @@ fn runtime(request: &Request) -> Reply {
         ("GET", ["tickets", id]) => json(ticket(id, None)),
         ("POST", ["tickets", id, "close"]) => json(ticket(id, Some("closed"))),
         ("POST", ["tickets", id, "reopen"]) => json(ticket(id, None)),
+        ("POST", ["tickets", id, "reconcile"]) => json(ticket(id, None)),
         ("POST", ["projects", "p", "tickets", "reconcile"]) => json(json!({
             "project_id":"p",
             "reconciled":[{"ticket_id":"ticket-c","previous_revision":3,"revision":4,"status":"closed"}],
@@ -174,6 +175,37 @@ fn an_over_long_reason_is_refused_before_anything_is_sent() {
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(mock.take().len(), 1);
+}
+
+/// luuna-31d3: `lu tickets reconcile <ticket> --restore-envelope` is the repair an invalid
+/// envelope names; the flag is sent only when given.
+#[test]
+fn reconcile_sends_restore_envelope_only_when_asked() {
+    let mock = serve(runtime);
+    let (code, _, err) = client(
+        &[
+            "tickets",
+            "reconcile",
+            "ticket-a",
+            "--revision",
+            "4",
+            "--restore-envelope",
+        ],
+        &mock,
+    );
+    assert_eq!(code, 0, "{err}");
+    let requests = mock.take();
+    assert_eq!(
+        (requests.len(), requests[0].path.as_str()),
+        (1, "/api/v1/tickets/ticket-a/reconcile")
+    );
+    assert_eq!(
+        requests[0].json(),
+        json!({"expected_revision":4,"restore_envelope":true})
+    );
+    let (code, _, err) = client(&["reconcile-ticket", "ticket-a", "--revision", "4"], &mock);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(mock.take()[0].json(), json!({"expected_revision":4}));
 }
 
 #[test]

@@ -530,6 +530,11 @@ pub async fn update_ticket(
 #[serde(deny_unknown_fields)]
 pub struct ReconcileTicket {
     pub expected_revision: u64,
+    /// Rewrite the issue's description as the ticket's Luuna intent envelope
+    /// first, when it is no longer one (luuna-31d3); a plain-text description
+    /// becomes the intent.
+    #[serde(default)]
+    pub restore_envelope: bool,
 }
 
 pub async fn ticket_source(
@@ -566,9 +571,12 @@ pub async fn reconcile_ticket(
         .get_ticket(&id)
         .map_err(internal)?
         .ok_or_else(ticket_not_found)?;
-    Ok(Json(
-        crate::missions::reconcile(&state, &ticket, request.expected_revision).await?,
-    ))
+    let reconciled = if request.restore_envelope {
+        crate::missions::restore_envelope(&state, &ticket, request.expected_revision).await?
+    } else {
+        crate::missions::reconcile(&state, &ticket, request.expected_revision).await?
+    };
+    Ok(Json(reconciled))
 }
 
 /// The body of `POST /api/v1/tickets/{id}/close` and `/reopen` (ADR 0082).

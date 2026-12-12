@@ -37,6 +37,17 @@ fn refused(error: luuna_components::ComponentError) -> ApiError {
 fn malformed() -> ApiError {
     ApiError(StatusCode::UNPROCESSABLE_ENTITY, "Missions ticket metadata is invalid; restore its Luuna intent envelope before reconciliation".into())
 }
+/// The description of a bound issue is no longer the ticket's envelope, for
+/// example after it was rewritten outside Luuna; it names its repair
+/// (luuna-31d3).
+fn invalid_envelope(ticket_id: &str) -> ApiError {
+    ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
+            "Missions ticket metadata is invalid: the issue's description is no longer the Luuna intent envelope of ticket {ticket_id}; restore it with `lu tickets reconcile {ticket_id} --restore-envelope` (a plain-text description becomes the ticket's intent)"
+        ),
+    )
+}
 
 /// Stored as ordinary compatible Missions description text. Unknown imported
 /// issues are never automatically interpreted or loaded into an agent context.
@@ -201,16 +212,26 @@ fn source_hash(issue: &Value, all: &[Value]) -> Result<String, ApiError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+/// The ticket's intent envelope, when a description still is one: valid JSON
+/// of the current schema naming this ticket and project. Whether its content
+/// passes ticket validation is a separate question.
+fn intact_envelope(ticket: &Ticket, description: &str) -> Option<Intent> {
+    serde_json::from_str::<Intent>(description)
+        .ok()
+        .filter(|intent| {
+            intent.luuna_ticket_schema == 1
+                && intent.ticket_id == ticket.id
+                && intent.project_id == ticket.project_id
+        })
+}
+
 /// The projection of a Missions record and the snapshots of its blockers.
 fn projection(ticket: &Ticket, issue: &Value, dependencies: &[Value]) -> Result<Ticket, ApiError> {
-    let description = issue["description"].as_str().ok_or_else(malformed)?;
-    let intent: Intent = serde_json::from_str(description).map_err(|_| malformed())?;
-    if intent.luuna_ticket_schema != 1
-        || intent.ticket_id != ticket.id
-        || intent.project_id != ticket.project_id
-    {
-        return Err(malformed());
-    }
+    let description = issue["description"]
+        .as_str()
+        .ok_or_else(|| invalid_envelope(&ticket.id))?;
+    let intent =
+        intact_envelope(ticket, description).ok_or_else(|| invalid_envelope(&ticket.id))?;
     let mut result = ticket.clone();
     result.source = TicketSource::Missions;
     result.title = issue["title"].as_str().ok_or_else(malformed)?.to_owned();
@@ -534,7 +555,28 @@ pub(crate) async fn reconcile(
         ));
     }
     let (binding, issue, all, hash) = current(state, ticket).await?;
-    let projected = projection(ticket, &issue, &all)?;
+    store_reconciled(
+        state,
+        ticket,
+        expected_revision,
+        &binding,
+        &issue,
+        &all,
+        &hash,
+    )
+}
+
+/// Store the projection of an observed source at its fingerprint.
+fn store_reconciled(
+    state: &AppState,
+    ticket: &Ticket,
+    expected_revision: u64,
+    binding: &MissionsBinding,
+    issue: &Value,
+    all: &[Value],
+    hash: &str,
+) -> Result<Ticket, ApiError> {
+    let projected = projection(ticket, issue, all)?;
     state
         .store
         .lock()
@@ -543,9 +585,164 @@ pub(crate) async fn reconcile(
             &projected,
             expected_revision,
             binding.source_id.as_deref().ok_or_else(malformed)?,
-            &hash,
+            hash,
         )
         .map_err(storage_error)
+}
+
+/// Bring a ticket up to its Missions record before work is spent on it
+/// (luuna-31d3): a record edited outside Luuna is reconciled, so the work
+/// binds the revision it will be checked against, and a ticket that is
+/// closed, blocked, unbound or no longer readable is refused with its reason
+/// before anything runs. Returns the ticket as it now stands. The caller holds
+/// the component lock.
+pub(crate) async fn reconcile_before_work(
+    state: &AppState,
+    ticket: &Ticket,
+) -> Result<Ticket, ApiError> {
+    if !integrations::enabled(state, &ticket.project_id)? {
+        return Ok(ticket.clone());
+    }
+    if ticket.source != TicketSource::Missions {
+        return Err(conflict(
+            "project ticket migration is incomplete; resume component activation",
+        ));
+    }
+    let (binding, issue, all, hash) = current(state, ticket).await?;
+    let ticket = if binding.source_revision.as_deref() == Some(hash.as_str()) {
+        ticket.clone()
+    } else {
+        store_reconciled(
+            state,
+            ticket,
+            ticket.revision,
+            &binding,
+            &issue,
+            &all,
+            &hash,
+        )?
+    };
+    ready(&issue, &all)?;
+    Ok(ticket)
+}
+
+/// Restore the Luuna intent envelope of a ticket whose Missions description
+/// is no longer one (luuna-31d3), then reconcile it. A plain-text description
+/// (someone rewrote the issue outside Luuna) becomes the ticket's intent, as
+/// adoption reads one; a damaged envelope, including one that no longer parses
+/// as JSON, is rewritten from the ticket's last projection. An envelope that names another ticket or project is refused:
+/// that issue is bound elsewhere. An intact envelope is never rewritten: the
+/// ticket is only reconciled, and a failure elsewhere (say, too many labels)
+/// is refused with its own reason. Rewriting the description is idempotent, so a
+/// retry after an uncertain write simply finds the envelope restored. The
+/// caller holds the component lock.
+pub(crate) async fn restore_envelope(
+    state: &AppState,
+    ticket: &Ticket,
+    expected_revision: u64,
+) -> Result<Ticket, ApiError> {
+    if !integrations::enabled(state, &ticket.project_id)? {
+        return Err(conflict(
+            "enable components before reconciling Missions tickets",
+        ));
+    }
+    if ticket.revision != expected_revision {
+        return Err(conflict(&format!(
+            "ticket {} is at revision {}, not {expected_revision}; read it again before restoring its envelope",
+            ticket.id, ticket.revision
+        )));
+    }
+    let (binding, issue, all, hash) = current(state, ticket).await?;
+    let intact = issue["description"]
+        .as_str()
+        .is_some_and(|description| intact_envelope(ticket, description).is_some());
+    if intact {
+        // The envelope itself is sound, so whatever fails lies elsewhere (an
+        // outside edit Luuna refuses, such as too many labels): rewriting the
+        // description would only destroy the outside content edits. Refuse
+        // with the projection's own reason and write nothing.
+        projection(ticket, &issue, &all)?;
+        return store_reconciled(
+            state,
+            ticket,
+            expected_revision,
+            &binding,
+            &issue,
+            &all,
+            &hash,
+        );
+    }
+    let source_id = binding.source_id.as_deref().ok_or_else(malformed)?;
+    let description = issue["description"].as_str().unwrap_or_default().trim();
+    let mut restored = ticket.clone();
+    let bound_elsewhere = || {
+        conflict(&format!(
+            "Missions issue {source_id} carries the envelope of another ticket or project; it is bound elsewhere, so its envelope is not overwritten"
+        ))
+    };
+    match serde_json::from_str::<serde_json::Map<String, Value>>(description) {
+        Ok(envelope) => {
+            let names = |field: &str, expected: &str| {
+                envelope
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value != expected)
+            };
+            if names("ticket_id", &ticket.id) || names("project_id", &ticket.project_id) {
+                return Err(bound_elsewhere());
+            }
+        }
+        // An envelope that no longer parses (a lost brace, a trailing comma)
+        // is damaged metadata, not a new intent: keep the last projected
+        // intent, unless what is left of it names another ticket or project.
+        Err(_) if damaged_envelope(description) => {
+            let names = |field: &str, expected: &str| {
+                quoted_field(description, field).is_some_and(|value| value != expected)
+            };
+            if names("ticket_id", &ticket.id) || names("project_id", &ticket.project_id) {
+                return Err(bound_elsewhere());
+            }
+        }
+        // Plain text is the person's new intent; empty keeps the last one.
+        Err(_) if !description.is_empty() => restored.intent = description.to_owned(),
+        Err(_) => {}
+    }
+    restored.validate().map_err(|error| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "Missions issue {source_id}'s description cannot be the ticket's intent: {error}"
+            ),
+        )
+    })?;
+    let envelope = serde_json::to_string(&Intent::from_ticket(&restored)).map_err(internal)?;
+    call(
+        state,
+        &ticket.project_id,
+        &[
+            "update".into(),
+            source_id.into(),
+            format!("--description={envelope}"),
+        ],
+    )
+    .await?;
+    reconcile(state, ticket, expected_revision).await
+}
+
+/// Whether a description that does not parse is still shaped like a Luuna
+/// intent envelope: JSON-looking text, or text naming the envelope's schema.
+fn damaged_envelope(description: &str) -> bool {
+    description.starts_with('{')
+        || description.starts_with('[')
+        || description.contains("\"luuna_ticket_schema\"")
+}
+
+/// The string value of `"field": "value"` in text that may not parse as JSON.
+fn quoted_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {
+    let key = format!("\"{field}\"");
+    let rest = text[text.find(&key)? + key.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
 }
 
 /// Edit the Missions-owned intent of an enabled project's ticket through the

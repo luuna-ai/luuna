@@ -173,7 +173,9 @@ failed, never with payloads or credentials.
   private managed component stores and migrates legacy ticket IDs/revisions without importing
   developer or personal stores. Incomplete activation freezes affected actions until reconciled.
 - `GET /api/v1/tickets/{id}/source` observes authoritative Missions freshness/status/dependencies;
-  `POST /api/v1/tickets/{id}/reconcile` with `{ "expected_revision" }` advances a changed projection.
+  `POST /api/v1/tickets/{id}/reconcile` with `{ "expected_revision" }` advances a changed projection;
+  `"restore_envelope": true` first rewrites a description that is no longer the ticket's intent
+  envelope (plain text becomes the intent; another ticket's envelope is refused).
   Ticket GET/list retain the last reconciled view; external changes block stale work and require
   a new plan after reconciliation. Missing components fail closed for enabled projects.
 - `GET/POST /api/v1/projects/{id}/memory` retrieves/creates Atlas memory with explicit scope and
