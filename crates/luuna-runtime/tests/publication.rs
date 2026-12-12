@@ -1948,6 +1948,10 @@ async fn a_published_pull_request_that_conflicts_with_main_is_refreshed_onto_mai
     assert_eq!(refresh["pull_request"]["number"], 1);
     assert_eq!(refresh["from"], approved_base.as_str());
     assert_eq!(refresh["to"], new_base.as_str());
+    // Kept so a repair retried after the writer's admission refused still
+    // applies the refresh (`writer::pending_refresh`).
+    assert_eq!(refresh["candidate"], first_commit.as_str());
+    assert!(refresh["tree"].is_string(), "{requested}");
     let advanced = events
         .iter()
         .find(|e| e["type"] == "workflow.base_advanced")

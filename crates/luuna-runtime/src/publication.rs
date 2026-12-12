@@ -1225,6 +1225,10 @@ pub async fn repair(
             "to": refreshed.to,
             "changed_on_main": refreshed.changed_on_main,
             "changed_count": refreshed.changed_count,
+            // Kept so a repair retried after the writer's admission refused
+            // still applies the refresh (`writer::pending_refresh`).
+            "tree": refreshed.tree,
+            "candidate": refreshed.candidate,
         }])
     });
     let hash = record.candidate_hash.clone();

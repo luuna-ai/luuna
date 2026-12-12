@@ -1850,21 +1850,27 @@ async fn schedule_writer_with(
         .get(&task.repository_id)
         .cloned()
         .unwrap_or_default();
-    // A refresh whose writer failed before recording a replacement leaves
-    // the base advanced; a later repair of the same candidate restarts from
-    // the recorded re-applied tree, not from the candidate on its old base.
-    let pending_tree = if refresh.is_none() {
+    // A publication refresh that never produced a replacement candidate
+    // still applies to a later repair of the same candidate: refused before
+    // its writer was admitted, it is applied now; admitted but failed, the
+    // base is already advanced and the repair restarts from the recorded
+    // re-applied tree, never from the candidate on its old base.
+    let mut refresh = refresh;
+    let mut pending_tree = None;
+    if refresh.is_none() && repair_hash.is_some() {
         let previous_commit = previous_candidate
             .as_ref()
             .and_then(|candidate| candidate.repository_commits.get(&task.repository_id))
             .cloned();
         let store = state.store.lock().map_err(internal)?;
-        previous_commit.and_then(|commit| {
-            pending_refresh_tree(&store, &run.id, &task.repository_id, &base, &commit)
-        })
-    } else {
-        None
-    };
+        match previous_commit.and_then(|commit| {
+            pending_refresh(&store, &run.id, &task.repository_id, &base, &commit)
+        }) {
+            Some(PendingRefresh::Advanced(tree)) => pending_tree = Some(tree),
+            Some(PendingRefresh::NotAdvanced(pending)) => refresh = Some(pending),
+            None => {}
+        }
+    }
     let mut plan = plan;
     let advance = if let Some(refresh) = refresh
         .as_ref()
@@ -1888,7 +1894,7 @@ async fn schedule_writer_with(
             "to": refresh.to,
             "reason": "publication_refresh",
             // Kept so a repair retried after this writer failed restarts
-            // from the same re-applied tree (see `pending_refresh_tree`).
+            // from the same re-applied tree (see `pending_refresh`).
             "tree": refresh.tree,
             "candidate": refresh.candidate,
         }))
@@ -2274,7 +2280,7 @@ pub(crate) async fn implementation_base(
 
 /// A published candidate re-applied onto the default branch's current base
 /// (luuna-5d9d): its pull request conflicted after another merge.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Refresh {
     pub(crate) repository_id: String,
     /// The base the candidate was built on.
@@ -2427,27 +2433,76 @@ pub(crate) async fn refresh_onto_default_branch(
     }))
 }
 
-/// The re-applied tree of a publication refresh (luuna-5d9d) that has not
-/// produced a replacement candidate yet: the latest base advance for
-/// `repository_id` is a refresh onto `base` that re-applied
-/// `candidate_commit`, which is still the current candidate's commit.
-pub(crate) fn pending_refresh_tree(
+/// A publication refresh (luuna-5d9d) that has not produced a replacement
+/// candidate yet, found from the run's events.
+#[derive(Debug, PartialEq)]
+pub(crate) enum PendingRefresh {
+    /// The base was advanced (the refresh's writer was admitted and failed):
+    /// the re-applied tree to restart from.
+    Advanced(String),
+    /// The refresh was requested but its writer was refused before the base
+    /// advanced: the refresh to apply now.
+    NotAdvanced(Refresh),
+}
+
+/// The pending refresh of `candidate_commit` in `repository_id`, whose
+/// workflow base is `base`. Advanced: the latest base advance for the
+/// repository is a refresh onto `base` that re-applied that commit.
+/// Not advanced: the latest `publication.repair_requested`, newer than any
+/// base advance of the repository, carries a refresh of that commit from
+/// `base`.
+pub(crate) fn pending_refresh(
     store: &luuna_storage::Store,
     run_id: &str,
     repository_id: &str,
     base: &str,
     candidate_commit: &str,
-) -> Option<String> {
+) -> Option<PendingRefresh> {
     let events = store.events_after(run_id, 0).ok()?;
-    let latest = events.iter().rev().find(|e| {
+    let advanced = events.iter().rposition(|e| {
         e.event_type == BASE_ADVANCED_EVENT && e.payload["repository_id"] == repository_id
-    })?;
-    let payload = &latest.payload;
-    (payload["reason"] == "publication_refresh"
-        && payload["to"] == base
-        && payload["candidate"] == candidate_commit)
-        .then(|| payload["tree"].as_str().map(str::to_owned))
-        .flatten()
+    });
+    let requested = events
+        .iter()
+        .rposition(|e| e.event_type == "publication.repair_requested");
+    if let Some(index) = advanced {
+        let payload = &events[index].payload;
+        if payload["reason"] == "publication_refresh"
+            && payload["to"] == base
+            && payload["candidate"] == candidate_commit
+        {
+            if let Some(tree) = payload["tree"].as_str() {
+                return Some(PendingRefresh::Advanced(tree.to_owned()));
+            }
+        }
+    }
+    let requested = requested.filter(|r| advanced.is_none_or(|a| *r > a))?;
+    let entry = events[requested].payload["merge_conflict"]
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry["repository_id"] == repository_id
+                && entry["from"] == base
+                && entry["candidate"] == candidate_commit
+        })?;
+    let text = |key: &str| entry[key].as_str().map(str::to_owned);
+    Some(PendingRefresh::NotAdvanced(Refresh {
+        repository_id: repository_id.to_owned(),
+        from: base.to_owned(),
+        to: text("to")?,
+        tree: text("tree")?,
+        candidate: candidate_commit.to_owned(),
+        changed_on_main: entry["changed_on_main"]
+            .as_array()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        changed_count: entry["changed_count"].as_u64().unwrap_or_default() as usize,
+    }))
 }
 
 /// Whether `base` is an ancestor of `head` in the developer's checkout.
@@ -5044,43 +5099,56 @@ fn formatter_checks(state: &AppState, job: &WriterJob) -> Vec<ManifestCheck> {
 #[cfg(test)]
 mod redaction_tests {
     #[test]
-    fn a_pending_refresh_tree_is_the_latest_refresh_of_the_current_candidate() {
+    fn a_pending_refresh_is_the_latest_refresh_of_the_current_candidate() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = luuna_storage::Store::open(dir.path().join("luuna.db")).unwrap();
         store.create_run("run-1", "fixture", json!({})).unwrap();
-        let refresh = |store: &mut luuna_storage::Store, to: &str, candidate: &str| {
-            store
-                .append_event(
-                    "run-1",
-                    BASE_ADVANCED_EVENT,
-                    json!({"repository_id": "app", "from": "a", "to": to,
-                        "reason": "publication_refresh", "tree": format!("tree-{to}"),
-                        "candidate": candidate}),
-                )
-                .unwrap();
+        let pending = |store: &luuna_storage::Store, repo: &str, base: &str, commit: &str| {
+            pending_refresh(store, "run-1", repo, base, commit)
         };
+        assert_eq!(pending(&store, "app", "a", "c1"), None);
+        // Requested, refused before the writer was admitted: not advanced.
+        store
+            .append_event(
+                "run-1",
+                "publication.repair_requested",
+                json!({"merge_conflict": [{"repository_id": "app", "from": "a", "to": "b",
+                    "tree": "tree-b", "candidate": "c1", "changed_on_main": ["src/x.py"],
+                    "changed_count": 1}]}),
+            )
+            .unwrap();
+        match pending(&store, "app", "a", "c1") {
+            Some(PendingRefresh::NotAdvanced(refresh)) => {
+                assert_eq!(
+                    (
+                        refresh.from.as_str(),
+                        refresh.to.as_str(),
+                        refresh.tree.as_str()
+                    ),
+                    ("a", "b", "tree-b")
+                );
+                assert_eq!(refresh.changed_on_main, vec!["src/x.py".to_owned()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(pending(&store, "app", "a", "c2"), None);
+        assert_eq!(pending(&store, "lib", "a", "c1"), None);
+        // Admitted: the base advanced; a failed writer leaves the tree.
+        store
+            .append_event(
+                "run-1",
+                BASE_ADVANCED_EVENT,
+                json!({"repository_id": "app", "from": "a", "to": "b",
+                    "reason": "publication_refresh", "tree": "tree-b", "candidate": "c1"}),
+            )
+            .unwrap();
         assert_eq!(
-            pending_refresh_tree(&store, "run-1", "app", "b", "c1"),
-            None
+            pending(&store, "app", "b", "c1"),
+            Some(PendingRefresh::Advanced("tree-b".into()))
         );
-        refresh(&mut store, "b", "c1");
-        assert_eq!(
-            pending_refresh_tree(&store, "run-1", "app", "b", "c1").as_deref(),
-            Some("tree-b")
-        );
-        // A replacement candidate, another base or another repository: none.
-        assert_eq!(
-            pending_refresh_tree(&store, "run-1", "app", "b", "c2"),
-            None
-        );
-        assert_eq!(
-            pending_refresh_tree(&store, "run-1", "app", "x", "c1"),
-            None
-        );
-        assert_eq!(
-            pending_refresh_tree(&store, "run-1", "lib", "b", "c1"),
-            None
-        );
+        // A replacement candidate or another base: none.
+        assert_eq!(pending(&store, "app", "b", "c2"), None);
+        assert_eq!(pending(&store, "app", "a", "c1"), None);
         // A later ordinary base advance supersedes the refresh.
         store
             .append_event(
@@ -5089,10 +5157,7 @@ mod redaction_tests {
                 json!({"repository_id": "app", "from": "b", "to": "b"}),
             )
             .unwrap();
-        assert_eq!(
-            pending_refresh_tree(&store, "run-1", "app", "b", "c1"),
-            None
-        );
+        assert_eq!(pending(&store, "app", "b", "c1"), None);
     }
 
     use super::*;
