@@ -70,3 +70,14 @@ Every merge to the default branch moves the current base, and a baseline binds o
 - **A stale waiting plan is scouted again.** When the current base is no longer the plan's base, no baseline can ever bind the plan. The steward records `autonomy.replan` with both commits and scouts the ticket again on the new base. Like the replan of the 2026-12-12 amendment to ADR 0105, it uses one of the ticket's cycles but is not a failed cycle.
 - **Nothing is silent.** A plan that waits says on what: the running baseline, a refusal, or a baseline at the current base that failed. A failed baseline is not restarted; the plan waits until a person fixes the default branch or runs the baseline again.
 - **No reuse of evidence across commits.** Manifest checks do not declare which files they read, so the steward cannot tell that a docs-only merge left them unchanged. It runs a new baseline instead.
+
+## Amendment (2026-12-12): a workflow that spent its budget is scouted again (luuna-020e)
+
+A hands-off workflow whose plan ran out of budget (repairs, attempts, time or cost) pauses with "re-plan required". The steward counted that paused workflow as the ticket's current work, so it never scouted the ticket again, and it offered the paused run a repair every tick that the budget gate always refused. On the 2026-12-08 drive seven tickets sat this way until a person scouted them by hand.
+
+- **Spent means the repair gate says so.** A stopped workflow has spent its budget when the repair gate refuses its current candidate with a budget error. A stale binding or a busy slot is not a spent budget.
+- **Not current work.** A hands-off workflow that spent its budget no longer counts as the ticket's current work, so the steward scouts the ticket again. The stop is still a failed cycle: it counts toward `max_cycles_per_ticket` and toward the three failed cycles in a row that pause the project. After the cycle limit the ticket is labelled `needs-human`, as before. A workflow a person drives by hand keeps waiting for that person.
+- **The scouts see what failed.** The new scouting names the spent workflow (`previous_workflow`). Its document and view carry `prior_attempt`: the run, why it stopped, the checks that did not pass on its newest checked candidate, and the findings of its newest review that did not pass. Every scout's assignment carries the same as untrusted data, with a note asking for a plan that makes those checks pass, answers those findings and fits one budget. `autonomy.scouting_started` and `autonomy.cycle_failed` name the workflow and the reason.
+- **No futile repairs.** The steward no longer offers a repair to a paused run whose budget is spent, so the event log does not grow every tick and the paused runs behind it get their turn.
+
+Budgets themselves are unchanged: a plan's budget, and what a stopped writer reserves, stay as they are.
