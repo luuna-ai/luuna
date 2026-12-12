@@ -72,6 +72,9 @@ pub struct ServiceSettings {
     /// How long an orderly stop waits for implementing writers
     /// (`LUUNA_WRITER_DRAIN_SECONDS`, luuna-6adb).
     pub writer_drain: Duration,
+    /// How many writers with disjoint writer paths may share a repository
+    /// (`LUUNA_WRITERS_PER_REPOSITORY`, 1 to 4, default 1; luuna-553b).
+    pub writers_per_repository: u32,
 }
 
 /// The service binary's default wait for implementing writers at an orderly
@@ -195,6 +198,20 @@ impl ServiceSettings {
             })?,
             None => DEFAULT_WRITER_DRAIN,
         };
+        let writers_per_repository = match text(luuna_storage::WRITERS_PER_REPOSITORY_VAR)? {
+            Some(raw) => raw
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=luuna_storage::MAX_WRITERS_PER_REPOSITORY).contains(n))
+                .ok_or_else(|| {
+                    StartupError(format!(
+                        "{} must be a whole number from 1 to {} (got {raw:?})",
+                        luuna_storage::WRITERS_PER_REPOSITORY_VAR,
+                        luuna_storage::MAX_WRITERS_PER_REPOSITORY
+                    ))
+                })?,
+            None => 1,
+        };
         Ok(Self {
             runtime: RuntimeConfig {
                 data_dir,
@@ -213,6 +230,7 @@ impl ServiceSettings {
             default_store,
             store_auto_commit,
             writer_drain,
+            writers_per_repository,
         })
     }
 }
@@ -490,6 +508,25 @@ impl AppState {
         self.writer_drain_ms
             .store(millis, std::sync::atomic::Ordering::SeqCst);
         self
+    }
+
+    /// How many writers with disjoint writer paths may share a repository
+    /// (luuna-553b). The service binary passes `LUUNA_WRITERS_PER_REPOSITORY`;
+    /// an in-process runtime keeps one writer per repository unless told
+    /// otherwise. Applies to every clone of this state.
+    pub fn with_writers_per_repository(self, limit: u32) -> Self {
+        if let Ok(mut store) = self.store.lock() {
+            store.set_writers_per_repository(limit);
+        }
+        self
+    }
+
+    /// How many writers with disjoint writer paths may share a repository.
+    pub(crate) fn writers_per_repository(&self) -> u32 {
+        self.store
+            .lock()
+            .map(|store| store.writers_per_repository())
+            .unwrap_or(1)
     }
 
     fn writer_drain(&self) -> Duration {

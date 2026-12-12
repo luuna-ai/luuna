@@ -227,25 +227,18 @@ fn no_candidate(run: &RunRecord) -> &'static str {
     }
 }
 
-/// The repair route's one-writer-per-repository rule, from durable leases.
+/// The repair route's writer-slot rule (luuna-553b): the limit and
+/// overlapping writer paths, as the admitting transaction decides them.
 fn writer_slot_free(store: &luuna_storage::Store, run: &RunRecord) -> Result<(), String> {
     let plan = plan_for(store, run).map_err(|error| error.1)?;
     if plan.tasks.is_empty() {
         return Err("task is not part of the plan".into());
     }
-    let leases = store.active_worktree_leases().map_err(|e| e.to_string())?;
-    for task in &plan.tasks {
-        if leases
-            .iter()
-            .any(|l| l.project_id == plan.project_id && l.repository_id == task.repository_id)
-        {
-            return Err(format!(
-                "repository {} already has an active writer; one writer per repository",
-                task.repository_id
-            ));
-        }
+    match store.writer_slot_refusal(&run.id, &plan) {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(refusal),
+        Err(error) => Err(error.to_string()),
     }
-    Ok(())
 }
 
 /// The Luuna-owned worktree holding each repository's frozen candidate

@@ -187,17 +187,12 @@ pub(crate) async fn implement_graph(
             // `approved`, whatever refuses this try (luuna-eef8).
             crate::lane::note_waiting(&state, &ticket, &run.id, &plan.project_id, &repositories);
         }
-        let leases = store.active_worktree_leases().map_err(internal)?;
-        for task in &plan.tasks {
-            if leases
-                .iter()
-                .any(|l| l.project_id == plan.project_id && l.repository_id == task.repository_id)
-            {
-                return Err(conflict(format!(
-                    "repository {} already has an active writer; one writer per repository",
-                    task.repository_id
-                )));
-            }
+        // Writer slots (luuna-553b), decided again when the graph is admitted.
+        if let Some(refusal) = store
+            .writer_slot_refusal(&run.id, &plan)
+            .map_err(internal)?
+        {
+            return Err(conflict(refusal));
         }
         (run, plan, ticket, registrations, manifest, resume)
     };

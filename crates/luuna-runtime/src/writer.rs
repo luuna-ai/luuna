@@ -1783,11 +1783,11 @@ async fn schedule_writer_with(
             // the slot ahead of it, whatever refuses this try (luuna-eef8).
             crate::lane::note_waiting(&state, &ticket, &run.id, &plan.project_id, &repositories);
         }
-        if store
-            .active_worktree_leases()
+        // Writer slots (luuna-553b): the limit and overlapping writer paths,
+        // decided again in the transaction that admits the writer.
+        if let Some(refusal) = store
+            .writer_slot_refusal(&run.id, &plan)
             .map_err(internal)?
-            .iter()
-            .any(|l| l.project_id == plan.project_id && l.repository_id == task.repository_id)
         {
             if let Some(hash) = &repair_hash {
                 // The repair is recorded as waiting, so no new first
@@ -1800,10 +1800,7 @@ async fn schedule_writer_with(
                     inline_cancel.is_none(),
                 );
             }
-            return Err(conflict(format!(
-                "repository {} already has an active writer; one writer per repository",
-                task.repository_id
-            )));
+            return Err(conflict(refusal));
         }
         (run, plan, task, ticket, registration, manifest)
     };
