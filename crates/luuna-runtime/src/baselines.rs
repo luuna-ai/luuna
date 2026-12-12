@@ -769,6 +769,19 @@ pub(crate) fn attempt_recipe_id(recipe: &str, attempt: u32) -> String {
     }
 }
 
+/// The order a baseline runs its recipes in: dependency preparation (`npm
+/// install`, `pip install -r`, …) first, then everything else, each group in
+/// manifest order. Every later check may need what preparation installs, so a
+/// manifest that lists a test before its install still installs first
+/// (luuna-aa6d). Probing and the recorded required set keep manifest order.
+fn run_order(recipes: &[ManifestCheck]) -> Vec<&ManifestCheck> {
+    let mut ordered: Vec<&ManifestCheck> = recipes.iter().collect();
+    ordered.sort_by_key(|recipe| {
+        !crate::candidates::is_preparation_step(&recipe.id, &recipe.executable, &recipe.args)
+    });
+    ordered
+}
+
 pub(crate) fn artifact_dir(state: &AppState, run_id: &str) -> PathBuf {
     state.config.data_dir.join("artifacts").join(run_id)
 }
@@ -1178,7 +1191,7 @@ async fn baseline_worker(state: AppState, job: BaselineJob, cancel: watch::Recei
     let mut cancelled = false;
     let mut checkout_drift: Option<String> = None;
     let mut checkout_untracked: Option<DirtyState> = None;
-    for recipe in &job.recipes {
+    for recipe in run_order(&job.recipes) {
         if *cancel.borrow() {
             cancelled = true;
             break;
@@ -1587,5 +1600,37 @@ mod pi_orphan_tests {
         assert!(!events
             .iter()
             .any(|e| e.event_type == "check.orphans_reaped"));
+    }
+}
+
+#[cfg(test)]
+mod run_order_tests {
+    use super::run_order;
+    use luuna_domain::ManifestCheck;
+
+    fn check(id: &str, exe: &str, args: &[&str]) -> ManifestCheck {
+        ManifestCheck {
+            id: id.into(),
+            executable: exe.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            required: true,
+            timeout_seconds: 600,
+            capabilities: vec![],
+            cwd: ".".into(),
+        }
+    }
+
+    #[test]
+    fn a_manifest_listing_npm_test_before_npm_install_runs_the_install_first() {
+        // luuna-aa6d: a baseline in a fresh worktree has no node_modules, so a
+        // test listed before its install would be blocked on a missing module.
+        let recipes = [
+            check("npm-test", "npm", &["test"]),
+            check("lint", "npm", &["run", "lint"]),
+            check("npm-install", "npm", &["install"]),
+            check("pip-deps", "pip", &["install", "-r", "requirements.txt"]),
+        ];
+        let ids: Vec<&str> = run_order(&recipes).iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["npm-install", "pip-deps", "npm-test", "lint"]);
     }
 }
