@@ -251,8 +251,33 @@ async fn main() -> std::process::ExitCode {
                     .or_else(|| vars.get("LUUNA_URL").cloned())
                     .is_none_or(|url| url.trim().is_empty() || url == luuna_tui::cli::DEFAULT_URL);
                 if default_url && vars.contains_key("LUUNA_API_TOKEN") {
-                    if let Err(error) = luuna_tui::setup::start_runtime(&vars).await {
-                        eprintln!("Luuna runtime: {error}");
+                    match luuna_tui::setup::start_runtime(&vars).await {
+                        Err(error) => eprintln!("Luuna runtime: {error}"),
+                        // After a rebuild the old runtime still answers:
+                        // commands keep working against it, and stderr says
+                        // so (luuna-bd04). The workbench and `shutdown` skip it.
+                        Ok(client)
+                            if !matches!(
+                                argv.first().map(String::as_str),
+                                None | Some("shutdown")
+                            ) =>
+                        {
+                            let program = std::env::var("LUUNA_CLI_NAME")
+                                .ok()
+                                .map(|n| n.trim().to_string())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or_else(|| luuna_tui::help::DEFAULT_NAME.into());
+                            if let Ok(installed) = luuna_tui::setup::installed_runtime() {
+                                if let Some(note) = luuna_tui::setup::stale_build_note(
+                                    &client, &installed, &program,
+                                )
+                                .await
+                                {
+                                    eprintln!("{note}");
+                                }
+                            }
+                        }
+                        Ok(_) => {}
                     }
                 }
                 // Which Pi, and whether the runtime that answers is the one the

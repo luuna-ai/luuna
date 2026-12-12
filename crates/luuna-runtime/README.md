@@ -79,7 +79,14 @@ field is the content digest of the sources the binary was built from, and
 `build_flags` the profile, opt-level, debug setting, whether RUSTFLAGS were set, the names of
 any profile, linker or C toolchain override variables, and how many Cargo config files declare
 an override). The route is unauthenticated, so it carries names and none/set status only, never
-flag values, wrapper paths or config file paths. All other endpoints
+flag values, wrapper paths or config file paths. `active_runs` lists the ids of the runs
+holding one of the active slots (the ones an orderly stop signals, or waits for while they
+implement), as `waiting_for_writers` lists ids during that wait, so a launcher can report or wait
+for them before it restarts the runtime (luuna-bd04); it is `null` (unknown) while a run admission
+holds the slots, since health never waits on that work. `luuna-runtime build-identity` prints the
+binary's `build_identity` and exits, reading no settings and no data directory; `lu` compares it
+with the running runtime's and, when they differ (a rebuild not yet loaded), keeps answering from
+the running runtime with one note on stderr. All other endpoints
 require `Authorization: Bearer <token>` (the scheme name is case-insensitive).
 Every 4xx/5xx response body is `{"error": "<reason>"}`, including malformed JSON,
 unknown or mistyped fields, a missing content type, a body over 256 KiB, a bad
