@@ -1299,6 +1299,8 @@ export interface ScoutingRun {
   plan_hash?: string;
   /** Present when the project's standing approval policy approved the proposed plan. */
   approval?: { approved_by: string; policy_id: string; policy_hash: string; rules: PolicyRuleResult[] };
+  /** luuna-e286: the ordered child tickets an oversized proposal became; such a run has no plan. */
+  children?: string[];
   error?: string;
   usage: { cost_usd: number; tokens: number };
   created_at: string;

@@ -213,6 +213,35 @@ struct Track {
     workflow: Option<String>,
     needs_human: bool,
     published: bool,
+    /// The parts scouting broke this ticket down into, in order (luuna-e286):
+    /// the ticket waits while any is open.
+    children: Vec<String>,
+    /// The part planned before this one: this part waits until it is closed.
+    after: Option<String>,
+}
+
+/// Whether a ticket's breakdown lets the steward scout it now (luuna-e286).
+#[derive(Debug, PartialEq, Eq)]
+enum Hold {
+    Free,
+    /// An earlier part, or one of the ticket's own parts, is still open.
+    Waiting,
+    /// Every part is closed: a person decides whether anything is left.
+    PartsDone,
+}
+
+/// `done` says whether a ticket is closed, or gone from the project.
+fn hold(track: &Track, done: impl Fn(&str) -> bool) -> Hold {
+    if track.after.as_deref().is_some_and(|earlier| !done(earlier)) {
+        return Hold::Waiting;
+    }
+    if track.children.is_empty() {
+        Hold::Free
+    } else if track.children.iter().all(|child| done(child)) {
+        Hold::PartsDone
+    } else {
+        Hold::Waiting
+    }
 }
 
 struct Ledger {
@@ -230,6 +259,10 @@ const REPLAN_EVENT: &str = "autonomy.replan";
 /// (luuna-2529). The ticket's cycles and needs-human state are rebuilt from
 /// events, so removing the label alone changes nothing; this event does.
 const RETURNED_EVENT: &str = "autonomy.returned";
+
+/// The steward's record that a ticket's scouting broke it down into ordered
+/// child tickets instead of one plan (luuna-e286). Not a failed cycle.
+const BROKEN_DOWN_EVENT: &str = "autonomy.broken_down";
 
 fn ledger(state: &AppState, project: &str) -> Ledger {
     let events = state
@@ -265,6 +298,26 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
         let Some(ticket) = p["ticket"].as_str() else {
             continue;
         };
+        if kind == BROKEN_DOWN_EVENT {
+            let children: Vec<String> = p["children"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|c| c.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut earlier: Option<String> = None;
+            for child in &children {
+                tracks.entry(child.clone()).or_default().after = earlier.replace(child.clone());
+            }
+            let track = tracks.entry(ticket.to_owned()).or_default();
+            track.scouting = None;
+            track.waiting_plan = None;
+            track.workflow = None;
+            track.children = children;
+            continue;
+        }
         let track = tracks.entry(ticket.to_owned()).or_default();
         match kind {
             "autonomy.scouting_started" => {
@@ -331,6 +384,8 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
                 track.needs_human = false;
                 track.scouting = None;
                 track.waiting_plan = None;
+                // Its parts no longer hold it: the person asked for it again.
+                track.children.clear();
             }
             _ => {}
         }
@@ -625,6 +680,22 @@ async fn follow(
                     project,
                     "autonomy.scouting_interrupted",
                     json!({"ticket": ticket, "scouting": scouting, "reason": error}),
+                );
+                continue;
+            }
+            if let Some(children) = view["children"]
+                .as_array()
+                .filter(|c| !c.is_empty() && view["state"] == "settled")
+            {
+                record(
+                    state,
+                    project,
+                    BROKEN_DOWN_EVENT,
+                    json!({"ticket": ticket, "scouting": scouting, "children": children,
+                    "reason": format!(
+                        "scouting {scouting} found the ticket too big for one writer attempt and filed {} ordered parts; each is planned once the one before it is closed",
+                        children.len()
+                    )}),
                 );
                 continue;
             }
@@ -1236,6 +1307,22 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
     let busy = |t: &Track| t.scouting.is_some() || t.waiting_plan.is_some() || t.workflow.is_some();
     let mut in_flight = ledger.tracks.values().filter(|t| busy(t)).count();
     let limit = setting.max_concurrent + setting.max_approved_unstarted;
+    // Closed tickets, and every ticket of the project, for breakdown holds.
+    let (closed, known): (HashSet<String>, HashSet<String>) = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.tickets(project).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .fold(Default::default(), |(mut closed, mut known), t| {
+            if t.status.is_closed() {
+                closed.insert(t.id.clone());
+            }
+            known.insert(t.id);
+            (closed, known)
+        });
+    let done = |id: &str| closed.contains(id) || !known.contains(id);
     for ticket in candidates(state, project, setting) {
         if in_flight >= limit || state.shutting_down() {
             return;
@@ -1243,6 +1330,24 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
         let track = ledger.tracks.get(&ticket.id).cloned().unwrap_or_default();
         if busy(&track) || track.needs_human || has_current_work(state, &ticket, &track) {
             continue;
+        }
+        match hold(&track, done) {
+            Hold::Free => {}
+            Hold::Waiting => continue,
+            Hold::PartsDone => {
+                needs_human(
+                    state,
+                    project,
+                    &ticket.id,
+                    "",
+                    0,
+                    json!([{"rule": "breakdown_done",
+                        "detail": format!("its {} parts are closed", track.children.len())}]),
+                    "every part of the ticket's breakdown is closed; a person closes it, or returns it to plan what is left",
+                )
+                .await;
+                continue;
+            }
         }
         if track.cycles >= setting.max_cycles_per_ticket {
             needs_human(
@@ -1693,6 +1798,51 @@ mod tests {
             event_type: kind.into(),
             payload,
         }
+    }
+
+    /// luuna-e286: a breakdown is not a failed cycle; each part waits for
+    /// the one before it, and the parent waits for all of them.
+    #[test]
+    fn a_breakdown_orders_the_parts_and_holds_the_parent() {
+        let day_ago = chrono::Utc::now() - chrono::Duration::hours(24);
+        let started = envelope(
+            "autonomy.scouting_started",
+            json!({"ticket": "parent", "scouting": "s"}),
+        );
+        let broken = envelope(
+            BROKEN_DOWN_EVENT,
+            json!({"ticket": "parent", "scouting": "s", "children": ["a", "b", "c"]}),
+        );
+        let ledger = fold(&[started.clone(), broken.clone()], day_ago);
+        assert_eq!(ledger.consecutive_failures, 0);
+        let parent = &ledger.tracks["parent"];
+        assert!(parent.scouting.is_none());
+        assert_eq!(parent.children, ["a", "b", "c"]);
+        assert_eq!(ledger.tracks["a"].after, None);
+        assert_eq!(ledger.tracks["b"].after.as_deref(), Some("a"));
+        assert_eq!(ledger.tracks["c"].after.as_deref(), Some("b"));
+        let closed = |ids: &'static [&'static str]| move |id: &str| ids.contains(&id);
+        assert_eq!(hold(&ledger.tracks["a"], closed(&[])), Hold::Free);
+        assert_eq!(hold(&ledger.tracks["b"], closed(&[])), Hold::Waiting);
+        assert_eq!(hold(&ledger.tracks["b"], closed(&["a"])), Hold::Free);
+        assert_eq!(hold(parent, closed(&["a", "b"])), Hold::Waiting);
+        assert_eq!(hold(parent, closed(&["a", "b", "c"])), Hold::PartsDone);
+        assert_eq!(hold(&Track::default(), closed(&[])), Hold::Free);
+        // A person handing the parent back frees it from its parts.
+        let returned = fold(
+            &[
+                started,
+                broken,
+                envelope(RETURNED_EVENT, json!({"ticket": "parent"})),
+            ],
+            day_ago,
+        );
+        assert_eq!(hold(&returned.tracks["parent"], closed(&[])), Hold::Free);
+        assert_eq!(
+            returned.tracks["b"].after.as_deref(),
+            Some("a"),
+            "the parts keep their order"
+        );
     }
 
     /// luuna-2529: a person's `autonomy.returned` hands a needs-human ticket

@@ -516,6 +516,7 @@ pub async fn start(
         model: model.clone(),
         repositories,
         prior_attempt,
+        children: Vec::new(),
     };
     let (sender, receiver) = watch::channel(false);
     {
@@ -1225,6 +1226,10 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         );
         return;
     };
+    if !ticket.labels.iter().any(|l| l == BREAKDOWN_PART) && oversized_request(&request) {
+        break_down(state, document, ticket).await;
+        return;
+    }
     if let Err(reason) =
         resolve_plan_budgets(state, &document.project_id, ticket, &mut request.budgets)
     {
@@ -1313,6 +1318,243 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
             .await;
         }
         _ => {}
+    }
+    settle(state, document, "settled", None);
+}
+
+/// The label of a child ticket a breakdown created (luuna-e286). A part is
+/// planned whole, never broken down again, so a breakdown cannot recurse.
+pub(crate) const BREAKDOWN_PART: &str = "breakdown-part";
+
+/// Whether the plan request writes more than one writer attempt can
+/// (`scout_schema::oversized`), counting `<repository>/<path>`.
+fn oversized_request(request: &crate::writer::CreatePlan) -> bool {
+    let paths: Vec<String> = request
+        .task
+        .iter()
+        .chain(request.tasks.iter())
+        .flat_map(|task| {
+            task.paths
+                .iter()
+                .map(move |path| format!("{}/{path}", task.repository_id))
+        })
+        .collect();
+    schema::oversized(paths.iter())
+}
+
+/// One child ticket a breakdown files, before it is created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Child {
+    title: String,
+    intent: String,
+    paths: Vec<String>,
+    criteria: Vec<String>,
+}
+
+/// The ordered parts an oversized proposal splits into: the first proposed
+/// breakdown of the scouts in their order, or else one part per subsystem in
+/// the order the scouts first named it. `"scouts"` or `"subsystems"` says
+/// which.
+fn parts(document: &Document) -> (Vec<schema::Part>, &'static str) {
+    let results: Vec<&schema::ScoutResult> = document
+        .scouts
+        .iter()
+        .filter_map(|s| s.result.as_ref())
+        .collect();
+    if let Some(parts) = results.iter().find_map(|r| r.proposal.parts.clone()) {
+        return (parts, "scouts");
+    }
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for path in results.iter().flat_map(|r| r.proposal.paths.iter()) {
+        let key = schema::subsystem(path);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, paths)) if !paths.contains(path) => paths.push(path.clone()),
+            Some(_) => {}
+            None => groups.push((key, vec![path.clone()])),
+        }
+    }
+    // More subsystems than parts: the last part takes the rest.
+    while groups.len() > schema::MAX_PARTS {
+        let (key, paths) = groups.pop().unwrap_or_default();
+        if let Some((last, rest)) = groups.last_mut() {
+            last.push_str(&format!(" and {key}"));
+            rest.extend(paths);
+        }
+    }
+    let parts = groups
+        .into_iter()
+        .map(|(key, paths)| schema::Part {
+            title: key.clone(),
+            intent: format!("Make the part of the parent ticket that lives in {key}."),
+            criteria: vec![format!(
+                "{key} does its share of the parent ticket and the code it touches still builds and passes its tests"
+            )],
+            paths,
+        })
+        .collect();
+    (parts, "subsystems")
+}
+
+/// The child tickets of `ticket`'s breakdown, in order: titles numbered
+/// `part n of N`, intents that name the parent, its intent and its criteria
+/// as context, the part's own paths and criteria.
+fn children(ticket: &luuna_domain::Ticket, parts: &[schema::Part]) -> Vec<Child> {
+    let total = parts.len();
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let title = bounded_title(&format!(
+                "{}, part {} of {total}: {}",
+                ticket.title,
+                index + 1,
+                part.title
+            ));
+            let earlier = if index == 0 {
+                "It is the first part.".to_owned()
+            } else {
+                format!("Parts 1 to {index} come first and are merged before it.")
+            };
+            let mut intent = format!(
+                "Part {} of {total} of ticket {} ({}), which scouting found too big for one writer attempt. {earlier}\n\n\
+                 This part: {}\n\nChange only: {}\n\n\
+                 The parent ticket, as context (the other parts do the rest):\n{}\n\nThe parent's criteria:\n- {}",
+                index + 1,
+                ticket.id,
+                ticket.title,
+                part.intent,
+                part.paths.join(", "),
+                ticket.intent,
+                ticket.acceptance_criteria.join("\n- "),
+            );
+            if intent.len() > luuna_domain::MAX_TICKET_INTENT_BYTES {
+                let mut end = luuna_domain::MAX_TICKET_INTENT_BYTES;
+                while !intent.is_char_boundary(end) {
+                    end -= 1;
+                }
+                intent.truncate(end);
+            }
+            Child {
+                title,
+                intent,
+                paths: part.paths.clone(),
+                criteria: part
+                    .criteria
+                    .iter()
+                    .take(luuna_domain::MAX_ACCEPTANCE_CRITERIA)
+                    .cloned()
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// A ticket title: at most the domain's limit, cut at a character boundary,
+/// without surrounding whitespace.
+fn bounded_title(title: &str) -> String {
+    let mut end = title.len().min(luuna_domain::MAX_TICKET_TITLE_BYTES);
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title[..end].trim().to_owned()
+}
+
+/// File the oversized proposal as ordered child tickets through the ordinary
+/// ticket-create path, each keyed by the ticket revision and its place, so
+/// scouting the same revision again after a crash finds the children already
+/// filed instead of filing them twice. The run settles with the children and
+/// no plan; the steward plans them in order (luuna-e286).
+async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_domain::Ticket) {
+    let (parts, source) = parts(document);
+    if parts.len() < 2 {
+        settle(
+            state,
+            document,
+            "failed",
+            Some("the proposal is too big for one writer attempt but names only one part; narrow the ticket".into()),
+        );
+        return;
+    }
+    let mut labels: Vec<String> = ticket
+        .labels
+        .iter()
+        .filter(|l| l.as_str() != crate::steward::NEEDS_HUMAN)
+        .take(luuna_domain::MAX_TICKET_LABELS - 1)
+        .cloned()
+        .collect();
+    labels.push(BREAKDOWN_PART.into());
+    let mut created: Vec<String> = Vec::new();
+    for (index, child) in children(ticket, &parts).into_iter().enumerate() {
+        let mut repositories: Vec<String> = Vec::new();
+        for path in &child.paths {
+            if let Some((repository, _)) = schema::split_path(path, &ticket.repository_ids) {
+                if !repositories.iter().any(|r| r == repository) {
+                    repositories.push(repository.to_owned());
+                }
+            }
+        }
+        let request: crate::writer::CreateTicket = match serde_json::from_value(json!({
+            // One breakdown per ticket revision: scouting the same revision
+            // again files the same children, or is refused if it differs.
+            "idempotency_key": format!(
+                "breakdown:{}:{}:{}",
+                ticket.id,
+                document.ticket_revision,
+                index + 1
+            ),
+            "title": child.title,
+            "intent": child.intent,
+            "acceptance_criteria": child.criteria,
+            "repository_ids": repositories,
+            "type": ticket.ticket_type.as_str(),
+            "priority": ticket.priority,
+            "labels": labels,
+        })) {
+            Ok(request) => request,
+            Err(error) => {
+                settle(
+                    state,
+                    document,
+                    "failed",
+                    Some(format!("part {} is not a valid ticket: {error}", index + 1)),
+                );
+                return;
+            }
+        };
+        match crate::writer::create_ticket(
+            State(state.clone()),
+            Path(document.project_id.clone()),
+            Json(request),
+        )
+        .await
+        {
+            Ok((_, Json(child))) => created.push(child.id),
+            Err(ApiError(_, message)) => {
+                document.children = created;
+                settle(
+                    state,
+                    document,
+                    "failed",
+                    Some(format!(
+                        "part {} of the breakdown was refused: {message}",
+                        index + 1
+                    )),
+                );
+                return;
+            }
+        }
+    }
+    document.children = created;
+    persist(state, document);
+    let payload = json!({
+        "scouting_id": document.id,
+        "ticket_id": document.ticket_id,
+        "children": document.children,
+        "source": source,
+    });
+    let _ = state.event(&document.id, "scouting.broken_down", payload.clone());
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.record_project_event(&document.project_id, "scouting.broken_down", payload);
     }
     settle(state, document, "settled", None);
 }

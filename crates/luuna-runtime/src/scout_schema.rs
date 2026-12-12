@@ -51,6 +51,16 @@ const MAX_ITEMS: usize = 20;
 const MAX_ITEM_BYTES: usize = 1024;
 /// Most acceptance criteria the proposed plan task carries.
 pub const MAX_PLAN_CRITERIA: usize = 40;
+/// Most paths one writer attempt is given (luuna-e286): a proposal with more,
+/// across more than one subsystem, is broken down into child tickets.
+pub const MAX_WRITER_PATHS: usize = 8;
+/// A proposal touching this many subsystems is broken down whatever its path
+/// count (new routes plus storage plus clients).
+pub const MAX_WRITER_SUBSYSTEMS: usize = 4;
+/// Most child tickets one breakdown creates, and the bounds of a part.
+pub const MAX_PARTS: usize = 6;
+const MAX_PART_TITLE_BYTES: usize = 120;
+const MAX_PART_INTENT_BYTES: usize = 2 * 1024;
 
 /// `.luuna/` entries a scout may read: Atlas, Beacon, Intent (its store is
 /// `roots/`) and the trusted config. Every other entry, imported history
@@ -75,6 +85,53 @@ pub struct Proposal {
     pub risks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Vec<String>>,
+    /// The ordered breakdown a scout proposes when the change is too big
+    /// for one writer attempt (luuna-e286): each part one writer-sized
+    /// change, earlier parts first. Absent keeps the bytes and hashes of
+    /// results written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<Part>>,
+}
+
+/// One child ticket of a proposed breakdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub title: String,
+    pub intent: String,
+    pub paths: Vec<String>,
+    pub criteria: Vec<String>,
+}
+
+/// The subsystem a `<repository>/<path>` belongs to, for sizing a plan:
+/// `<repository>/<kind>/<name>` under a workspace folder (`crates`, `apps`,
+/// `packages`, `services`, `libs`), else `<repository>/<first folder>`; a
+/// file at the repository root, or the repository itself, is `<repository>`.
+pub fn subsystem(path: &str) -> String {
+    let mut parts = path.split('/');
+    let repository = parts.next().unwrap_or_default();
+    let rest: Vec<&str> = parts.collect();
+    match rest.as_slice() {
+        [kind, name, ..]
+            if matches!(*kind, "crates" | "apps" | "packages" | "services" | "libs") =>
+        {
+            format!("{repository}/{kind}/{name}")
+        }
+        [folder, _, ..] => format!("{repository}/{folder}"),
+        [one] if *one != "." && !one.contains('.') => format!("{repository}/{one}"),
+        _ => repository.to_owned(),
+    }
+}
+
+/// Whether a plan writing these `<repository>/<path>`s is too big for one
+/// writer attempt: more than `MAX_WRITER_PATHS` paths across at least two
+/// subsystems, or `MAX_WRITER_SUBSYSTEMS` subsystems or more.
+pub fn oversized<'a>(paths: impl IntoIterator<Item = &'a String>) -> bool {
+    let paths: std::collections::BTreeSet<&String> = paths.into_iter().collect();
+    let subsystems: std::collections::BTreeSet<String> =
+        paths.iter().map(|p| subsystem(p)).collect();
+    subsystems.len() >= 2
+        && (paths.len() > MAX_WRITER_PATHS || subsystems.len() >= MAX_WRITER_SUBSYSTEMS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +237,10 @@ pub struct Document {
     /// review findings. Given to every scout as assignment data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior_attempt: Option<Value>,
+    /// The child tickets an oversized proposal was broken down into, in
+    /// order (luuna-e286); such a run proposes no plan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
 }
 
 impl Document {
@@ -226,6 +287,9 @@ impl Document {
         }
         if let Some(prior) = &self.prior_attempt {
             value["prior_attempt"] = prior.clone();
+        }
+        if !self.children.is_empty() {
+            value["children"] = json!(self.children);
         }
         value
     }
@@ -418,6 +482,57 @@ pub fn validate(result: &ScoutResult, assignment: &Assignment<'_>) -> Result<(),
             text_rule(&format!("{name}[{index}]"), item, MAX_ITEM_BYTES, known)?;
         }
     }
+    if let Some(parts) = &proposal.parts {
+        if !(2..=MAX_PARTS).contains(&parts.len()) {
+            return Err(format!("proposal.parts must hold 2 to {MAX_PARTS} parts"));
+        }
+        for (index, part) in parts.iter().enumerate() {
+            let field = format!("proposal.parts[{index}]");
+            text_rule(
+                &format!("{field}.title"),
+                &part.title,
+                MAX_PART_TITLE_BYTES,
+                known,
+            )?;
+            if part.title.trim() != part.title {
+                return Err(format!("{field}.title has surrounding whitespace"));
+            }
+            text_rule(
+                &format!("{field}.intent"),
+                &part.intent,
+                MAX_PART_INTENT_BYTES,
+                known,
+            )?;
+            if part.paths.is_empty() || part.paths.len() > MAX_WRITER_PATHS {
+                return Err(format!(
+                    "{field}.paths must hold 1 to {MAX_WRITER_PATHS} paths"
+                ));
+            }
+            for (number, path) in part.paths.iter().enumerate() {
+                let name = format!("{field}.paths[{number}]");
+                path_shape(&name, path)?;
+                text_rule(&name, path, MAX_PATH_BYTES, known)?;
+                if split_path(path, assignment.repositories).is_none() {
+                    return Err(format!(
+                        "{name} does not start with a ticket repository's folder"
+                    ));
+                }
+            }
+            if part.criteria.is_empty() || part.criteria.len() > MAX_ITEMS {
+                return Err(format!(
+                    "{field}.criteria must hold 1 to {MAX_ITEMS} entries"
+                ));
+            }
+            for (number, item) in part.criteria.iter().enumerate() {
+                text_rule(
+                    &format!("{field}.criteria[{number}]"),
+                    item,
+                    MAX_ITEM_BYTES,
+                    known,
+                )?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -438,7 +553,8 @@ pub fn system_prompt(scouting_id: &str, area: &str) -> String {
             "paths": ["<repository>/<path or directory the change may touch>"],
             "criteria": ["<acceptance criterion the plan should add>"],
             "risks": ["<what could break>"],
-            "checks": ["<check that proves it>"]
+            "checks": ["<check that proves it>"],
+            "parts": [{"title": "<short name of one writer-sized change>", "intent": "<what this part changes, on its own>", "paths": ["<repository>/<path>"], "criteria": ["<criterion this part meets>"]}]
         }
     });
     format!(
@@ -452,6 +568,7 @@ pub fn system_prompt(scouting_id: &str, area: &str) -> String {
          - Never copy a secret value into your result; a result carrying one is dropped.\n\
          - Every path starts with a ticket repository's folder; every file you cite must exist.\n\
          - Your result is a proposal: the runtime turns it into a plan revision that a person or the project's standing approval policy approves. You cannot approve, publish, merge or change any policy.\n\
+         - One writer attempt changes at most {MAX_WRITER_PATHS} paths in one subsystem. When the change needs more paths across subsystems, or touches {MAX_WRITER_SUBSYSTEMS} subsystems or more (for example routes, storage and clients), also propose `parts`: 2 to {MAX_PARTS} ordered changes, earliest first, each one that works and passes review on its own with at most {MAX_WRITER_PATHS} paths. The runtime files them as child tickets instead of one plan. Leave `parts` out otherwise.\n\
          Finish with one message whose body is a single JSON object of schema {RESULT_SCHEMA}. Its shape: {shape}\n\
          Limits: 1 to {MAX_EVIDENCE} evidence items, at most {MAX_PATHS} paths and {MAX_ITEMS} criteria, risks and checks.",
     )
@@ -523,6 +640,7 @@ mod tests {
                 criteria: vec!["keeps main".into()],
                 risks: vec![],
                 checks: None,
+                parts: None,
             },
         }
     }
@@ -556,6 +674,100 @@ mod tests {
         let text = format!("Result:\n{}", serde_json::to_string(&valid()).unwrap());
         assert_eq!(parse_result(&text, &assignment).unwrap(), valid());
         assert!(valid().hash().starts_with("sha256:"));
+    }
+
+    #[test]
+    fn plans_are_sized_by_paths_and_subsystems() {
+        assert_eq!(
+            subsystem("luuna/crates/luuna-runtime/src/lib.rs"),
+            "luuna/crates/luuna-runtime"
+        );
+        assert_eq!(
+            subsystem("luuna/crates/luuna-runtime"),
+            "luuna/crates/luuna-runtime"
+        );
+        assert_eq!(
+            subsystem("luuna/apps/desktop/src/main.ts"),
+            "luuna/apps/desktop"
+        );
+        assert_eq!(subsystem("app/src/main.py"), "app/src");
+        assert_eq!(subsystem("app/src"), "app/src");
+        assert_eq!(subsystem("app/README.md"), "app");
+        assert_eq!(subsystem("app"), "app");
+        let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        // Nine files of one crate stay one plan; nine across two crates do not.
+        let one: Vec<String> = (0..9).map(|i| format!("r/crates/a/src/{i}.rs")).collect();
+        assert!(!oversized(one.iter()));
+        let mut two = one.clone();
+        two[8] = "r/crates/b/src/lib.rs".into();
+        assert!(oversized(two.iter()));
+        // Eight paths across two crates still fit one attempt.
+        assert!(!oversized(two[1..].iter()));
+        // Routes, storage and two clients: four subsystems, few paths.
+        assert!(oversized(
+            paths(&[
+                "r/crates/runtime/src/lib.rs",
+                "r/crates/storage/src/lib.rs",
+                "r/crates/tui/src/app.rs",
+                "r/apps/desktop/src/api.ts"
+            ])
+            .iter()
+        ));
+        assert!(!oversized(
+            paths(&[
+                "r/crates/runtime/src/lib.rs",
+                "r/crates/storage/src/lib.rs",
+                "r/crates/tui/src/app.rs"
+            ])
+            .iter()
+        ));
+    }
+
+    #[test]
+    fn proposed_parts_are_checked_like_the_rest_of_the_result() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("app/src")).unwrap();
+        std::fs::write(root.path().join("app/src/main.py"), "x").unwrap();
+        let repositories = vec!["app".to_owned()];
+        let assignment = Assignment {
+            area: "code-paths",
+            root: root.path(),
+            repositories: &repositories,
+            known_secrets: &[],
+        };
+        let part = |paths: &[&str]| Part {
+            title: "Core".into(),
+            intent: "Add the core.".into(),
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            criteria: vec!["the core works".into()],
+        };
+        let mut result = valid();
+        result.proposal.parts = Some(vec![part(&["app/src"]), part(&["app/tests"])]);
+        assert!(validate(&result, &assignment).is_ok());
+        let with = |parts: Vec<Part>| {
+            let mut result = valid();
+            result.proposal.parts = Some(parts);
+            validate(&result, &assignment)
+        };
+        assert!(
+            with(vec![part(&["app/src"])]).is_err(),
+            "one part is no breakdown"
+        );
+        assert!(with(vec![part(&["app/src"]); MAX_PARTS + 1]).is_err());
+        assert!(with(vec![part(&["app/src"]), part(&["other/src"])]).is_err());
+        assert!(with(vec![part(&["app/src"]), part(&[])]).is_err());
+        let nine: Vec<String> = (0..9).map(|i| format!("app/src/{i}.py")).collect();
+        let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+        assert!(with(vec![part(&["app/src"]), part(&nine)]).is_err());
+        let mut untitled = part(&["app/src"]);
+        untitled.title = " Core".into();
+        assert!(with(vec![part(&["app/src"]), untitled]).is_err());
+        let mut uncriteria = part(&["app/src"]);
+        uncriteria.criteria.clear();
+        assert!(with(vec![part(&["app/src"]), uncriteria]).is_err());
+        // A result without parts keeps the hash it had before parts existed.
+        let plain = serde_json::to_value(valid()).unwrap();
+        assert!(plain["proposal"].get("parts").is_none(), "{plain}");
     }
 
     #[test]
@@ -623,6 +835,7 @@ mod tests {
             model: None,
             repositories: vec![],
             prior_attempt: None,
+            children: vec![],
         };
         let view = document.view();
         let keys: Vec<&String> = view.as_object().unwrap().keys().collect();
