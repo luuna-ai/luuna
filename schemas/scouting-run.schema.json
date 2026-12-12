@@ -128,6 +128,77 @@
     "error": {
       "type": "string"
     },
+    "prior_attempt": {
+      "description": "luuna-020e: what an earlier workflow of the ticket left when it spent its budget; given to every scout as assignment data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "reason",
+        "failing_checks",
+        "review_findings"
+      ],
+      "properties": {
+        "run": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        },
+        "failing_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "repository",
+              "check",
+              "status"
+            ],
+            "properties": {
+              "repository": {
+                "type": "string"
+              },
+              "check": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "review_findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "severity",
+              "path",
+              "line",
+              "explanation"
+            ],
+            "properties": {
+              "severity": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "explanation": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
     "usage": {
       "type": "object",
       "additionalProperties": false,

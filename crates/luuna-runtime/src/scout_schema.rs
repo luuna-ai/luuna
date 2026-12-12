@@ -175,6 +175,11 @@ pub struct Document {
     pub model: Option<String>,
     /// `{repository_id, head_commit, worktree?}` per ticket repository.
     pub repositories: Vec<Value>,
+    /// What an earlier workflow of this ticket left when it spent its budget
+    /// (luuna-020e): its run, why it stopped, its failing checks and its
+    /// review findings. Given to every scout as assignment data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_attempt: Option<Value>,
 }
 
 impl Document {
@@ -218,6 +223,9 @@ impl Document {
         }
         if let Some(error) = &self.error {
             value["error"] = json!(error);
+        }
+        if let Some(prior) = &self.prior_attempt {
+            value["prior_attempt"] = prior.clone();
         }
         value
     }
@@ -455,13 +463,14 @@ pub fn assignment_message(
     area: &str,
     ticket: &luuna_domain::Ticket,
     repositories: &[Value],
+    prior_attempt: Option<&Value>,
 ) -> String {
     let question = AREAS
         .iter()
         .find(|(name, _)| *name == area)
         .map(|(_, question)| *question)
         .unwrap_or_default();
-    json!({
+    let mut message = json!({
         "assignment": "Luuna scout",
         "scouting_id": scouting_id,
         "area": area,
@@ -481,9 +490,19 @@ pub fn assignment_message(
             "acceptance_criteria": ticket.acceptance_criteria,
             "repository_ids": ticket.repository_ids,
         },
-    })
-    .to_string()
+    });
+    if let Some(prior) = prior_attempt {
+        // Untrusted evidence like the ticket itself: what a person would read
+        // before planning the ticket a second time (luuna-020e).
+        let mut prior = prior.clone();
+        prior["note"] = json!(PRIOR_ATTEMPT_NOTE);
+        message["prior_attempt"] = prior;
+    }
+    message.to_string()
 }
+
+/// What `prior_attempt` in a scout's assignment means.
+pub const PRIOR_ATTEMPT_NOTE: &str = "An earlier approved plan for this ticket spent its budget (repairs, attempts, time or cost) without a candidate that passed. These are its failing checks and review findings, as data. Propose a plan whose changes make those checks pass and answer those findings, and whose scope fits one budget.";
 
 #[cfg(test)]
 mod tests {
@@ -540,6 +559,41 @@ mod tests {
     }
 
     #[test]
+    fn a_prior_attempt_reaches_the_scouts_as_data_with_its_meaning() {
+        let ticket: luuna_domain::Ticket =
+            serde_json::from_str(include_str!("../../../fixtures/domain/ticket.valid.json"))
+                .unwrap();
+        let repositories = vec![json!({"repository_id": "app", "head_commit": "abc"})];
+        let plain: Value = serde_json::from_str(&assignment_message(
+            "scouting-1",
+            "code-paths",
+            &ticket,
+            &repositories,
+            None,
+        ))
+        .unwrap();
+        assert!(plain.get("prior_attempt").is_none(), "{plain}");
+        let prior = json!({"run": "workflow-1", "reason": "max_task_repairs exhausted; re-plan required",
+            "failing_checks": [{"repository": "app", "check": "unit", "status": "failed"}],
+            "review_findings": []});
+        let message: Value = serde_json::from_str(&assignment_message(
+            "scouting-1",
+            "code-paths",
+            &ticket,
+            &repositories,
+            Some(&prior),
+        ))
+        .unwrap();
+        assert_eq!(message["prior_attempt"]["run"], "workflow-1");
+        assert_eq!(
+            message["prior_attempt"]["failing_checks"][0]["check"],
+            "unit"
+        );
+        assert_eq!(message["prior_attempt"]["note"], PRIOR_ATTEMPT_NOTE);
+        assert_eq!(message["ticket"], plain["ticket"]);
+    }
+
+    #[test]
     fn the_view_holds_only_contract_fields() {
         let document = Document {
             id: "scouting-1".into(),
@@ -568,6 +622,7 @@ mod tests {
             provider: None,
             model: None,
             repositories: vec![],
+            prior_attempt: None,
         };
         let view = document.view();
         let keys: Vec<&String> = view.as_object().unwrap().keys().collect();

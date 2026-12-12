@@ -177,6 +177,25 @@ impl Harness {
         required: Value,
         require_passing_baseline: bool,
     ) -> String {
+        self.prepared_for(
+            repo,
+            forbidden,
+            required,
+            require_passing_baseline,
+            "write_in_scope",
+        )
+        .await
+    }
+    /// [`Harness::prepared_with`] whose issue names the fixture writer's and
+    /// reviewer's `scenario`.
+    async fn prepared_for(
+        &self,
+        repo: &Path,
+        forbidden: &[&str],
+        required: Value,
+        require_passing_baseline: bool,
+        scenario: &str,
+    ) -> String {
         self.register(repo, vec![required]).await;
         let (status, view) = self
             .request("POST", "/api/v1/projects/fixture/components", None)
@@ -251,7 +270,7 @@ impl Harness {
         };
         let envelope = json!({"luuna_ticket_schema": 1, "ticket_id": ticket_id, "project_id": "fixture",
             "intent": "Make src/main.py print the greeting.",
-            "acceptance_criteria": ["fixture:write_in_scope", "main prints the greeting"],
+            "acceptance_criteria": [format!("fixture:{scenario}"), "main prints the greeting"],
             "repository_ids": ["app"]});
         components
             .call(
@@ -1368,4 +1387,109 @@ async fn a_merge_while_a_plan_waits_for_its_baseline_starts_one_baseline_at_the_
             .any(|e| e["type"] == "autonomy.cycle_failed" || e["type"] == "autonomy.needs_human"),
         "{events:#?}"
     );
+}
+
+/// A required check that passes on the fixture's own `src/main.py` and fails
+/// on anything the synthetic writer or its repair writer wrote.
+const FAILS_ON_WRITER: &str = "import sys; ok = 'synthetic' not in open('src/main.py').read(); print('running 1 tests'); print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured' if ok else 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured'); sys.exit(0 if ok else 1)";
+
+/// luuna-020e: a hands-off workflow that spends its budget (here its
+/// repairs) without a passing candidate is not left paused for a person.
+/// The steward scouts the ticket again with the spent workflow's failing
+/// checks or review findings in the scouts' assignment, records why, never
+/// retries the futile repair, and after `max_cycles_per_ticket` hands the
+/// ticket to a person instead of scouting it again.
+#[tokio::test]
+async fn a_workflow_that_spent_its_budget_is_scouted_again_with_what_failed() {
+    for (scenario, required, expect) in [
+        ("write_in_scope", check(FAILS_ON_WRITER), "failing_checks"),
+        ("review_blocking", check(PASSING), "review_findings"),
+    ] {
+        let harness = Harness::new().await;
+        let repo = Repo::new();
+        harness
+            .prepared_for(repo.path(), &["secrets/**"], required, false, scenario)
+            .await;
+        let mut setting = run_setting();
+        setting["max_cycles_per_ticket"] = json!(2);
+        // Above the two cycles, so the cycle limit, not the kill switch, ends it.
+        setting["failure_pause_threshold"] = json!(5);
+        harness.autonomy(setting).await;
+
+        let approved = harness.wait_project_event("autonomy.approved").await;
+        let first = approved["payload"]["run"].as_str().unwrap().to_owned();
+        let ticket = approved["payload"]["ticket"].as_str().unwrap().to_owned();
+        let needs = harness.wait_project_event("autonomy.needs_human").await;
+        assert_eq!(needs["payload"]["ticket"], ticket.as_str(), "{needs}");
+        assert_eq!(
+            needs["payload"]["failing"][0]["rule"], "max_cycles_per_ticket",
+            "{needs}"
+        );
+        let events = harness.autonomy_events().await;
+        let scoutings: Vec<&Value> = events
+            .iter()
+            .filter(|e| {
+                e["type"] == "autonomy.scouting_started"
+                    && e["payload"]["ticket"] == ticket.as_str()
+            })
+            .collect();
+        assert_eq!(scoutings.len(), 2, "{scenario}: {events:#?}");
+        // The second cycle names the spent workflow and why it stopped.
+        let again = scoutings[1];
+        assert_eq!(
+            again["payload"]["previous_workflow"],
+            first.as_str(),
+            "{again}"
+        );
+        let reason = again["payload"]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains(&first) && reason.contains("budget"),
+            "{reason}"
+        );
+        // Its scouts were given what failed.
+        let scouting = again["payload"]["scouting"].as_str().unwrap();
+        let (status, view) = harness
+            .request("GET", &format!("/api/v1/scouting/{scouting}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let prior = &view["prior_attempt"];
+        assert_eq!(prior["run"], first.as_str(), "{view}");
+        assert!(
+            prior["reason"].as_str().unwrap().contains("re-plan"),
+            "{view}"
+        );
+        let found = prior[expect].as_array().unwrap();
+        match expect {
+            "failing_checks" => assert!(
+                found
+                    .iter()
+                    .any(|c| c["check"] == "unit" && c["status"] == "failed"),
+                "{view}"
+            ),
+            _ => assert!(
+                found
+                    .iter()
+                    .any(|f| f["explanation"] == "seeded issue" && f["path"] == "src/main.py"),
+                "{view}"
+            ),
+        }
+        // The spent workflow is never offered a futile repair.
+        assert!(
+            !events
+                .iter()
+                .any(|e| e["type"] == "autonomy.repair_resumed"
+                    && e["payload"]["run"] == first.as_str()),
+            "{scenario}: {events:#?}"
+        );
+        let labels = harness.ticket(&ticket).await["labels"].clone();
+        assert!(
+            labels
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l == "needs-human"),
+            "{labels}"
+        );
+        assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 0);
+    }
 }
