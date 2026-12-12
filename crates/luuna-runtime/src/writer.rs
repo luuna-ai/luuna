@@ -2475,9 +2475,31 @@ pub(crate) async fn automatic_repair(
             event.event_type == "workflow.queued" && event.payload["candidate_hash"] == hash
         })
     };
+    // A baseline still running at the plan's base is a passing state, like a
+    // busy writer slot (luuna-a2a7): the repair waits for its verdict instead
+    // of being refused, records the wait once and is refused only when the
+    // baseline settles without passing.
+    let mut note_queue = |reason: &str, waiting_for: &str| {
+        if !queued {
+            if let Ok(mut store) = state.store.lock() {
+                queued = store
+                    .append_event(
+                        &id,
+                        "workflow.queued",
+                        json!({"reason": reason, "candidate_hash": hash, "waiting_for": waiting_for}),
+                    )
+                    .is_ok();
+            }
+        }
+    };
     let result = loop {
         if *cancel.borrow() || state.shutting_down() {
             break Err(conflict("cancelled before automatic repair startup"));
+        }
+        if let Some(reason) = baseline_settling(&state, &id) {
+            note_queue(&reason, BASELINE_WAIT);
+            tokio::time::sleep(REPAIR_WAIT_TICK).await;
+            continue;
         }
         let result = schedule_writer(
             state.clone(),
@@ -2495,17 +2517,19 @@ pub(crate) async fn automatic_repair(
         .map(|_| ());
         match result {
             Err(error) if slot_busy(&error) && !*cancel.borrow() && !state.shutting_down() => {
-                if !queued {
-                    if let Ok(mut store) = state.store.lock() {
-                        queued = store
-                            .append_event(
-                                &id,
-                                "workflow.queued",
-                                json!({"reason": error.1, "candidate_hash": hash, "waiting_for": "repository writer slot; this repair runs before any new first implementation"}),
-                            )
-                            .is_ok();
-                    }
-                }
+                note_queue(
+                    &error.1,
+                    "repository writer slot; this repair runs before any new first implementation",
+                );
+                tokio::time::sleep(REPAIR_WAIT_TICK).await;
+            }
+            // A baseline at the base started between the check above and the
+            // gate: wait for it the same way.
+            Err(error)
+                if error.0 == StatusCode::UNPROCESSABLE_ENTITY
+                    && baseline_settling(&state, &id).is_some() =>
+            {
+                note_queue(&error.1, BASELINE_WAIT);
                 tokio::time::sleep(REPAIR_WAIT_TICK).await;
             }
             other => break other,
@@ -2525,6 +2549,48 @@ pub(crate) async fn automatic_repair(
 }
 
 const REPAIR_WAIT_TICK: Duration = Duration::from_millis(200);
+const BASELINE_WAIT: &str = "the baseline at the approved base to settle; the repair starts when it passes and is refused only if it does not";
+
+/// Why the repair of `run_id` cannot be admitted yet because a baseline at
+/// its plan's base has not settled: the newest baseline at that exact commit
+/// (the one the repair gate reads) is still running, or it recorded a pass
+/// while its run has not completed yet. `None` when nothing is settling,
+/// including when there is no such baseline at all, which the gate refuses.
+fn baseline_settling(state: &AppState, run_id: &str) -> Option<String> {
+    let store = state.store.lock().ok()?;
+    let run = store.get_run(run_id).ok()??;
+    let plan = store
+        .get_plan(
+            run.metadata["plan_id"].as_str()?,
+            run.metadata["plan_revision"].as_u64()?,
+        )
+        .ok()??;
+    if plan.purpose == TicketPurpose::TestingSetup {
+        return None;
+    }
+    for (repository_id, base) in &plan.base_commits {
+        let Ok(Some(evidence)) = store.latest_baseline_at(&plan.project_id, repository_id, base)
+        else {
+            continue;
+        };
+        let settling = match evidence.status {
+            luuna_domain::BaselineStatus::Running => true,
+            luuna_domain::BaselineStatus::Passed => store
+                .get_run(&evidence.run_id)
+                .ok()
+                .flatten()
+                .is_some_and(|baseline_run| !baseline_run.state.is_terminal()),
+            _ => false,
+        };
+        if settling {
+            return Some(format!(
+                "baseline {} for repository {repository_id} at the approved base is still running",
+                evidence.id
+            ));
+        }
+    }
+    None
+}
 /// How long a manual or CI repair refused for a busy slot keeps holding new
 /// first implementations back without being retried.
 const REQUESTED_REPAIR_HOLD: Duration = Duration::from_secs(600);

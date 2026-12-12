@@ -229,6 +229,16 @@ impl Store {
         latest_baseline(&self.connection, project_id, repository_id)
     }
 
+    /// The most recently recorded baseline of a repository at one exact commit.
+    pub fn latest_baseline_at(
+        &self,
+        project_id: &str,
+        repository_id: &str,
+        commit: &str,
+    ) -> Result<Option<BaselineEvidence>> {
+        latest_baseline_at(&self.connection, project_id, repository_id, commit)
+    }
+
     /// Enter `Implementing` only with a durable approval for the bound plan, the
     /// project's current manifest, and a passed baseline per repository that
     /// binds to the plan's manifest hash, base commit and this environment.
@@ -454,6 +464,30 @@ pub(crate) fn latest_baseline(
         .transpose()
 }
 
+/// The most recently recorded baseline of `repository_id` at exactly
+/// `commit`, in the same insertion order as [`latest_baseline`]. A repair
+/// keeps the approved base of its candidate (luuna-a2a7): a newer baseline at
+/// another commit, such as one started after a merge to the default branch,
+/// says nothing about that base, while a newer one at the same commit
+/// (another environment, a re-run that failed) still decides.
+pub(crate) fn latest_baseline_at(
+    connection: &Connection,
+    project_id: &str,
+    repository_id: &str,
+    commit: &str,
+) -> Result<Option<BaselineEvidence>> {
+    let id: Option<String> = connection
+        .query_row(
+            "SELECT id FROM baselines WHERE project_id=?1 AND repository_id=?2 \
+             AND json_extract(payload,'$.identity.commit')=?3 ORDER BY rowid DESC LIMIT 1",
+            params![project_id, repository_id, commit],
+            |r| r.get(0),
+        )
+        .optional()?;
+    id.map(|id| load_baseline(connection, &id)?.ok_or_else(|| StorageError::NotFound(id)))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,5 +567,51 @@ mod tests {
             .finish_baseline(&first.id, BaselineStatus::Failed, Some("settled"))
             .unwrap();
         store.start_baseline(&second).unwrap();
+    }
+
+    #[test]
+    fn the_latest_baseline_at_a_commit_ignores_newer_baselines_at_other_commits() {
+        let mut store = store_with_project();
+        let base = "2".repeat(40);
+        let first = running_baseline(&mut store, "run-1");
+        store.start_baseline(&first).unwrap();
+        store
+            .finish_baseline(&first.id, BaselineStatus::Passed, None)
+            .unwrap();
+        // A newer baseline at another commit is the latest overall, never the
+        // latest at the base.
+        let mut moved = running_baseline(&mut store, "run-2");
+        moved.identity.commit = "4".repeat(40);
+        store.start_baseline(&moved).unwrap();
+        assert_eq!(
+            store.latest_baseline("project", "app").unwrap().unwrap().id,
+            moved.id
+        );
+        let at_base = store
+            .latest_baseline_at("project", "app", &base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (at_base.id.as_str(), at_base.status),
+            (first.id.as_str(), BaselineStatus::Passed)
+        );
+        store
+            .finish_baseline(&moved.id, BaselineStatus::Failed, Some("settled"))
+            .unwrap();
+        // A newer baseline at the same commit decides, whatever it shows.
+        let again = running_baseline(&mut store, "run-3");
+        store.start_baseline(&again).unwrap();
+        let at_base = store
+            .latest_baseline_at("project", "app", &base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (at_base.id.as_str(), at_base.status),
+            (again.id.as_str(), BaselineStatus::Running)
+        );
+        assert!(store
+            .latest_baseline_at("project", "app", &"5".repeat(40))
+            .unwrap()
+            .is_none());
     }
 }
