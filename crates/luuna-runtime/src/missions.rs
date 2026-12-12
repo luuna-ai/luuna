@@ -212,19 +212,26 @@ fn source_hash(issue: &Value, all: &[Value]) -> Result<String, ApiError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+/// The ticket's intent envelope, when a description still is one: valid JSON
+/// of the current schema naming this ticket and project. Whether its content
+/// passes ticket validation is a separate question.
+fn intact_envelope(ticket: &Ticket, description: &str) -> Option<Intent> {
+    serde_json::from_str::<Intent>(description)
+        .ok()
+        .filter(|intent| {
+            intent.luuna_ticket_schema == 1
+                && intent.ticket_id == ticket.id
+                && intent.project_id == ticket.project_id
+        })
+}
+
 /// The projection of a Missions record and the snapshots of its blockers.
 fn projection(ticket: &Ticket, issue: &Value, dependencies: &[Value]) -> Result<Ticket, ApiError> {
     let description = issue["description"]
         .as_str()
         .ok_or_else(|| invalid_envelope(&ticket.id))?;
-    let intent: Intent =
-        serde_json::from_str(description).map_err(|_| invalid_envelope(&ticket.id))?;
-    if intent.luuna_ticket_schema != 1
-        || intent.ticket_id != ticket.id
-        || intent.project_id != ticket.project_id
-    {
-        return Err(invalid_envelope(&ticket.id));
-    }
+    let intent =
+        intact_envelope(ticket, description).ok_or_else(|| invalid_envelope(&ticket.id))?;
     let mut result = ticket.clone();
     result.source = TicketSource::Missions;
     result.title = issue["title"].as_str().ok_or_else(malformed)?.to_owned();
@@ -624,8 +631,9 @@ pub(crate) async fn reconcile_before_work(
 /// (someone rewrote the issue outside Luuna) becomes the ticket's intent, as
 /// adoption reads one; a damaged envelope, including one that no longer parses
 /// as JSON, is rewritten from the ticket's last projection. An envelope that names another ticket or project is refused:
-/// that issue is bound elsewhere. A valid envelope is left alone and the
-/// ticket is only reconciled. Rewriting the description is idempotent, so a
+/// that issue is bound elsewhere. An intact envelope is never rewritten: the
+/// ticket is only reconciled, and a failure elsewhere (say, too many labels)
+/// is refused with its own reason. Rewriting the description is idempotent, so a
 /// retry after an uncertain write simply finds the envelope restored. The
 /// caller holds the component lock.
 pub(crate) async fn restore_envelope(
@@ -645,7 +653,15 @@ pub(crate) async fn restore_envelope(
         )));
     }
     let (binding, issue, all, hash) = current(state, ticket).await?;
-    if projection(ticket, &issue, &all).is_ok() {
+    let intact = issue["description"]
+        .as_str()
+        .is_some_and(|description| intact_envelope(ticket, description).is_some());
+    if intact {
+        // The envelope itself is sound, so whatever fails lies elsewhere (an
+        // outside edit Luuna refuses, such as too many labels): rewriting the
+        // description would only destroy the outside content edits. Refuse
+        // with the projection's own reason and write nothing.
+        projection(ticket, &issue, &all)?;
         return store_reconciled(
             state,
             ticket,

@@ -887,6 +887,51 @@ async fn an_envelope_that_no_longer_parses_keeps_the_projected_intent() {
 }
 
 #[tokio::test]
+async fn an_intact_envelope_is_never_rewritten_when_other_metadata_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let edited = json!({"luuna_ticket_schema": 1, "ticket_id": "ticket-a", "project_id": PROJECT,
+        "intent": "An intent edited outside Luuna", "acceptance_criteria": ticket.acceptance_criteria,
+        "repository_ids": ticket.repository_ids});
+    run(
+        &state,
+        &["update", &issue, &format!("--description={edited}")],
+    )
+    .await;
+    // Missions' CLI caps labels itself, so the edit Luuna refuses is written
+    // straight into the store, as a hand edit or a sync would.
+    let path = integrations::workspace(&state, PROJECT)
+        .unwrap()
+        .path()
+        .join(".luuna/missions/issues.jsonl");
+    let lines = std::fs::read_to_string(&path).unwrap();
+    let lines = lines
+        .lines()
+        .map(|line| {
+            let mut record: Value = serde_json::from_str(line).unwrap();
+            if record["id"] == issue.as_str() {
+                let labels = record["labels"].as_array_mut().unwrap();
+                labels.extend((0..17).map(|n| json!(format!("l{n}"))));
+            }
+            record.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, format!("{lines}\n")).unwrap();
+    let bytes = issues_file(&state);
+    let error = restore_envelope(&state, &ticket, 1).await.unwrap_err();
+    assert_ne!(error.0, StatusCode::OK, "{}", error.1);
+    assert_eq!(
+        issues_file(&state),
+        bytes,
+        "the edited envelope was rewritten"
+    );
+    assert_eq!(stored(&state, "ticket-a").revision, 1);
+}
+
+#[tokio::test]
 async fn an_envelope_of_another_ticket_is_never_overwritten() {
     let directory = tempfile::tempdir().unwrap();
     let state = enabled(&directory).await;
