@@ -95,7 +95,11 @@ async fn a_conflict_names_its_paths() {
 #[tokio::test]
 async fn a_configured_merge_driver_never_runs_and_its_path_conflicts() {
     let (dir, base, candidate) = repository();
-    fs::write(dir.path().join(".gitattributes"), "src/main.py merge=custom\n").unwrap();
+    fs::write(
+        dir.path().join(".gitattributes"),
+        "src/main.py merge=custom\n",
+    )
+    .unwrap();
     git(dir.path(), &["add", ".gitattributes"]);
     git(dir.path(), &["commit", "-q", "-m", "attributes"]);
     let onto = commit(dir.path(), "src/main.py", "main\na\nb\nc\n");

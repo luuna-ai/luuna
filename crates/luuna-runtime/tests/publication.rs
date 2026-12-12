@@ -1870,9 +1870,7 @@ async fn a_published_pull_request_that_conflicts_with_main_is_refreshed_onto_mai
     // the next revision validates, reviews and publishes on the new base.
     let harness = Harness::new().await;
     let repo = Repo::new();
-    let (run_id, _ticket, candidate) = harness
-        .reviewed_with(repo.path(), "conflict_refresh")
-        .await;
+    let (run_id, _ticket, candidate) = harness.reviewed_with(repo.path(), "conflict_refresh").await;
     let hash = candidate["hash"].clone();
     let first_commit = candidate["repository_commits"]["app"]
         .as_str()
@@ -1917,7 +1915,11 @@ async fn a_published_pull_request_that_conflicts_with_main_is_refreshed_onto_mai
     // Another change lands on main: a new file under the plan's paths and a
     // README edit. The candidate re-applies onto it cleanly.
     fs::write(repo.path().join("src/helper.py"), "HELPER = 1\n").unwrap();
-    fs::write(repo.path().join("README.md"), "fixture, now with a helper\n").unwrap();
+    fs::write(
+        repo.path().join("README.md"),
+        "fixture, now with a helper\n",
+    )
+    .unwrap();
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-q", "-m", "another merge"]);
     let new_base = git(repo.path(), &["rev-parse", "HEAD"]);
@@ -2032,15 +2034,17 @@ async fn a_conflict_that_does_not_merge_cleanly_is_recorded_and_refused_for_a_ne
     // keeps its review, and the refusal says to plan again.
     let harness = Harness::new().await;
     let repo = Repo::new();
-    let (run_id, _ticket, candidate) = harness
-        .reviewed_with(repo.path(), "conflict_refresh")
-        .await;
+    let (run_id, _ticket, candidate) = harness.reviewed_with(repo.path(), "conflict_refresh").await;
     let hash = candidate["hash"].clone();
     let (status, _) = harness.publish(&run_id, &hash, "publish-clash").await;
     assert_eq!(status, StatusCode::ACCEPTED);
     let open = harness.publication_settled(&run_id).await;
     assert_eq!(open["publication_state"], "pr_open", "{open}");
-    fs::write(repo.path().join("src/main.py"), "print('main changed it')\n").unwrap();
+    fs::write(
+        repo.path().join("src/main.py"),
+        "print('main changed it')\n",
+    )
+    .unwrap();
     git(repo.path(), &["commit", "-q", "-am", "a clashing merge"]);
     set_conflicting(&harness, true);
     let (status, refused) = harness.repair_publication(&run_id, &hash).await;
