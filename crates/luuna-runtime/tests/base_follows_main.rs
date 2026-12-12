@@ -3,7 +3,10 @@
 //! base is an ancestor of the default branch's current base implements from
 //! that current base in its own worktree, the candidate and every later gate
 //! bind the actual base, and the pull request publishes it. A base that HEAD
-//! no longer descends from (history rewritten) still refuses with the reason.
+//! no longer descends from (history rewritten) still refuses with the reason;
+//! one that left the default branch, or a plan whose paths main changed, can
+//! never implement, so its workflow is abandoned and frees its approval slot
+//! (luuna-5971).
 mod hands_off_harness;
 mod support;
 
@@ -98,7 +101,7 @@ async fn a_queued_plan_implements_on_the_new_base_after_a_docs_commit_and_publis
 }
 
 #[tokio::test]
-async fn a_plan_whose_base_was_rewritten_out_of_history_still_refuses() {
+async fn a_plan_whose_base_was_rewritten_out_of_history_refuses_and_is_abandoned() {
     let harness = Harness::new().await;
     let repo = Repo::new();
     harness.register(repo.path(), vec![check(PASSING)]).await;
@@ -106,23 +109,24 @@ async fn a_plan_whose_base_was_rewritten_out_of_history_still_refuses() {
     let id = harness
         .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), false)
         .await;
-    // The approved base commit itself is rewritten on main: HEAD no longer
-    // descends from it. (A local branch keeps the registered root reachable,
-    // so the repository's identity still holds and the base gate decides.)
-    git(repo.path(), &["branch", "-q", "before-rewrite"]);
-    fs::write(repo.path().join("README.md"), "rewritten\n").unwrap();
+    let implement = || async {
+        harness
+            .request(
+                "POST",
+                &format!("/api/v1/runs/{id}/implement"),
+                Some(json!({"provider": "test", "model": "synthetic"})),
+            )
+            .await
+    };
+    // Another line of work is checked out: its HEAD does not descend from
+    // the base, but main still does, so the workflow waits for main.
+    git(repo.path(), &["checkout", "-q", "-b", "other"]);
+    fs::write(repo.path().join("README.md"), "other line of work\n").unwrap();
     git(
         repo.path(),
-        &["commit", "-q", "--amend", "-am", "rewritten history"],
+        &["commit", "-q", "--amend", "-am", "other line of work"],
     );
-    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), approved_base);
-    let (status, body) = harness
-        .request(
-            "POST",
-            &format!("/api/v1/runs/{id}/implement"),
-            Some(json!({"provider": "test", "model": "synthetic"})),
-        )
-        .await;
+    let (status, body) = implement().await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let reason = body["error"].as_str().unwrap();
     assert!(
@@ -130,11 +134,32 @@ async fn a_plan_whose_base_was_rewritten_out_of_history_still_refuses() {
         "{reason}"
     );
     assert_eq!(harness.run(&id).await["state"], "approved");
-    assert!(!harness
-        .events(&id)
-        .await
-        .iter()
-        .any(|e| e == "workflow.base_advanced"));
+    // The approved base commit itself is rewritten on main: main no longer
+    // descends from it. (A local branch keeps the registered root reachable,
+    // so the repository's identity still holds and the base gate decides.)
+    git(repo.path(), &["checkout", "-q", "main"]);
+    git(repo.path(), &["branch", "-q", "before-rewrite"]);
+    fs::write(repo.path().join("README.md"), "rewritten\n").unwrap();
+    git(
+        repo.path(),
+        &["commit", "-q", "--amend", "-am", "rewritten history"],
+    );
+    assert_ne!(git(repo.path(), &["rev-parse", "HEAD"]), approved_base);
+    let (status, body) = implement().await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let reason = body["error"].as_str().unwrap();
+    assert!(
+        reason.contains("is no longer on the default branch main") && reason.contains("plan again"),
+        "{reason}"
+    );
+    // It can never implement, so it is abandoned (luuna-5971).
+    assert_eq!(harness.run(&id).await["state"], "cancelled");
+    let events = harness.events(&id).await;
+    assert!(
+        events.iter().any(|e| e == "workflow.abandoned"),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|e| e == "workflow.base_advanced"));
 }
 
 #[tokio::test]
@@ -172,8 +197,15 @@ async fn a_queued_plan_whose_writer_paths_changed_on_main_refuses_with_the_paths
             && reason.contains("plan again"),
         "{reason}"
     );
-    // Nothing advanced and nothing started; the checkout is untouched.
-    assert_eq!(harness.run(&id).await["state"], "approved");
+    // Nothing advanced and nothing started; the checkout is untouched. The
+    // stale plan can never implement, so its workflow is abandoned and frees
+    // its approval slot (luuna-5971).
+    assert_eq!(harness.run(&id).await["state"], "cancelled");
+    assert!(harness
+        .events(&id)
+        .await
+        .iter()
+        .any(|e| e == "workflow.abandoned"));
     assert!(!harness
         .events(&id)
         .await
@@ -224,4 +256,108 @@ async fn a_hands_off_plan_stops_with_the_replan_reason_when_main_changed_its_wri
         .iter()
         .any(|e| e["type"] == "workflow.base_advanced"));
     harness.published(&a).await;
+}
+
+/// luuna-5971: approved workflows that can never implement held the project's
+/// approved-but-unstarted slots forever, so every new plan was deferred. A
+/// first implementation refused because the approved base left the default
+/// branch (a squash merge replaced it) abandons the workflow with an event,
+/// and the deferred approval waiting behind it goes through.
+#[tokio::test]
+async fn an_approved_plan_whose_base_left_main_is_abandoned_and_frees_its_slot() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(PASSING)]).await;
+    let confirmed = git(repo.path(), &["rev-parse", "HEAD"]);
+    // A local commit on main, not yet pushed, is the plans' base.
+    fs::create_dir_all(repo.path().join("docs")).unwrap();
+    fs::write(repo.path().join("docs/notes.md"), "local commit\n").unwrap();
+    git(repo.path(), &["add", "docs/notes.md"]);
+    git(repo.path(), &["commit", "-q", "-m", "docs: local commit"]);
+    // max_implementers 1: two approved, unstarted workflows fill the project.
+    let a = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), false)
+        .await;
+    let b = harness
+        .approve_hands_off("write_in_scope", json!({"max_attempts": 2}), false)
+        .await;
+    // The commit reaches main as a squash merge: local main follows it, and
+    // the plans' base is no longer on main (a branch keeps it reachable).
+    git(repo.path(), &["branch", "-q", "before-squash"]);
+    git(repo.path(), &["reset", "-q", "--hard", &confirmed]);
+    fs::create_dir_all(repo.path().join("docs")).unwrap();
+    fs::write(repo.path().join("docs/notes.md"), "local commit\n").unwrap();
+    git(repo.path(), &["add", "docs/notes.md"]);
+    git(
+        repo.path(),
+        &["commit", "-q", "-m", "docs: squash merge (#1)"],
+    );
+    // A new plan, on the new main, is deferred: both slots are held.
+    let (plan, c) = harness
+        .open_plan("write_in_scope", json!({"max_attempts": 2}))
+        .await;
+    let (status, body) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/plans/{}/approvals", plan["id"].as_str().unwrap()),
+            Some(
+                json!({"plan_revision": plan["revision"], "plan_hash": plan["hash"],
+                "approved_by": "developer"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("approval_capacity:"),
+        "{body}"
+    );
+    for id in [&a, &b] {
+        let (status, body) = harness
+            .request(
+                "POST",
+                &format!("/api/v1/runs/{id}/implement"),
+                Some(json!({"provider": "test", "model": "synthetic"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let reason = body["error"].as_str().unwrap();
+        assert!(
+            reason.contains("default branch main") && reason.contains("plan again"),
+            "{reason}"
+        );
+        assert_eq!(harness.run(id).await["state"], "cancelled");
+        let (_, events) = harness
+            .request("GET", &format!("/api/v1/runs/{id}/events"), None)
+            .await;
+        let abandoned = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "workflow.abandoned")
+            .unwrap_or_else(|| panic!("no workflow.abandoned event: {events}"));
+        assert!(
+            abandoned["payload"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("default branch main"),
+            "{abandoned}"
+        );
+    }
+    // The deferred approval is retried once a slot frees.
+    for _ in 0..400 {
+        if harness.run(&c).await["state"] == "approved" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let (_, events) = harness
+        .request("GET", &format!("/api/v1/runs/{c}/events"), None)
+        .await;
+    panic!(
+        "the deferred approval never went through: {} {events}",
+        harness.run(&c).await
+    );
 }

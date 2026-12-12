@@ -441,6 +441,91 @@ impl Store {
             .ok_or_else(|| StorageError::NotFound(run_id.into()))
     }
 
+    /// Abandon an approved workflow that never started and can never start
+    /// (luuna-5971), so it stops holding one of the project's
+    /// approved-but-unstarted slots (`max_approved_unstarted`) and the
+    /// approvals deferred behind it go through. `reason` is a permanent
+    /// refusal the runtime observed in git (the approved base left the
+    /// default branch, or the default branch changed the paths the plan
+    /// writes); without one, the workflow is abandoned only when its plan is
+    /// bound to a ticket revision or manifest that is no longer current. The
+    /// run becomes `cancelled` after a `workflow.abandoned` event carrying the
+    /// reason. A run that is not an approved workflow, or that has an attempt
+    /// or a `run.implementing` event, is left unchanged and `None` returned.
+    pub fn abandon_unstarted_workflow(
+        &mut self,
+        run_id: &str,
+        reason: Option<&str>,
+    ) -> Result<Option<RunRecord>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(run) = get_run(&tx, run_id)? else {
+            return Ok(None);
+        };
+        if run.state != RunState::Approved || run.metadata["kind"] != "workflow" {
+            return Ok(None);
+        }
+        let started: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE run_id=?1)
+             OR EXISTS(SELECT 1 FROM events WHERE run_id=?1 AND json_extract(envelope,'$.type')='run.implementing')",
+            [run_id],
+            |row| row.get(0),
+        )?;
+        if started {
+            return Ok(None);
+        }
+        let reason = match reason {
+            Some(reason) => reason.to_owned(),
+            None => {
+                let plan = validation::bound_plan(&tx, run_id)?;
+                let registered: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND removed_at IS NULL)",
+                    [&plan.project_id],
+                    |row| row.get(0),
+                )?;
+                if !registered {
+                    return Ok(None);
+                }
+                match writer::check_ticket_binding(&tx, &plan)
+                    .and_then(|()| writer::check_manifest_binding(&tx, &plan))
+                {
+                    Ok(()) => return Ok(None),
+                    Err(StorageError::Domain(DomainError::BaselineRequired(reason))) => reason,
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        append(
+            &tx,
+            run_id,
+            "workflow.abandoned",
+            serde_json::json!({
+                "reason": reason,
+                "next_step": "the workflow can never implement; plan the ticket again",
+            }),
+        )?;
+        transition(
+            &tx,
+            run_id,
+            run.revision,
+            RunState::Cancelled,
+            "run.cancelled",
+            serde_json::json!({
+                "reason": format!("abandoned while approved, before implementation: {reason}"),
+                "previous_state": run.state,
+                "abandoned": true,
+            }),
+        )?;
+        tx.commit()?;
+        project_log::mirror(
+            &mut self.connection,
+            self.data_dir.as_deref(),
+            &[run.project_id.as_str()],
+        );
+        self.get_run(run_id)
+    }
+
     /// Take a stopped workflow off the developer's attention list (ADR 0075).
     /// Only a run that waits on the developer (`failed`, `interrupted`,
     /// `paused`, `testing_blocked`) or one already `cancelled` can be

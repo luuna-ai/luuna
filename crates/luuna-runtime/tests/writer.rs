@@ -838,7 +838,15 @@ async fn stale_or_missing_approval_base_recipe_baseline_and_repository_are_refus
         body["error"].as_str().unwrap().contains("manifest"),
         "{body}"
     );
-    assert_eq!(harness.run(&second_run).await["state"], "approved");
+    // A plan bound to a manifest that is no longer current can never
+    // implement: its workflow is abandoned and frees its approval slot
+    // (luuna-5971).
+    assert_eq!(harness.run(&second_run).await["state"], "cancelled");
+    assert!(harness
+        .events(&second_run)
+        .await
+        .iter()
+        .any(|e| e["type"] == "workflow.abandoned"));
 
     // Re-plan against the new manifest, approve, baseline, then move HEAD off
     // the base's line of history (a developer commit on another branch): the
@@ -2866,14 +2874,20 @@ async fn editing_a_legacy_ticket_advances_its_revision_and_stales_the_earlier_pl
         json!(["intent", "acceptance_criteria"])
     );
     // The approval still binds plan r1 to ticket revision 1: implementing it is refused
-    // before any state changes, and the approved run is left for re-planning.
+    // before any work starts, and the workflow, which can never implement, is
+    // abandoned so it frees its approval slot (luuna-5971).
     let (status, refused) = harness.implement(&run_id).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     let reason = refused["error"].as_str().unwrap();
     assert!(reason.contains("revision 2"), "{reason}");
     assert!(reason.contains("plan was made for revision 1"), "{reason}");
     assert!(reason.contains("re-plan"), "{reason}");
-    assert_eq!(harness.run(&run_id).await["state"], "approved");
+    assert_eq!(harness.run(&run_id).await["state"], "cancelled");
+    assert!(harness
+        .events(&run_id)
+        .await
+        .iter()
+        .any(|e| e["type"] == "workflow.abandoned"));
     let (_, attempts) = harness
         .request("GET", &format!("/api/v1/runs/{run_id}/attempts"), None)
         .await;
