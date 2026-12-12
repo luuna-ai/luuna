@@ -2028,6 +2028,61 @@ async fn a_published_pull_request_that_conflicts_with_main_is_refreshed_onto_mai
 }
 
 #[tokio::test]
+async fn a_failed_refresh_writer_leaves_the_reapplied_tree_recorded_with_the_base_advance() {
+    // luuna-5d9d (Codex review): the refresh advances the base before its
+    // writer runs. When that writer fails before recording a candidate, the
+    // base advance keeps the re-applied tree and the candidate it came from,
+    // so a later repair of the same candidate restarts from that tree on the
+    // new base (`writer::pending_refresh_tree`) rather than from the old
+    // candidate commit, which would undo main's change.
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let (run_id, _ticket, candidate) = harness
+        .reviewed_with(repo.path(), "conflict_refresh_fails")
+        .await;
+    let hash = candidate["hash"].clone();
+    let first_commit = candidate["repository_commits"]["app"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = harness.publish(&run_id, &hash, "publish-fails").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let open = harness.publication_settled(&run_id).await;
+    assert_eq!(open["publication_state"], "pr_open", "{open}");
+    fs::write(repo.path().join("src/helper.py"), "HELPER = 1\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "another merge"]);
+    let new_base = git(repo.path(), &["rev-parse", "HEAD"]);
+    set_conflicting(&harness, true);
+    let (status, accepted) = harness.repair_publication(&run_id, &hash).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let settled = harness.settled(&run_id).await;
+    assert_eq!(settled["state"], "failed", "{settled}");
+    let events = harness.events(&run_id).await;
+    assert!(!events
+        .iter()
+        .skip_while(|e| e["type"] != "workflow.base_advanced")
+        .any(|e| e["type"] == "candidate.recorded"));
+    let advanced = events
+        .iter()
+        .find(|e| e["type"] == "workflow.base_advanced")
+        .unwrap_or_else(|| panic!("{:?}", event_types(&events)));
+    assert_eq!(advanced["payload"]["reason"], "publication_refresh");
+    assert_eq!(advanced["payload"]["to"], new_base.as_str());
+    assert_eq!(advanced["payload"]["candidate"], first_commit.as_str());
+    let tree = advanced["payload"]["tree"].as_str().unwrap();
+    // The recorded tree is main's tree with the candidate's change in it.
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{tree}:src/helper.py")]),
+        "HELPER = 1"
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{tree}:src/main.py")]),
+        "print('implemented by the synthetic writer')"
+    );
+}
+
+#[tokio::test]
 async fn a_conflict_that_does_not_merge_cleanly_is_recorded_and_refused_for_a_new_plan() {
     // luuna-5d9d: main changed the same lines as the candidate. No mechanical
     // refresh exists; the conflict is recorded with its paths, the candidate

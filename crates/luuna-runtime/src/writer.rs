@@ -1850,6 +1850,21 @@ async fn schedule_writer_with(
         .get(&task.repository_id)
         .cloned()
         .unwrap_or_default();
+    // A refresh whose writer failed before recording a replacement leaves
+    // the base advanced; a later repair of the same candidate restarts from
+    // the recorded re-applied tree, not from the candidate on its old base.
+    let pending_tree = if refresh.is_none() {
+        let previous_commit = previous_candidate
+            .as_ref()
+            .and_then(|candidate| candidate.repository_commits.get(&task.repository_id))
+            .cloned();
+        let store = state.store.lock().map_err(internal)?;
+        previous_commit.and_then(|commit| {
+            pending_refresh_tree(&store, &run.id, &task.repository_id, &base, &commit)
+        })
+    } else {
+        None
+    };
     let mut plan = plan;
     let advance = if let Some(refresh) = refresh
         .as_ref()
@@ -1872,6 +1887,10 @@ async fn schedule_writer_with(
             "from": refresh.from,
             "to": refresh.to,
             "reason": "publication_refresh",
+            // Kept so a repair retried after this writer failed restarts
+            // from the same re-applied tree (see `pending_refresh_tree`).
+            "tree": refresh.tree,
+            "candidate": refresh.candidate,
         }))
     } else if repair_hash.is_some() {
         let at_base =
@@ -2027,7 +2046,7 @@ async fn schedule_writer_with(
         model,
         previous_candidate,
         history_clean,
-        refreshed_tree: refresh.map(|r| r.tree),
+        refreshed_tree: refresh.map(|r| r.tree).or(pending_tree),
         repair_feedback: None,
         preparation_seconds: 0,
         component_resources,
@@ -2264,6 +2283,8 @@ pub(crate) struct Refresh {
     pub(crate) to: String,
     /// The tree of `to` with the candidate's change merged in.
     pub(crate) tree: String,
+    /// The published candidate commit that was re-applied.
+    pub(crate) candidate: String,
     /// The paths the commits from `from` to `to` change (Luuna's store left
     /// out), at most [`REFRESH_PATHS_SHOWN`] of them.
     pub(crate) changed_on_main: Vec<String>,
@@ -2400,9 +2421,33 @@ pub(crate) async fn refresh_onto_default_branch(
         from: base,
         to,
         tree,
+        candidate: candidate_commit.to_owned(),
         changed_count: changed.len(),
         changed_on_main: changed.into_iter().take(REFRESH_PATHS_SHOWN).collect(),
     }))
+}
+
+/// The re-applied tree of a publication refresh (luuna-5d9d) that has not
+/// produced a replacement candidate yet: the latest base advance for
+/// `repository_id` is a refresh onto `base` that re-applied
+/// `candidate_commit`, which is still the current candidate's commit.
+pub(crate) fn pending_refresh_tree(
+    store: &luuna_storage::Store,
+    run_id: &str,
+    repository_id: &str,
+    base: &str,
+    candidate_commit: &str,
+) -> Option<String> {
+    let events = store.events_after(run_id, 0).ok()?;
+    let latest = events.iter().rev().find(|e| {
+        e.event_type == BASE_ADVANCED_EVENT && e.payload["repository_id"] == repository_id
+    })?;
+    let payload = &latest.payload;
+    (payload["reason"] == "publication_refresh"
+        && payload["to"] == base
+        && payload["candidate"] == candidate_commit)
+        .then(|| payload["tree"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// Whether `base` is an ancestor of `head` in the developer's checkout.
@@ -4998,6 +5043,58 @@ fn formatter_checks(state: &AppState, job: &WriterJob) -> Vec<ManifestCheck> {
 
 #[cfg(test)]
 mod redaction_tests {
+    #[test]
+    fn a_pending_refresh_tree_is_the_latest_refresh_of_the_current_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = luuna_storage::Store::open(dir.path().join("luuna.db")).unwrap();
+        store.create_run("run-1", "fixture", json!({})).unwrap();
+        let refresh = |store: &mut luuna_storage::Store, to: &str, candidate: &str| {
+            store
+                .append_event(
+                    "run-1",
+                    BASE_ADVANCED_EVENT,
+                    json!({"repository_id": "app", "from": "a", "to": to,
+                        "reason": "publication_refresh", "tree": format!("tree-{to}"),
+                        "candidate": candidate}),
+                )
+                .unwrap();
+        };
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "app", "b", "c1"),
+            None
+        );
+        refresh(&mut store, "b", "c1");
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "app", "b", "c1").as_deref(),
+            Some("tree-b")
+        );
+        // A replacement candidate, another base or another repository: none.
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "app", "b", "c2"),
+            None
+        );
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "app", "x", "c1"),
+            None
+        );
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "lib", "b", "c1"),
+            None
+        );
+        // A later ordinary base advance supersedes the refresh.
+        store
+            .append_event(
+                "run-1",
+                BASE_ADVANCED_EVENT,
+                json!({"repository_id": "app", "from": "b", "to": "b"}),
+            )
+            .unwrap();
+        assert_eq!(
+            pending_refresh_tree(&store, "run-1", "app", "b", "c1"),
+            None
+        );
+    }
+
     use super::*;
     use luuna_secrets::{redact_pem_blocks, scrub_remaining};
 
