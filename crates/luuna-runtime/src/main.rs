@@ -56,6 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let default_store = settings.default_store;
     let store_auto_commit = settings.store_auto_commit;
     let writer_drain = settings.writer_drain;
+    let writers_per_repository = settings.writers_per_repository;
     // Opening the database (integrity check, migrations, recovery) can take
     // seconds; health answers `starting` meanwhile (luuna-2a39).
     let open = move || {
@@ -67,6 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_default_store(default_store)
             .with_store_auto_commit(store_auto_commit)
             .with_writer_drain(writer_drain)
+            .with_writers_per_repository(writers_per_repository)
             .with_agent_sandbox(true)
             .with_listen_port(port);
         eprintln!(

@@ -591,6 +591,14 @@ fn startup_settings_name_the_variable_and_its_expected_form() {
             .writer_drain,
         Duration::ZERO
     );
+    // luuna-553b: one writer per repository unless the setting allows more.
+    assert_eq!(settings.writers_per_repository, 1);
+    assert_eq!(
+        ServiceSettings::from_env(variables(&[token, ("LUUNA_WRITERS_PER_REPOSITORY", "3")]))
+            .unwrap()
+            .writers_per_repository,
+        3
+    );
     assert!(ServiceSettings::from_env(variables(&[token]))
         .unwrap()
         .runtime
@@ -611,6 +619,14 @@ fn startup_settings_name_the_variable_and_its_expected_form() {
         (
             vec![token, ("LUUNA_RUN_TIMEOUT_SECONDS", "0")],
             "LUUNA_RUN_TIMEOUT_SECONDS must be",
+        ),
+        (
+            vec![token, ("LUUNA_WRITERS_PER_REPOSITORY", "0")],
+            "LUUNA_WRITERS_PER_REPOSITORY must be a whole number from 1 to 4",
+        ),
+        (
+            vec![token, ("LUUNA_WRITERS_PER_REPOSITORY", "5")],
+            "LUUNA_WRITERS_PER_REPOSITORY must be a whole number from 1 to 4",
         ),
         (
             vec![token, ("LUUNA_WRITER_DRAIN_SECONDS", "10m")],

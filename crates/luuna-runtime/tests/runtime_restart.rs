@@ -151,6 +151,8 @@ async fn a_start_without_a_recorded_request_still_records_the_build_change() {
         latest["payload"]["writer_drain_seconds"].is_u64(),
         "{latest}"
     );
+    // And its writer limit, so `lu restart` keeps it (luuna-553b).
+    assert_eq!(latest["payload"]["writers_per_repository"], 1, "{latest}");
 }
 
 #[tokio::test]

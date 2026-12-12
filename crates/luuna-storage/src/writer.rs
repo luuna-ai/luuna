@@ -5,8 +5,9 @@
 //! intent. A plan workflow binds a
 //! run to one immutable plan revision that names the ticket revision, manifest
 //! hash and base commits it was planned against. A lease records Luuna's
-//! ownership of one detached worktree; at most one lease per repository is
-//! active, which is how a second writer is refused. Attempts count against the
+//! ownership of one detached worktree. Writers share a repository only up to
+//! `LUUNA_WRITERS_PER_REPOSITORY` (default 1) and only when their plans'
+//! writer paths do not overlap (luuna-553b). Attempts count against the
 //! plan's budget and are interrupted, never completed, by a restart.
 use crate::{
     append, append_project_event, now, transition, undecodable, Result, SkippedRecord,
@@ -638,10 +639,24 @@ impl Store {
             .map(Option::flatten)
     }
 
-    /// Record Luuna's ownership of a worktree. A second active lease on the same
-    /// repository is refused by the database, whatever the caller believed.
+    /// How many writers with disjoint writer paths may share a repository
+    /// (luuna-553b), clamped to 1..=[`MAX_WRITERS_PER_REPOSITORY`]; 1 keeps
+    /// one writer per repository.
+    pub fn set_writers_per_repository(&mut self, limit: u32) {
+        self.writers_per_repository = limit.clamp(1, MAX_WRITERS_PER_REPOSITORY);
+    }
+
+    pub fn writers_per_repository(&self) -> u32 {
+        self.writers_per_repository
+    }
+
+    /// Record Luuna's ownership of a worktree. A second active lease of the
+    /// same workflow on one repository is refused, and so is a lease another
+    /// workflow's writer slot rules out (the limit, or overlapping writer
+    /// paths), whatever the caller believed.
     pub fn acquire_worktree_lease(&mut self, lease: &WorktreeLease) -> Result<()> {
         lease.validate()?;
+        let limit = self.writers_per_repository;
         if lease.state != LeaseState::Active {
             return Err(StorageError::Invalid("a new lease must be active".into()));
         }
@@ -655,6 +670,41 @@ impl Store {
                 "run {} is {:?}, not implementing",
                 run.id, run.state
             )));
+        }
+        let own: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worktree_leases WHERE run_id=?1 AND project_id=?2 AND repository_id=?3 AND state='active')",
+            params![lease.run_id, lease.project_id, lease.repository_id],
+            |r| r.get(0),
+        )?;
+        if own {
+            return Err(StorageError::AlreadyExists(format!(
+                "repository {} already has an active worktree lease for workflow {}",
+                lease.repository_id, lease.run_id
+            )));
+        }
+        let plan: Option<String> = tx
+            .query_row(
+                "SELECT p.payload FROM runs r JOIN plan_revisions p ON p.id=r.plan_id AND p.revision=r.plan_revision WHERE r.id=?1",
+                [&run.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let plan = plan
+            .map(|payload| serde_json::from_str::<PlanRevision>(&payload))
+            .transpose()?;
+        let mine = plan
+            .as_ref()
+            .map(|plan| writer_paths(plan, &lease.repository_id))
+            .unwrap_or_default();
+        if let Some(refusal) = refusal_for_paths(
+            &tx,
+            &run.id,
+            &lease.project_id,
+            &lease.repository_id,
+            mine,
+            limit,
+        )? {
+            return Err(StorageError::AlreadyExists(refusal));
         }
         let inserted = tx.execute(
             "INSERT INTO worktree_leases(id,run_id,project_id,repository_id,path,base_commit,state,payload,created_at) VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?8)",
@@ -749,6 +799,25 @@ impl Store {
         )?;
         let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    /// Why a writer for `plan`, as workflow `run_id`, may not start now on its
+    /// repositories, or `None` when every one has a free writer slot for its
+    /// paths. The same rule the admitting transaction applies; callers use it
+    /// to refuse early, never instead of that transaction.
+    pub fn writer_slot_refusal(&self, run_id: &str, plan: &PlanRevision) -> Result<Option<String>> {
+        for repository_id in plan_repositories(plan) {
+            if let Some(refusal) = repository_refusal(
+                &self.connection,
+                run_id,
+                plan,
+                repository_id,
+                self.writers_per_repository,
+            )? {
+                return Ok(Some(refusal));
+            }
+        }
+        Ok(None)
     }
 
     /// Open the next attempt for a task; the plan's `max_attempts` is enforced here.
@@ -950,37 +1019,186 @@ fn plan_request_in(
     }))
 }
 
-/// One writer per repository, decided in the transaction that admits a writer
-/// (implementation or repair) before any state changes: a repository with an
-/// active lease, or with another workflow already admitted to implementation
-/// whose worker has not leased its worktree yet, is refused.
+/// How many writers may hold one repository at a time when their plans'
+/// writer paths do not overlap (luuna-553b). The service binary reads it from
+/// `LUUNA_WRITERS_PER_REPOSITORY`; the default, 1, is one writer per
+/// repository whatever the paths.
+pub const WRITERS_PER_REPOSITORY_VAR: &str = "LUUNA_WRITERS_PER_REPOSITORY";
+/// The highest writers-per-repository setting: the runtime's four active runs.
+pub const MAX_WRITERS_PER_REPOSITORY: u32 = 4;
+
+/// The paths a plan's writers may change in one repository: every task path
+/// of that repository's tasks. The scope guard and the post-session judgement
+/// keep a writer inside its task paths, so these bound what it can touch.
+pub fn writer_paths<'a>(plan: &'a PlanRevision, repository_id: &str) -> Vec<&'a str> {
+    plan.tasks
+        .iter()
+        .filter(|task| task.repository_id == repository_id)
+        .flat_map(|task| task.paths.iter().map(String::as_str))
+        .collect()
+}
+
+/// Whether two canonical writer paths can name the same file: equal, `.` (the
+/// whole repository) on either side, or one a directory prefix of the other.
+/// Compared without ASCII case, because macOS and Windows checkouts are
+/// case-insensitive; serializing two writers that only differ in case costs
+/// time, letting them run together could cost a candidate.
+pub fn writer_paths_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    let inside = |inner: &str, outer: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    a == b || a == "." || b == "." || inside(&a, &b) || inside(&b, &a)
+}
+
+/// The first path of `mine` that overlaps one of `theirs`, if any.
+fn first_overlap<'a>(mine: &[&'a str], theirs: &[&str]) -> Option<&'a str> {
+    mine.iter()
+        .copied()
+        .find(|m| theirs.iter().any(|t| writer_paths_overlap(m, t)))
+}
+
+/// The workflows other than `run_id` that hold a writer slot on a repository:
+/// an active worktree lease there, or admitted to implementation with the
+/// repository in their plan while their worker has not leased it yet. Each
+/// comes with its writer paths there; a workflow whose plan cannot be read
+/// counts as writing the whole repository.
+fn repository_writers(
+    connection: &Connection,
+    run_id: &str,
+    project_id: &str,
+    repository_id: &str,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let mut statement = connection.prepare(
+        "SELECT run_id FROM worktree_leases WHERE project_id=?1 AND repository_id=?2 AND state='active' AND run_id!=?3
+         UNION
+         SELECT r.id FROM runs r JOIN plan_revisions p ON p.id=r.plan_id AND p.revision=r.plan_revision
+         WHERE r.project_id=?1 AND r.id!=?3 AND r.state=?4
+         AND EXISTS(SELECT 1 FROM json_each(p.payload,'$.base_commits') WHERE key=?2)",
+    )?;
+    let ids = statement
+        .query_map(
+            params![
+                project_id,
+                repository_id,
+                run_id,
+                crate::state_json(RunState::Implementing)?
+            ],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut writers = Vec::with_capacity(ids.len());
+    for id in ids {
+        let payload: Option<String> = connection
+            .query_row(
+                "SELECT p.payload FROM runs r JOIN plan_revisions p ON p.id=r.plan_id AND p.revision=r.plan_revision WHERE r.id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let paths = payload
+            .and_then(|payload| serde_json::from_str::<PlanRevision>(&payload).ok())
+            .map(|plan| {
+                writer_paths(&plan, repository_id)
+                    .into_iter()
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|paths| !paths.is_empty())
+            .unwrap_or_else(|| vec![".".to_owned()]);
+        writers.push((id, paths));
+    }
+    writers.sort();
+    Ok(writers)
+}
+
+/// Why a writer for `plan` may not take `repository_id` now, or `None` when
+/// it may (luuna-553b): at most `limit` writers share a repository, and only
+/// when no two of them have overlapping writer paths, so shared files such as
+/// `Cargo.lock` or a crate's `lib.rs` serialize every plan that lists them.
+/// Every refusal names the active writer and keeps the words "one writer per
+/// repository", which clients and the hands-off driver read as a busy slot.
+fn repository_refusal(
+    connection: &Connection,
+    run_id: &str,
+    plan: &PlanRevision,
+    repository_id: &str,
+    limit: u32,
+) -> Result<Option<String>> {
+    refusal_for_paths(
+        connection,
+        run_id,
+        &plan.project_id,
+        repository_id,
+        writer_paths(plan, repository_id),
+        limit,
+    )
+}
+
+/// [`repository_refusal`] for writer paths `mine` (empty: the whole
+/// repository).
+fn refusal_for_paths(
+    connection: &Connection,
+    run_id: &str,
+    project_id: &str,
+    repository_id: &str,
+    mine: Vec<&str>,
+    limit: u32,
+) -> Result<Option<String>> {
+    let writers = repository_writers(connection, run_id, project_id, repository_id)?;
+    let Some((first, _)) = writers.first() else {
+        return Ok(None);
+    };
+    if limit <= 1 {
+        return Ok(Some(format!(
+            "repository {repository_id} already has an active writer (workflow {first}); one writer per repository"
+        )));
+    }
+    let mine = if mine.is_empty() { vec!["."] } else { mine };
+    for (other, theirs) in &writers {
+        let theirs: Vec<&str> = theirs.iter().map(String::as_str).collect();
+        if let Some(path) = first_overlap(&mine, &theirs) {
+            return Ok(Some(format!(
+                "repository {repository_id} already has an active writer (workflow {other}) whose paths overlap {path}; one writer per repository for overlapping paths"
+            )));
+        }
+    }
+    if writers.len() >= limit as usize {
+        let names: Vec<&str> = writers.iter().map(|(id, _)| id.as_str()).collect();
+        return Ok(Some(format!(
+            "repository {repository_id} already has an active writer (workflows {}; {limit} at most, {WRITERS_PER_REPOSITORY_VAR}); one writer per repository beyond that limit",
+            names.join(", ")
+        )));
+    }
+    Ok(None)
+}
+
+/// Every repository a plan binds or writes in, once each.
+fn plan_repositories(plan: &PlanRevision) -> std::collections::BTreeSet<&str> {
+    plan.base_commits
+        .keys()
+        .map(String::as_str)
+        .chain(plan.tasks.iter().map(|task| task.repository_id.as_str()))
+        .collect()
+}
+
+/// Writer slots, decided in the transaction that admits a writer
+/// (implementation or repair) before any state changes: a repository whose
+/// writers are at the limit, or one of whose writers has paths overlapping
+/// this plan's there, is refused (luuna-553b; one writer per repository at the
+/// default limit of 1). A workflow already admitted to implementation whose
+/// worker has not leased its worktree yet holds its slot too.
 pub(crate) fn require_repositories_free(
     tx: &Transaction<'_>,
     run_id: &str,
     plan: &PlanRevision,
+    limit: u32,
 ) -> Result<()> {
-    for repository_id in plan.base_commits.keys() {
-        let other: Option<String> = tx
-            .query_row(
-                "SELECT run_id FROM worktree_leases WHERE project_id=?1 AND repository_id=?2 AND state='active' AND run_id!=?3
-                 UNION ALL
-                 SELECT r.id FROM runs r JOIN plan_revisions p ON p.id=r.plan_id AND p.revision=r.plan_revision
-                 WHERE r.project_id=?1 AND r.id!=?3 AND r.state=?4
-                 AND EXISTS(SELECT 1 FROM json_each(p.payload,'$.base_commits') WHERE key=?2)
-                 LIMIT 1",
-                params![
-                    plan.project_id,
-                    repository_id,
-                    run_id,
-                    crate::state_json(RunState::Implementing)?
-                ],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(other) = other {
-            return Err(StorageError::AlreadyExists(format!(
-                "repository {repository_id} already has an active writer (workflow {other}); one writer per repository"
-            )));
+    for repository_id in plan_repositories(plan) {
+        if let Some(refusal) = repository_refusal(tx, run_id, plan, repository_id, limit)? {
+            return Err(StorageError::AlreadyExists(refusal));
         }
     }
     Ok(())
@@ -1161,6 +1379,7 @@ impl Store {
         environment_fingerprints: &BTreeMap<String, String>,
         resume_task: Option<&str>,
     ) -> Result<(crate::RunRecord, Vec<TaskRecord>)> {
+        let limit = self.writers_per_repository;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1232,7 +1451,7 @@ impl Store {
             }
             baselines.insert(repository_id.clone(), evidence.id.clone());
         }
-        require_repositories_free(&tx, run_id, &plan)?;
+        require_repositories_free(&tx, run_id, &plan, limit)?;
         let updated_at = now();
         let mut requeued = Vec::new();
         if existing.is_empty() {

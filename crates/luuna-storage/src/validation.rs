@@ -925,6 +925,7 @@ impl Store {
         hash: &str,
         environment_fingerprint: &str,
     ) -> Result<RunRecord> {
+        let limit = self.writers_per_repository;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -960,7 +961,7 @@ impl Store {
                 return invalid("repair baseline run has not completed");
             }
         }
-        crate::writer::require_repositories_free(&tx, run_id, &plan)?;
+        crate::writer::require_repositories_free(&tx, run_id, &plan, limit)?;
         transition(
             &tx,
             run_id,

@@ -461,6 +461,9 @@ pub struct RunningRuntime {
     pub data_dir: Option<std::path::PathBuf>,
     /// How long it waits for implementing writers before it stops.
     pub writer_drain: Option<Duration>,
+    /// How many writers with disjoint paths may share a repository
+    /// (luuna-553b); `None` for a runtime that does not record it.
+    pub writers_per_repository: Option<u32>,
 }
 
 /// Reads [`RunningRuntime`] from the runtime that answers now; empty when it
@@ -505,6 +508,11 @@ pub async fn running_runtime(vars: &BTreeMap<String, String>) -> RunningRuntime 
             .as_f64()
             .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
             .map(Duration::from_secs_f64),
+        writers_per_repository: payload
+            .get("writers_per_repository")
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && (1.0..=4.0).contains(n))
+            .map(|n| n as u32),
     }
 }
 
@@ -558,7 +566,10 @@ pub async fn complete_restart(
         None,
         &process_env,
         crate::cli::DEFAULT_URL,
-        Some(data_dir),
+        Some(Reopen {
+            data_dir,
+            writers_per_repository: running.writers_per_repository,
+        }),
     )
     .await?;
     let started = tokio::time::timeout(
@@ -1582,12 +1593,19 @@ pub async fn start_runtime(vars: &BTreeMap<String, String>) -> io::Result<Client
     start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL, None).await
 }
 
+/// What a restart carries over from the runtime it replaces (luuna-fe51,
+/// luuna-553b): its data folder and its writer limit, whatever the shell says.
+struct Reopen<'a> {
+    data_dir: &'a std::path::Path,
+    writers_per_repository: Option<u32>,
+}
+
 async fn start_runtime_with_path(
     vars: &BTreeMap<String, String>,
     path: Option<std::ffi::OsString>,
     env: &dyn Fn(&str) -> Option<String>,
     default_url: &str,
-    data_dir: Option<&std::path::Path>,
+    reopen: Option<Reopen<'_>>,
 ) -> io::Result<Client> {
     let value = |name: &str| {
         env(name)
@@ -1629,9 +1647,13 @@ async fn start_runtime_with_path(
     let mut command = Command::new(executable);
     let keychain = crate::credentials::system();
     command.envs(runtime_environment(vars, &process_env, keychain.as_deref()));
-    // A restart reopens the folder the stopped runtime used (luuna-fe51).
-    if let Some(data_dir) = data_dir {
-        command.env("LUUNA_DATA_DIR", data_dir);
+    // A restart reopens the folder the stopped runtime used (luuna-fe51),
+    // with the writer limit it ran with (luuna-553b).
+    if let Some(reopen) = &reopen {
+        command.env("LUUNA_DATA_DIR", reopen.data_dir);
+        if let Some(limit) = reopen.writers_per_repository {
+            command.env("LUUNA_WRITERS_PER_REPOSITORY", limit.to_string());
+        }
     }
     // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
     // launcher (ADR 0089); the saved settings keep the plain form.
