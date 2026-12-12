@@ -294,7 +294,15 @@ async fn main() -> std::process::ExitCode {
             let restart =
                 !init && !offline(&argv) && argv.first().map(String::as_str) == Some("restart");
             if init || restart || !vars.is_empty() {
-                let saved = restart.then(|| vars.clone());
+                // Before the stop: the folder the running runtime uses.
+                let saved = if restart {
+                    Some((
+                        vars.clone(),
+                        luuna_tui::setup::running_data_dir(&vars).await,
+                    ))
+                } else {
+                    None
+                };
                 let mut command = tokio::process::Command::new(std::env::current_exe()?);
                 command
                     .args(&argv)
@@ -303,8 +311,8 @@ async fn main() -> std::process::ExitCode {
                     command.env(name, value);
                 }
                 let status = command.status().await?;
-                if let Some(vars) = saved.filter(|_| status.success()) {
-                    luuna_tui::setup::complete_restart(&vars).await?;
+                if let Some((vars, data_dir)) = saved.filter(|_| status.success()) {
+                    luuna_tui::setup::complete_restart(&vars, data_dir.as_deref()).await?;
                 }
                 return Ok(Some(status));
             }

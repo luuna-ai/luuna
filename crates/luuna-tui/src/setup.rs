@@ -456,7 +456,39 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
 /// with the saved settings and says which build it runs. A runtime that is
 /// not stopping (the request was refused, or only help was printed) is left
 /// alone; so is one on another URL, which its own launcher starts again.
-pub async fn complete_restart(vars: &BTreeMap<String, String>) -> io::Result<()> {
+/// The data folder of the runtime that answers now, as its newest
+/// `runtime.started` record names it (luuna-fe51); read before `lu restart`
+/// stops it, so the replacement opens the same folder. `None` when the
+/// runtime does not answer or does not name an absolute folder.
+pub async fn running_data_dir(vars: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    let value = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| vars.get(name).cloned())
+    };
+    let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
+    let client = Client::new(&url, &value("LUUNA_API_TOKEN")?).ok()?;
+    let events = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get("/runtime/events", &Signal::never()),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let started = events
+        .items()
+        .iter()
+        .rev()
+        .find(|event| event.get("type").as_str() == Some("runtime.started"))?;
+    let folder = std::path::PathBuf::from(started.get("payload").get("data_dir").as_str()?);
+    folder.is_absolute().then_some(folder)
+}
+
+pub async fn complete_restart(
+    vars: &BTreeMap<String, String>,
+    data_dir: Option<&std::path::Path>,
+) -> io::Result<()> {
     let value = |name: &str| {
         std::env::var(name)
             .ok()
@@ -477,6 +509,12 @@ pub async fn complete_restart(vars: &BTreeMap<String, String>) -> io::Result<()>
     {
         return Ok(());
     }
+    let Some(data_dir) = data_dir else {
+        eprintln!(
+            "The runtime is stopping, but Luuna could not tell which data folder it uses; start it again the way it was started."
+        );
+        return Ok(());
+    };
     let drain = writer_drain(vars);
     wait_for_stop(&url, Duration::from_secs(20), drain + Duration::from_secs(30))
         .await
@@ -486,7 +524,14 @@ pub async fn complete_restart(vars: &BTreeMap<String, String>) -> io::Result<()>
             )
         })?;
     eprintln!("The runtime stopped; starting it again…");
-    let client = start_runtime(vars).await?;
+    let client = start_runtime_with_path(
+        vars,
+        None,
+        &process_env,
+        crate::cli::DEFAULT_URL,
+        Some(data_dir),
+    )
+    .await?;
     let started = tokio::time::timeout(
         Duration::from_secs(5),
         client.get("/runtime/events", &Signal::never()),
@@ -1505,7 +1550,7 @@ pub fn runtime_environment(
 /// The service token and URL of the local runtime, starting the installed
 /// runtime with the private settings when nothing answers on the URL.
 pub async fn start_runtime(vars: &BTreeMap<String, String>) -> io::Result<Client> {
-    start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL).await
+    start_runtime_with_path(vars, None, &process_env, crate::cli::DEFAULT_URL, None).await
 }
 
 async fn start_runtime_with_path(
@@ -1513,6 +1558,7 @@ async fn start_runtime_with_path(
     path: Option<std::ffi::OsString>,
     env: &dyn Fn(&str) -> Option<String>,
     default_url: &str,
+    data_dir: Option<&std::path::Path>,
 ) -> io::Result<Client> {
     let value = |name: &str| {
         env(name)
@@ -1554,6 +1600,10 @@ async fn start_runtime_with_path(
     let mut command = Command::new(executable);
     let keychain = crate::credentials::system();
     command.envs(runtime_environment(vars, &process_env, keychain.as_deref()));
+    // A restart reopens the folder the stopped runtime used (luuna-fe51).
+    if let Some(data_dir) = data_dir {
+        command.env("LUUNA_DATA_DIR", data_dir);
+    }
     // Luuna's own Pi with an OpenAI OAuth login runs through the OAuth
     // launcher (ADR 0089); the saved settings keep the plain form.
     if let Some(args) = owned_pi_launch(&process_env, vars, &private.join("tools"))? {
@@ -1781,7 +1831,7 @@ pub async fn desktop_connection_with(
             "The desktop starts only the default local runtime; unset LUUNA_URL",
         ));
     }
-    start_runtime_with_path(&vars, Some(desktop_search_path()), env, default_url).await?;
+    start_runtime_with_path(&vars, Some(desktop_search_path()), env, default_url, None).await?;
     // A token the running runtime rejects is never handed to the desktop
     // (ADR 0089); an unconfirmed check keeps the connection as before.
     if matches!(check_token(&url, &token).await, TokenCheck::Rejected) {

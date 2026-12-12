@@ -143,6 +143,10 @@ async fn a_start_without_a_recorded_request_still_records_the_build_change() {
     assert_eq!(latest["payload"]["build_identity"], build.as_str());
     assert_eq!(latest["payload"]["previous_build_identity"], build.as_str());
     assert_eq!(latest["payload"]["build_changed"], false);
+    // Each start names its data folder, so `lu restart` can reopen it.
+    let folder = latest["payload"]["data_dir"].as_str().unwrap_or_default();
+    assert!(std::path::Path::new(folder).is_absolute(), "{latest}");
+    assert_eq!(starts[0]["payload"]["data_dir"], folder);
 }
 
 #[tokio::test]

@@ -136,6 +136,9 @@ pub(crate) fn record_start(state: &AppState) {
         "build_identity": build,
         "pid": std::process::id(),
         "restart_of": null,
+        // Where this runtime keeps its data, so `lu restart` starts the next
+        // one on the same folder whatever directory it is run from.
+        "data_dir": data_dir.display().to_string(),
     });
     // The newest request with no start after it is the restart this start
     // completes; a start after an unrecorded stop names the previous build.
