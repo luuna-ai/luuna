@@ -1,5 +1,5 @@
-//! Ticket status, closing and reopening through Missions, and reconciling every ticket of a
-//! project (ADR 0082). Native Missions on disposable private stores: no Bun, no network, no
+//! Ticket status, closing and reopening through Missions, reconciling every ticket of a
+//! project (ADR 0082), and reconciling before work and restoring an intent envelope (luuna-31d3). Native Missions on disposable private stores: no Bun, no network, no
 //! developer checkout, synthetic records only.
 use super::*;
 use crate::RuntimeConfig;
@@ -732,4 +732,160 @@ async fn the_routes_close_reopen_and_reconcile_every_ticket() {
 #[test]
 fn a_close_is_a_store_write() {
     assert!(crate::stores::WRITES.contains(&"close"));
+}
+
+/// luuna-31d3: work reconciles an outside edit first instead of refusing it after it ran.
+#[tokio::test]
+async fn work_reconciles_an_outside_edit_first_and_refuses_a_closed_ticket_before_running() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    // Nothing changed: the ticket stays at its revision.
+    assert_eq!(
+        reconcile_before_work(&state, &ticket).await.unwrap(),
+        ticket
+    );
+    run(&state, &["update", &issue, "--status=in_progress"]).await;
+    assert_eq!(
+        ensure_current(&state, &ticket).await.unwrap_err().0,
+        StatusCode::CONFLICT,
+        "the outside edit is what work used to refuse"
+    );
+    let current = reconcile_before_work(&state, &ticket).await.unwrap();
+    assert_eq!(current.revision, 2);
+    assert!(current.same_content(&ticket));
+    assert_eq!(stored(&state, &ticket.id), current);
+    ensure_current(&state, &current).await.unwrap();
+    run(
+        &state,
+        &["update", &issue, "--title=Fixture renamed outside"],
+    )
+    .await;
+    let renamed = reconcile_before_work(&state, &current).await.unwrap();
+    assert_eq!(
+        (renamed.revision, renamed.title.as_str()),
+        (3, "Fixture renamed outside")
+    );
+    run(&state, &["update", &issue, "--status=closed"]).await;
+    let ApiError(status, reason) = reconcile_before_work(&state, &renamed).await.unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT, "{reason}");
+    assert!(reason.contains("closed"), "{reason}");
+}
+
+/// luuna-31d3: an invalid envelope names its repair, and the repair restores it.
+#[tokio::test]
+async fn a_rewritten_description_is_restored_as_the_tickets_envelope() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(
+        &state,
+        &[
+            "update",
+            &issue,
+            "--description=Print the greeting in French.",
+        ],
+    )
+    .await;
+    let ApiError(status, reason) = reconcile(&state, &ticket, 1).await.unwrap_err();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        reason.contains("lu tickets reconcile ticket-a --restore-envelope"),
+        "{reason}"
+    );
+    let ApiError(status, _) = restore_envelope(&state, &ticket, 2).await.unwrap_err();
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a stale revision writes nothing"
+    );
+    let restored = restore_envelope(&state, &ticket, 1).await.unwrap();
+    assert_eq!(restored.revision, 2);
+    assert_eq!(restored.intent, "Print the greeting in French.");
+    assert_eq!(restored.acceptance_criteria, ticket.acceptance_criteria);
+    assert_eq!(restored.repository_ids, ticket.repository_ids);
+    let envelope: Value =
+        serde_json::from_str(show(&state, &issue).await["description"].as_str().unwrap()).unwrap();
+    assert_eq!(envelope["ticket_id"], "ticket-a");
+    assert_eq!(envelope["intent"], "Print the greeting in French.");
+    ensure_current(&state, &restored).await.unwrap();
+    // A valid envelope is left alone: the repair only reconciles.
+    let bytes = issues_file(&state);
+    assert_eq!(
+        restore_envelope(&state, &restored, 2).await.unwrap(),
+        restored
+    );
+    assert_eq!(issues_file(&state), bytes);
+}
+
+#[tokio::test]
+async fn a_damaged_envelope_is_rewritten_from_the_last_projection() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(
+        &state,
+        &[
+            "update",
+            &issue,
+            r#"--description={"luuna_ticket_schema":1,"ticket_id":"ticket-a"}"#,
+        ],
+    )
+    .await;
+    let restored = restore_envelope(&state, &ticket, 1).await.unwrap();
+    assert_eq!(restored.revision, 2);
+    assert!(restored.same_content(&ticket), "{restored:?}");
+}
+
+#[tokio::test]
+async fn an_envelope_of_another_ticket_is_never_overwritten() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let foreign = json!({"luuna_ticket_schema": 1, "ticket_id": "ticket-b", "project_id": PROJECT,
+        "intent": "Another ticket", "acceptance_criteria": ["x"], "repository_ids": ["app"]});
+    run(
+        &state,
+        &["update", &issue, &format!("--description={foreign}")],
+    )
+    .await;
+    let bytes = issues_file(&state);
+    let ApiError(status, reason) = restore_envelope(&state, &ticket, 1).await.unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT, "{reason}");
+    assert!(reason.contains("bound elsewhere"), "{reason}");
+    assert_eq!(issues_file(&state), bytes);
+    assert_eq!(stored(&state, "ticket-a").revision, 1);
+}
+
+#[tokio::test]
+async fn the_reconcile_route_restores_an_envelope_when_asked() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    run(&state, &["update", &issue, "--description=Plain words."]).await;
+    let (status, refused) = send(
+        &state,
+        "POST",
+        "/api/v1/tickets/ticket-a/reconcile",
+        Some(json!({"expected_revision": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let (status, restored) = send(
+        &state,
+        "POST",
+        "/api/v1/tickets/ticket-a/reconcile",
+        Some(json!({"expected_revision": 1, "restore_envelope": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(
+        (restored["revision"].clone(), restored["intent"].clone()),
+        (json!(2), json!("Plain words."))
+    );
 }

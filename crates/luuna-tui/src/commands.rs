@@ -1932,12 +1932,18 @@ pub async fn run(
             {
                 return Err(Failure::error("Invalid ticket revision."));
             }
+            // luuna-31d3: rewrite a description that is no longer the
+            // ticket's envelope first; only sent when asked.
+            let body = if input.truthy("restore-envelope") {
+                obj![
+                    ("expected_revision", revision),
+                    ("restore_envelope", J::Bool(true))
+                ]
+            } else {
+                obj![("expected_revision", revision)]
+            };
             client
-                .post(
-                    &format!("/tickets/{}/reconcile", e(0)),
-                    Some(&obj![("expected_revision", revision)]),
-                    s,
-                )
+                .post(&format!("/tickets/{}/reconcile", e(0)), Some(&body), s)
                 .await
         }
         "tickets.close" | "tickets.reopen" => {

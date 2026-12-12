@@ -1836,6 +1836,10 @@
       "flags": {
         "revision": {
           "description": "the ticket revision this client read (read from the ticket when omitted)"
+        },
+        "restore-envelope": {
+          "boolean": true,
+          "description": "first rewrite the Missions description as the ticket's Luuna intent envelope when it is no longer one; a plain-text description becomes the intent"
         }
       },
       "example": {

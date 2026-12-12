@@ -309,7 +309,9 @@ async fn remove_worktrees(
 }
 
 /// `POST /api/v1/tickets/{id}/scouting`: start a scouting run. Every
-/// refusal happens before any state changes.
+/// refusal happens before any run state is made; the only change before one
+/// is reconciling a ticket whose Missions record changed outside Luuna, which
+/// `lu tickets reconcile` would make anyway (luuna-31d3).
 pub async fn start(
     State(state): State<AppState>,
     Path(ticket_id): Path<String>,
@@ -405,6 +407,14 @@ pub async fn start(
         let document = current(&state, existing.clone());
         return Ok((StatusCode::OK, Json(document.view())));
     }
+    // A Missions record edited outside Luuna is reconciled before any scout
+    // runs, so the scouting binds the revision its plan is checked against;
+    // a closed, blocked or unreadable ticket is refused here instead of after
+    // the scouts were spent (luuna-31d3).
+    let ticket = {
+        let _components = state.component_locks.lock().await;
+        crate::missions::reconcile_before_work(&state, &ticket).await?
+    };
     // The ticket's category sizes a new run (ADR 0109).
     let category = ticket.category();
     if category == luuna_domain::TicketCategory::NoCode {
@@ -1197,7 +1207,15 @@ fn baseline_seconds(started: &str, finished: &str) -> u64 {
 
 /// Open the ticket's next plan revision from the valid results, refusing
 /// with `conflict` if the ticket moved, then offer it to the standing policy.
-async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domain::Ticket) {
+async fn propose(state: &AppState, document: &mut Document, scouted: &luuna_domain::Ticket) {
+    let ticket = match rebind(state, document, scouted).await {
+        Ok(ticket) => ticket,
+        Err((outcome, reason)) => {
+            settle(state, document, outcome, Some(reason));
+            return;
+        }
+    };
+    let ticket = &ticket;
     let moved = |state: &AppState, document: &Document| -> Option<u64> {
         let revision = state
             .store
@@ -1315,6 +1333,57 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         _ => {}
     }
     settle(state, document, "settled", None);
+}
+
+/// The ticket a finished scouting plans for (luuna-31d3). A Missions record
+/// edited outside Luuna while the scouts ran is reconciled first; when the
+/// ticket then holds the content that was scouted (a status, blocker or
+/// bookkeeping change, or a reconcile that only moved the revision), the run
+/// binds the new revision instead of wasting the scouts, and records
+/// `scouting.ticket_rebound`. A changed title, intent, criteria, repositories,
+/// type, priority or labels is left for the existing conflict.
+async fn rebind(
+    state: &AppState,
+    document: &mut Document,
+    scouted: &luuna_domain::Ticket,
+) -> Result<luuna_domain::Ticket, (&'static str, String)> {
+    let stored = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get_ticket(&document.ticket_id).ok().flatten());
+    let Some(stored) = stored else {
+        return Ok(scouted.clone());
+    };
+    let current = {
+        let _components = state.component_locks.lock().await;
+        crate::missions::reconcile_before_work(state, &stored).await
+    }
+    .map_err(|ApiError(status, message)| {
+        let reason = format!(
+            "ticket {} could not be brought up to its source after scouting: {message}",
+            document.ticket_id
+        );
+        if status == StatusCode::CONFLICT {
+            ("conflict", format!("conflict: {reason}"))
+        } else {
+            ("failed", reason)
+        }
+    })?;
+    if current.revision == document.ticket_revision || !current.same_content(scouted) {
+        return Ok(scouted.clone());
+    }
+    let rebound = json!({
+        "scouting_id": document.id,
+        "ticket_id": document.ticket_id,
+        "from_revision": document.ticket_revision,
+        "to_revision": current.revision,
+        "reason": "the ticket's source changed while scouting without changing what was scouted",
+    });
+    let _ = state.event(&document.id, "scouting.ticket_rebound", rebound);
+    document.ticket_revision = current.revision;
+    persist(state, document);
+    Ok(current)
 }
 
 /// Offer the plan to the project's standing approval policy

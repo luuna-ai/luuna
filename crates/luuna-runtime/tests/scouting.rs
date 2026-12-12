@@ -23,6 +23,13 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::open(false)
+    }
+    /// A runtime that can enable the project's Missions store (luuna-31d3).
+    fn with_components() -> Self {
+        Self::open(true)
+    }
+    fn open(components: bool) -> Self {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/pi-rpc/mock_pi.py")
             .canonicalize()
@@ -39,8 +46,12 @@ impl Harness {
             token: TOKEN.into(),
             max_run_seconds: 10,
         })
-        .unwrap()
-        .without_components();
+        .unwrap();
+        let state = if components {
+            state
+        } else {
+            state.without_components()
+        };
         Self {
             app: router(state.clone()),
             state,
@@ -117,6 +128,29 @@ impl Harness {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{ticket}");
         ticket
+    }
+    /// `ready` with the project's Missions store enabled: the ticket's
+    /// store workspace and its issue id, for edits made outside Luuna.
+    async fn ready_in_missions(&self, repo: &Path) -> (Value, PathBuf, String) {
+        let ticket = self.ready(repo).await;
+        let (status, view) = self
+            .request("POST", "/api/v1/projects/fixture/components", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        let (status, source) = self
+            .request(
+                "GET",
+                &format!("/api/v1/tickets/{}/source", ticket["id"].as_str().unwrap()),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{source}");
+        assert_eq!(source["reconciliation_required"], false, "{source}");
+        (
+            ticket,
+            PathBuf::from(source["workspace"].as_str().unwrap()),
+            source["source_id"].as_str().unwrap().to_owned(),
+        )
     }
     async fn start(&self, ticket: &str, body: Value) -> (StatusCode, Value) {
         let mut body = body;
@@ -799,4 +833,133 @@ async fn a_retry_replays_its_run_after_the_category_changes() {
         .start(&ticket_id, json!({"key": "retry", "scouts": 1}))
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+}
+
+/// Edit a Missions issue as a person or another tool would, outside Luuna.
+async fn edit_outside(workspace: &Path, issue: &str, change: &str) {
+    luuna_components::Components::discover()
+        .expect("the component toolchain")
+        .call(
+            "missions",
+            workspace,
+            &["update".into(), issue.into(), change.into()],
+        )
+        .await
+        .unwrap();
+}
+
+async fn plan_revisions(harness: &Harness, ticket: &str) -> Vec<u64> {
+    let (status, plans) = harness
+        .request("GET", &format!("/api/v1/tickets/{ticket}/plans"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plans}");
+    plans
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|plan| plan["ticket_revision"].as_u64().unwrap())
+        .collect()
+}
+
+/// luuna-31d3: a ticket edited outside Luuna is reconciled when its scouting
+/// starts, so the plan binds the edited revision instead of being refused.
+#[tokio::test]
+async fn an_outside_edit_is_reconciled_before_any_scout_runs() {
+    let harness = Harness::with_components();
+    let repo = tempfile::tempdir().unwrap();
+    let (ticket, workspace, issue) = harness.ready_in_missions(repo.path()).await;
+    let ticket_id = ticket["id"].as_str().unwrap();
+    edit_outside(&workspace, &issue, "--title=Greet the user warmly").await;
+    let (status, view) = harness
+        .start(ticket_id, json!({"key": "outside", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    assert_eq!(view["ticket_revision"], 2, "{view}");
+    let view = harness.settled(view["id"].as_str().unwrap()).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert_eq!(plan_revisions(&harness, ticket_id).await, vec![2]);
+    let (_, current) = harness
+        .request("GET", &format!("/api/v1/tickets/{ticket_id}"), None)
+        .await;
+    assert_eq!(current["title"], "Greet the user warmly", "{current}");
+}
+
+/// luuna-31d3: a ticket closed outside Luuna is refused before any scout runs.
+#[tokio::test]
+async fn a_ticket_closed_outside_is_refused_before_any_scout_runs() {
+    let harness = Harness::with_components();
+    let repo = tempfile::tempdir().unwrap();
+    let (ticket, workspace, issue) = harness.ready_in_missions(repo.path()).await;
+    let ticket_id = ticket["id"].as_str().unwrap();
+    edit_outside(&workspace, &issue, "--status=closed").await;
+    let before = worktrees(repo.path());
+    let (status, refusal) = harness
+        .start(ticket_id, json!({"key": "closed", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert!(refusal.to_string().contains("closed"), "{refusal}");
+    assert_eq!(worktrees(repo.path()), before, "no scout worktree was made");
+    // The refusal kept nothing: the same key starts once the ticket reopens.
+    edit_outside(&workspace, &issue, "--status=open").await;
+    let (status, view) = harness
+        .start(ticket_id, json!({"key": "closed", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    harness.settled(view["id"].as_str().unwrap()).await;
+}
+
+/// luuna-31d3: an outside edit that leaves what was scouted unchanged, made
+/// while the scouts run, never wastes the finished scouting.
+#[tokio::test]
+async fn an_outside_status_change_during_scouting_keeps_the_plan() {
+    let harness = Harness::with_components();
+    let repo = tempfile::tempdir().unwrap();
+    let (ticket, workspace, issue) = harness.ready_in_missions(repo.path()).await;
+    scenarios(repo.path(), json!({"*": "scout_hold_1.5"}));
+    let ticket_id = ticket["id"].as_str().unwrap();
+    let (status, view) = harness
+        .start(ticket_id, json!({"key": "during", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    assert_eq!(view["ticket_revision"], 1, "{view}");
+    let id = view["id"].as_str().unwrap().to_owned();
+    harness.wait_for_event(&id, "scout.started").await;
+    edit_outside(&workspace, &issue, "--status=in_progress").await;
+    let view = harness.settled(&id).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert_eq!(view["ticket_revision"], 2, "{view}");
+    assert_eq!(plan_revisions(&harness, ticket_id).await, vec![2]);
+    let events = harness.events(&id).await;
+    let rebound = of_type(&events, "scouting.ticket_rebound");
+    assert_eq!(rebound.len(), 1, "{events:?}");
+    assert_eq!(
+        (
+            rebound[0]["payload"]["from_revision"].clone(),
+            rebound[0]["payload"]["to_revision"].clone()
+        ),
+        (json!(1), json!(2)),
+        "{rebound:?}"
+    );
+}
+
+/// An outside edit to what was scouted is still a conflict: the plan would
+/// describe a ticket that no longer exists.
+#[tokio::test]
+async fn an_outside_intent_edit_during_scouting_is_a_conflict() {
+    let harness = Harness::with_components();
+    let repo = tempfile::tempdir().unwrap();
+    let (ticket, workspace, issue) = harness.ready_in_missions(repo.path()).await;
+    scenarios(repo.path(), json!({"*": "scout_hold_1.5"}));
+    let ticket_id = ticket["id"].as_str().unwrap();
+    let (status, view) = harness
+        .start(ticket_id, json!({"key": "during", "scouts": 1}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let id = view["id"].as_str().unwrap().to_owned();
+    harness.wait_for_event(&id, "scout.started").await;
+    edit_outside(&workspace, &issue, "--title=Greet someone else").await;
+    let view = harness.settled(&id).await;
+    assert_eq!(view["state"], "conflict", "{view}");
+    assert!(view["error"].as_str().unwrap().contains("moved"), "{view}");
+    assert!(plan_revisions(&harness, ticket_id).await.is_empty());
 }
