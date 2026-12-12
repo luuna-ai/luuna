@@ -665,15 +665,33 @@ async fn follow(
                     .find(|e| *e == "workflow.hands_off" || *e == "workflow.hands_off_stopped")
                     .is_some_and(|e| e == "workflow.hands_off_stopped")
             {
-                failed(
-                    state,
-                    project,
-                    &ticket,
-                    &format!(
-                        "workflow {run_id} stopped before a pull request: {}",
-                        stop_reason(state, run_id)
+                let spent = state.store.lock().ok().and_then(|store| {
+                    let run = store.get_run(run_id).ok()??;
+                    budget_spent(&store, &run)
+                });
+                match spent {
+                    // luuna-020e: the plan's budget is spent, so no repair
+                    // can follow; start_new scouts the ticket again with
+                    // what failed. It is still a failed cycle.
+                    Some(spent) => record(
+                        state,
+                        project,
+                        "autonomy.cycle_failed",
+                        json!({"ticket": ticket, "run": run_id, "budget_spent": true,
+                        "reason": format!(
+                            "workflow {run_id} spent its budget before a pull request: {spent}; the ticket is scouted again with its failing checks and review findings"
+                        )}),
                     ),
-                );
+                    None => failed(
+                        state,
+                        project,
+                        &ticket,
+                        &format!(
+                            "workflow {run_id} stopped before a pull request: {}",
+                            stop_reason(state, run_id)
+                        ),
+                    ),
+                }
             }
         }
     }
@@ -1101,8 +1119,10 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
             .await;
             continue;
         }
+        let spent = spent_workflow(state, &ticket);
         let request: crate::scout_session::StartScouting = match serde_json::from_value(json!({
             "key": format!("steward-{}-{}", ticket.id, track.attempts + 1),
+            "previous_workflow": spent.as_ref().map(|(run, _)| run),
             "provider": state.config.provider,
             "model": state.config.model,
             // The scouting budget becomes the plan's workflow budget. The
@@ -1123,13 +1143,20 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
         {
             Ok((_, Json(view))) => {
                 in_flight += 1;
+                let reason = match &spent {
+                    Some((run, why)) => format!(
+                        "workflow {run} spent its budget ({why}); the ticket is scouted again with its failing checks and review findings"
+                    ),
+                    None => "the ticket has no current plan".into(),
+                };
                 record(
                     state,
                     project,
                     "autonomy.scouting_started",
                     json!({"ticket": ticket.id, "scouting": view["id"], "cycle": track.cycles + 1,
                         "category": ticket.category().as_str(),
-                        "reason": "the ticket has no current plan"}),
+                        "previous_workflow": spent.as_ref().map(|(run, _)| run),
+                        "reason": reason}),
                 );
             }
             Err(ApiError(status, error)) => {
@@ -1183,7 +1210,53 @@ fn has_current_work(state: &AppState, ticket: &Ticket, track: &Track) -> bool {
             && !store
                 .events_after(&run.id, 0)
                 .is_ok_and(|events| stopped_for_replan(&events))
+            // Nor is a hands-off workflow that spent its budget (luuna-020e):
+            // nothing can repair it, so it would sit paused forever.
+            && !(hands_off(&store, &run.id) && budget_spent(&store, run).is_some())
     })
+}
+
+/// The newest hands-off workflow of the ticket's current plan that spent its
+/// budget, and why it stopped (luuna-020e).
+fn spent_workflow(state: &AppState, ticket: &Ticket) -> Option<(String, String)> {
+    let store = state.store.lock().ok()?;
+    let plans = store.plans_for_ticket(&ticket.id).ok()?;
+    let plan = plans.iter().max_by_key(|p| p.revision)?;
+    store.runs().ok()?.into_iter().find_map(|run| {
+        (run.metadata["kind"] == "workflow"
+            && run.metadata["plan_id"] == plan.id.as_str()
+            && hands_off(&store, &run.id))
+        .then(|| budget_spent(&store, &run))
+        .flatten()
+        .map(|why| (run.id, why))
+    })
+}
+
+/// Whether the workflow was ever approved, or resumed, hands-off.
+fn hands_off(store: &luuna_storage::Store, run_id: &str) -> bool {
+    store
+        .events_after(run_id, 0)
+        .is_ok_and(|events| events.iter().any(|e| e.event_type == "workflow.hands_off"))
+}
+
+/// Why a stopped workflow can never be repaired because its plan's budget is
+/// spent: repairs, attempts, time or cost (luuna-020e). The repair gate says
+/// so with a budget error; any other refusal (a stale binding, a busy slot)
+/// is not a spent budget. Returns the stopped candidate's own reason.
+fn budget_spent(store: &luuna_storage::Store, run: &luuna_storage::RunRecord) -> Option<String> {
+    if !matches!(
+        run.state,
+        RunState::Paused | RunState::Failed | RunState::TestingBlocked
+    ) {
+        return None;
+    }
+    let candidate = store.current_candidate(&run.id).ok()??;
+    match store.can_candidate_repair(&run.id, &candidate.candidate.hash) {
+        Err(luuna_storage::StorageError::Domain(
+            error @ luuna_domain::DomainError::BudgetExceeded(_),
+        )) => Some(candidate.reason.unwrap_or_else(|| error.to_string())),
+        _ => None,
+    }
 }
 
 /// Whether a workflow's hands-off driver last stopped because the default
@@ -1293,6 +1366,18 @@ async fn nudge(state: &AppState, project: &str, memory: &mut Memory) {
             if recorded.is_none() {
                 eprintln!("luuna-runtime: steward could not abandon {}", run.id);
             }
+            continue;
+        }
+        // A spent budget refuses every repair (luuna-020e): retrying it each
+        // tick only fills the event log and holds back the paused runs behind
+        // it. A hands-off one is scouted again by start_new.
+        if state
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| budget_spent(&store, run))
+            .is_some()
+        {
             continue;
         }
         let Some(hash) = candidate_hash(state, &run.id) else {
