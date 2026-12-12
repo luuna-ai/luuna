@@ -35,6 +35,27 @@ impl Store {
         latest(&self.connection, project_id)
     }
 
+    /// The newest revision of the project's policy with content hash `hash`:
+    /// the policy an approval names, even after a person changed or cleared
+    /// it (every revision is kept).
+    pub fn approval_policy_with_hash(
+        &self,
+        project_id: &str,
+        hash: &str,
+    ) -> Result<Option<ApprovalPolicyRecord>> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM approval_policies WHERE project_id=?1 AND hash=?2 ORDER BY revision DESC LIMIT 1",
+                params![project_id, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|p| serde_json::from_str(&p).map_err(Into::into))
+            .transpose()
+    }
+
     /// Record the next revision when `expected_revision` is the current one
     /// (0 when none). `policy: None` clears it. The acknowledgement must be a
     /// person's name, never an agent's or a policy's.

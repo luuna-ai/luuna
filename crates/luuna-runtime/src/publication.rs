@@ -152,6 +152,9 @@ struct Prepared {
     ticket: luuna_domain::Ticket,
     /// The plan revision the workflow's approval still authorizes.
     plan: PlanRevision,
+    /// The standing approval policy revision that approved the plan, when a
+    /// policy (not a person) approved it.
+    standing: Option<luuna_domain::ApprovalPolicy>,
     project_id: String,
     repositories: BTreeMap<String, RepositoryPublication>,
     /// The registered developer checkout and, when it still exists, the
@@ -287,6 +290,10 @@ fn prepare(state: &AppState, id: &str, expected_hash: &str) -> Result<Prepared, 
         )),
         other => internal(other),
     })?;
+    // A plan the standing approval policy approved was judged on what its
+    // writer paths name, not on every file its folders hold (luuna-15d2), so
+    // the pre-push check holds its candidate to that exact policy revision.
+    let standing = standing_policy(&store, id, &run.project_id)?;
     // The pre-push scan and the published range start at the base the
     // candidate was actually built on (ADR 0105 amendment, base follows main).
     let plan = crate::writer::effective_plan(&store, id, plan);
@@ -365,10 +372,41 @@ fn prepare(state: &AppState, id: &str, expected_hash: &str) -> Result<Prepared, 
         evidence,
         ticket,
         plan,
+        standing,
         project_id: run.project_id,
         repositories,
         checkouts,
     })
+}
+
+/// The policy revision a policy approval of the run's plan names; `None`
+/// for a person's approval. Fails closed when that revision is not on record.
+fn standing_policy(
+    store: &luuna_storage::Store,
+    id: &str,
+    project_id: &str,
+) -> Result<Option<luuna_domain::ApprovalPolicy>, ApiError> {
+    let approval = store.workflow_approval(id).map_err(|error| {
+        conflict(format!(
+            "publication is not authorized: the approval could not be read ({error}); create the next plan revision before publishing"
+        ))
+    })?;
+    if approval.approver_kind != Some(luuna_domain::ApproverKind::Policy) {
+        return Ok(None);
+    }
+    let missing = || {
+        conflict(format!(
+            "the standing approval policy that approved this plan ({}) is not on record, so the pre-push check cannot hold the candidate to it; a person approves the next plan revision",
+            approval.approved_by
+        ))
+    };
+    let hash = approval.policy_hash.as_deref().ok_or_else(missing)?;
+    store
+        .approval_policy_with_hash(project_id, hash)
+        .map_err(internal)?
+        .and_then(|record| record.policy)
+        .map(Some)
+        .ok_or_else(missing)
 }
 
 /// The scan budget for the pre-push policy check: a candidate whose patch
@@ -515,6 +553,7 @@ async fn admit(state: &AppState, id: &str, prepared: &mut Prepared) -> Result<()
                 &diff,
                 &known,
                 &binary,
+                prepared.standing.as_ref(),
             ) {
                 if published != commit {
                     finding.detail = format!(

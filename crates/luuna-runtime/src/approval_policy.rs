@@ -18,9 +18,9 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use luuna_domain::{
-    glob_covers, glob_matches, glob_touches, valid_policy_acknowledgement, valid_project_id,
-    Approval, ApprovalPolicy, ApprovalPolicyRecord, BaselineStatus, PlanRevision, PolicyRuleResult,
-    Ticket, POLICY_APPROVER_PREFIX,
+    glob_covers, glob_matches, glob_touches, text_names_file, valid_policy_acknowledgement,
+    valid_project_id, Approval, ApprovalPolicy, ApprovalPolicyRecord, BaselineStatus, PlanRevision,
+    PolicyRuleResult, Ticket, POLICY_APPROVER_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
@@ -474,7 +474,21 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
         };
         listings.push((repo.clone(), path.clone(), files));
     }
-    let touched = |globs: &[&str]| -> Vec<String> {
+    // With `only_named`, a file that merely lies in a writer's folder counts
+    // only when the criteria of a task in its repository name it
+    // (luuna-15d2): `crates/x` holding `crates/x/Cargo.toml` is not a
+    // dependency change unless the plan says it is. The writer may still
+    // edit any file in its folder, so the pre-push check refuses a
+    // policy-approved candidate that changes a forbidden file
+    // (`crate::policy::scan_repository`).
+    let named = |repo: &str, file: &str| {
+        plan.tasks
+            .iter()
+            .filter(|task| task.repository_id == repo)
+            .flat_map(|task| &task.acceptance_criteria)
+            .any(|criterion| text_names_file(criterion, file))
+    };
+    let touched = |globs: &[&str], only_named: bool| -> Vec<String> {
         let mut hits = Vec::new();
         for (repo, path, files) in &listings {
             let Some(files) = files else {
@@ -484,13 +498,21 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
                 continue;
             };
             for glob in globs {
-                if glob_touches(glob, path, files) {
-                    let example = files
-                        .iter()
-                        .find(|f| glob_matches(glob, f))
-                        .map(|f| format!(" ({f})"))
-                        .unwrap_or_default();
-                    hits.push(format!("{repo}:{path} touches {glob}{example}"));
+                // The writer path is the file, lies under a match, holds the
+                // glob's literal location or is the whole repository.
+                let reached = glob_touches(glob, path, &[]);
+                let mut held = files.iter().filter(|f| glob_matches(glob, f));
+                let example = if only_named {
+                    held.find(|f| named(repo, f))
+                        .map(|f| format!(" ({f}, named in the plan's criteria)"))
+                } else {
+                    held.next().map(|f| format!(" ({f})"))
+                };
+                if reached || example.is_some() {
+                    hits.push(format!(
+                        "{repo}:{path} touches {glob}{}",
+                        example.unwrap_or_default()
+                    ));
                 }
             }
         }
@@ -501,7 +523,7 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
     let hits = if forbidden.is_empty() {
         Vec::new()
     } else {
-        touched(&forbidden)
+        touched(&forbidden, false)
     };
     rules.push(if hits.is_empty() {
         rule(
@@ -535,7 +557,7 @@ async fn evaluate(state: &AppState, inputs: &Inputs) -> Vec<PolicyRuleResult> {
 
     let mut kinds = Vec::new();
     for kind in &policy.forbid {
-        let hits = touched(kind.patterns());
+        let hits = touched(kind.patterns(), true);
         if !hits.is_empty() {
             kinds.push(format!("{}: {}", kind.as_str(), hits.join(", ")));
         }

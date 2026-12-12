@@ -558,6 +558,13 @@ impl Store {
         current_plan(&tx, run_id)
     }
 
+    /// The stored approval that authorizes the run's current plan revision,
+    /// under the same gate as [`Self::authorize_workflow`].
+    pub fn workflow_approval(&self, run_id: &str) -> Result<luuna_domain::Approval> {
+        let tx = self.connection.unchecked_transaction()?;
+        crate::authorized_approval(&tx, run_id)
+    }
+
     /// Invalidate a reviewed candidate whose inputs changed after the review:
     /// the owned worktree drifted from the frozen candidate when publication
     /// was requested, the pre-push policy refused its content, or the

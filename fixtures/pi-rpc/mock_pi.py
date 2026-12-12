@@ -575,6 +575,12 @@ def run_writer(request_id, kind, scenario, prompt):
             write_file("src/main.py", "print('implemented by the synthetic writer')\n")
             write_file("src/config.py", "GITHUB_TOKEN = 'ghp_" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0" + "'\n")
             write_file("src/.env", "DB_PASSWORD=Xk9f2mQ8vL3pR7wZq1\n")
+    elif scenario == "write_dependency":
+        # luuna-15d2: an in-scope change that also edits its folder's
+        # dependency file, which a plan the standing approval policy approved
+        # may not change; the pre-push check refuses it.
+        write_file("src/main.py", "print('implemented by the synthetic writer')\n")
+        write_file("src/requirements.txt", "requests==2.32.0\n")
     elif scenario == "write_out_of_scope":
         write_file("src/main.py", "print('changed')\n")
         write_file("README.md", "tampered outside the task paths\n")
