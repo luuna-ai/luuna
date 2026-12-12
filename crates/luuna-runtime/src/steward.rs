@@ -1375,6 +1375,19 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
             .await;
             continue;
         }
+        // A scouting run a person started may have broken the ticket down
+        // since the ledger was read. Breakdown records its event under the
+        // component lock, so the ledger re-read under that lock is current,
+        // and the scouting is started and recorded before it is released
+        // (luuna-e286 review).
+        let components = state.component_locks.lock().await;
+        let fresh = self::ledger(state, project)
+            .tracks
+            .remove(&ticket.id)
+            .unwrap_or_default();
+        if busy(&fresh) || fresh.needs_human || hold(&fresh, done) != Hold::Free {
+            continue;
+        }
         let spent = spent_workflow(state, &ticket);
         let request: crate::scout_session::StartScouting = match serde_json::from_value(json!({
             "key": format!("steward-{}-{}", ticket.id, track.attempts + 1),
@@ -1414,6 +1427,7 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
                         "previous_workflow": spent.as_ref().map(|(run, _)| run),
                         "reason": reason}),
                 );
+                drop(components);
             }
             Err(ApiError(status, error)) => {
                 // Capacity refusals (the runtime's active-run limit) wait for the next tick.

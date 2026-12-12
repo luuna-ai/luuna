@@ -1331,6 +1331,22 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
 /// planned whole, never broken down again, so a breakdown cannot recurse.
 pub(crate) const BREAKDOWN_PART: &str = "breakdown-part";
 
+/// A part's labels: the parent's, without `needs-human`, plus the part
+/// marker. Labels past the limit are dropped from the end, but never one the
+/// project's `pick_up` names.
+fn part_labels(parent: &[String], pick_up: &[String]) -> Vec<String> {
+    let mut labels: Vec<String> = parent
+        .iter()
+        .filter(|l| l.as_str() != crate::steward::NEEDS_HUMAN && l.as_str() != BREAKDOWN_PART)
+        .cloned()
+        .collect();
+    labels.sort_by_key(|l| !pick_up.contains(l));
+    labels.truncate(luuna_domain::MAX_TICKET_LABELS - 1);
+    labels.sort_by_key(|l| parent.iter().position(|p| p == l));
+    labels.push(BREAKDOWN_PART.into());
+    labels
+}
+
 /// Whether the plan request writes more than one writer attempt can
 /// (`scout_schema::oversized`), counting `<repository>/<path>`.
 fn oversized_request(request: &crate::writer::CreatePlan) -> bool {
@@ -1480,14 +1496,13 @@ async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_do
         );
         return;
     }
-    let mut labels: Vec<String> = ticket
-        .labels
-        .iter()
-        .filter(|l| l.as_str() != crate::steward::NEEDS_HUMAN)
-        .take(luuna_domain::MAX_TICKET_LABELS - 1)
-        .cloned()
-        .collect();
-    labels.push(BREAKDOWN_PART.into());
+    // Room is made for the part marker by dropping labels from the end, but
+    // never one the project's `pick_up` names: a part the steward cannot
+    // pick up would hold its parent for good (luuna-e286 review).
+    let pick_up = crate::autonomy::current(state, &document.project_id)
+        .map(|current| current.pick_up)
+        .unwrap_or_default();
+    let labels = part_labels(&ticket.labels, &pick_up);
     // The parent's source is checked and the children filed under the same
     // component lock planning holds, so a parent closed, edited or blocked in
     // Missions while scouting ran gets no children (luuna-e286 review).
@@ -1630,6 +1645,23 @@ async fn try_approve(state: &AppState, document: &Document, plan_id: &str) -> Op
 #[cfg(test)]
 mod plan_budget_tests {
     use super::*;
+
+    #[test]
+    fn a_part_keeps_the_labels_the_steward_picks_up_by() {
+        let parent: Vec<String> = (0..16)
+            .map(|n| format!("l{n}"))
+            .chain(["needs-human".into()])
+            .collect();
+        let labels = part_labels(&parent, &["l15".into()]);
+        assert_eq!(labels.len(), luuna_domain::MAX_TICKET_LABELS);
+        assert!(labels.contains(&"l15".into()), "{labels:?}");
+        assert!(!labels.contains(&"l14".into()), "{labels:?}");
+        assert!(!labels.iter().any(|l| l == "needs-human"));
+        assert_eq!(labels.first().map(String::as_str), Some("l0"));
+        assert_eq!(labels.last().map(String::as_str), Some(BREAKDOWN_PART));
+        let short = part_labels(&["dogfood".into()], &[]);
+        assert_eq!(short, ["dogfood", BREAKDOWN_PART]);
+    }
     use luuna_domain::AutonomySetting;
 
     #[test]
