@@ -1125,3 +1125,128 @@ async fn a_pause_stops_new_work_within_one_tick_and_a_restart_resumes() {
         .count();
     assert!(started >= 2, "the restarted runtime started its steward");
 }
+
+#[tokio::test]
+async fn a_queued_workflow_whose_paths_changed_on_main_is_scouted_again() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.prepared(repo.path(), &["secrets/**"]).await;
+    // A person's own hands-off workflow holds the repository writer slot, so
+    // the steward's workflow is approved but queued behind it.
+    let (status, ticket) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/tickets",
+            Some(
+                json!({"idempotency_key": "hold", "title": "Hold the writer",
+                "intent": "Hold the writer slot.",
+                "acceptance_criteria": ["fixture:write_hold_9", "main prints the greeting"],
+                "repository_ids": ["app"]}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ticket}");
+    let (status, opened) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/tickets/{}/plans", ticket["id"].as_str().unwrap()),
+            Some(json!({
+                "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                "budgets": {"max_attempts": 1},
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    let plan = &opened["plan"];
+    let (status, approved) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/plans/{}/approvals", plan["id"].as_str().unwrap()),
+            Some(
+                json!({"plan_revision": plan["revision"], "plan_hash": plan["hash"], "approved_by": "developer",
+                "hands_off": {"provider": "test", "model": "synthetic"}}),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{approved}");
+    let hold = opened["run"]["id"].as_str().unwrap().to_owned();
+    let run_events = |id: String| {
+        let harness = &harness;
+        async move {
+            harness
+                .request("GET", &format!("/api/v1/runs/{id}/events"), None)
+                .await
+                .1
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        }
+    };
+    let wait_run_event = |id: String, kind: &'static str| {
+        let run_events = &run_events;
+        async move {
+            for _ in 0..1200 {
+                if run_events(id.clone())
+                    .await
+                    .iter()
+                    .any(|e| e["type"] == kind)
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("no {kind} on {id}: {:?}", run_events(id.clone()).await);
+        }
+    };
+    wait_run_event(hold.clone(), "attempt.started").await;
+
+    harness.autonomy(run_setting()).await;
+    let approved = harness.wait_project_event("autonomy.approved").await;
+    let workflow = approved["payload"]["run"].as_str().unwrap().to_owned();
+    let ticket = approved["payload"]["ticket"].as_str().unwrap().to_owned();
+    wait_run_event(workflow.clone(), "workflow.queued").await;
+    // The developer merges a change inside the plan's `src` while it waits.
+    fs::write(repo.path().join("src/helper.py"), "VALUE = 1\n").unwrap();
+    git(repo.path(), &["add", "src/helper.py"]);
+    git(repo.path(), &["commit", "-q", "-m", "feat: helper"]);
+
+    let replan = harness.wait_project_event("autonomy.replan").await;
+    assert_eq!(replan["payload"]["ticket"], ticket.as_str(), "{replan}");
+    assert_eq!(replan["payload"]["run"], workflow.as_str(), "{replan}");
+    let reason = replan["payload"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("src/helper.py") && reason.contains("plan again"),
+        "{reason}"
+    );
+    // The stale workflow is not current work: the steward scouts the ticket
+    // again, and the replan is not a failed cycle.
+    for _ in 0..2400 {
+        let scouted = harness
+            .autonomy_events()
+            .await
+            .iter()
+            .filter(|e| {
+                e["type"] == "autonomy.scouting_started"
+                    && e["payload"]["ticket"] == ticket.as_str()
+            })
+            .count();
+        if scouted >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let events = harness.autonomy_events().await;
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "autonomy.scouting_started"
+                && e["payload"]["ticket"] == ticket.as_str())
+            .count()
+            >= 2,
+        "{events:#?}"
+    );
+    assert!(
+        !events.iter().any(|e| e["type"] == "autonomy.cycle_failed"),
+        "{events:#?}"
+    );
+}

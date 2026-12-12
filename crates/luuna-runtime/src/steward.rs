@@ -644,9 +644,7 @@ async fn follow(
                     json!({"ticket": ticket, "run": run_id,
                         "reason": "the workflow opened its pull request; merging is the developer's"}),
                 );
-            } else if events.iter().any(|e| e == "workflow.hands_off_stopped")
-                && stop_reason(state, run_id).contains(crate::writer::MAIN_CHANGED_WRITER_PATHS)
-            {
+            } else if stopped_for_replan(&full_events(state, run_id)) {
                 // Main moved under the plan's own paths (luuna-fbca): the plan
                 // is stale, not failed. Scout the ticket again; the new plan
                 // bases on the current code. Cycles per ticket still bound it.
@@ -1030,7 +1028,30 @@ fn has_current_work(state: &AppState, ticket: &Ticket, track: &Track) -> bool {
                 run.state,
                 RunState::Failed | RunState::Cancelled | RunState::Interrupted
             )
+            // A workflow stopped because main changed its paths stays
+            // approved but is never driven again: it is not current work.
+            && !store
+                .events_after(&run.id, 0)
+                .is_ok_and(|events| stopped_for_replan(&events))
     })
+}
+
+/// Whether a workflow's hands-off driver last stopped because the default
+/// branch changed the paths its plan writes (luuna-fbca): the plan is stale and
+/// the ticket needs a new one.
+fn stopped_for_replan(events: &[luuna_domain::EventEnvelope]) -> bool {
+    events
+        .iter()
+        .rev()
+        .find(|e| {
+            matches!(
+                e.event_type.as_str(),
+                "workflow.hands_off" | "workflow.hands_off_stopped"
+            )
+        })
+        .filter(|e| e.event_type == "workflow.hands_off_stopped")
+        .and_then(|e| e.payload["reason"].as_str())
+        .is_some_and(|reason| reason.contains(crate::writer::MAIN_CHANGED_WRITER_PATHS))
 }
 
 /// Resume a paused repair once no workflow of the project holds the writer
