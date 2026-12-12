@@ -89,6 +89,14 @@ impl Harness {
         self.state = Some(state);
     }
 
+    /// [`Self::restart`] where the stopping runtime first waits up to
+    /// `drain` for running writers (luuna-6adb).
+    pub async fn restart_with_writer_drain(&mut self, drain: Duration) {
+        let state = self.state.take().unwrap().with_writer_drain(drain);
+        self.state = Some(state);
+        self.restart().await;
+    }
+
     pub async fn request(
         &self,
         method: &str,
