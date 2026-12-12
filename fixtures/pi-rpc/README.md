@@ -45,7 +45,9 @@ session with a `luuna-scout-result/1` object proposing `<repository>/src`
 (and `<repository>/tests` for the `tests-checks` area). Its working directory
 holds one folder per ticket repository; the scenario of each area comes from
 the first `<repository>/scout-fixture.json`: `scout_valid` (the default),
-`scout_invalid` (prose), `scout_expensive` and `scout_hold_<seconds>`.
+`scout_invalid` (prose), `scout_expensive`, `scout_hold_<seconds>`, and
+`scout_wide` (ten paths across `src` and `tests`, too big for one writer
+attempt) and `scout_parts` (the same, with a two-part breakdown; luuna-e286).
 
 As Pi 1.3.0 does, the fixture reads `--system-prompt` from the named file when
 it exists; writer `fixture_args` report the prompt's size and whether it came
