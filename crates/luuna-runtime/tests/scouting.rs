@@ -674,3 +674,95 @@ async fn a_shutdown_fails_a_running_scouting_run_closed() {
     );
     assert!(view.get("plan_id").is_none(), "{view}");
 }
+
+/// A second ticket of the fixture project, with a Missions type and labels.
+async fn categorized_ticket(harness: &Harness, key: &str, kind: &str, labels: Value) -> String {
+    let (status, ticket) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/tickets",
+            Some(json!({
+                "idempotency_key": key,
+                "title": format!("Greet the user ({key})"),
+                "intent": "Make src/main.py print a greeting.",
+                "acceptance_criteria": ["main prints the greeting"],
+                "repository_ids": ["app"],
+                "type": kind,
+                "labels": labels,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ticket}");
+    ticket["id"].as_str().unwrap().to_owned()
+}
+
+/// ADR 0109: the category sizes the scouting and how far scouts may widen
+/// the plan's criteria.
+async fn scout_category(kind: &str, labels: Value, areas: &[&str], criteria: Value) {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path()).await;
+    let ticket_id = categorized_ticket(&harness, kind, kind, labels).await;
+    let (status, view) = harness.start(&ticket_id, json!({"key": "routed"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let id = view["id"].as_str().unwrap().to_owned();
+    let view = harness.settled(&id).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    let started: Vec<&str> = view["scouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["area"].as_str().unwrap())
+        .collect();
+    assert_eq!(started, areas, "{view}");
+    let events = harness.events(&id).await;
+    let started_event = of_type(&events, "scouting.started");
+    let expected_category = if kind == "task" { "chore" } else { kind };
+    assert_eq!(
+        started_event[0]["payload"]["category"], expected_category,
+        "{events:?}"
+    );
+    let (_, plan) = harness
+        .request(
+            "GET",
+            &format!("/api/v1/plans/{}", view["plan_id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(plan["tasks"][0]["acceptance_criteria"], criteria, "{plan}");
+}
+
+#[tokio::test]
+async fn a_bug_gets_two_scouts_and_a_few_added_criteria() {
+    scout_category(
+        "bug",
+        json!(["runtime"]),
+        &["code-paths", "tests-checks"],
+        json!(["main prints the greeting", "src/main.py still runs"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_chore_gets_one_scout_and_keeps_its_own_criteria() {
+    scout_category(
+        "task",
+        json!(["chore"]),
+        &["code-paths"],
+        json!(["main prints the greeting"]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_no_code_ticket_is_never_scouted() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path()).await;
+    let ticket_id = categorized_ticket(&harness, "verify", "task", json!(["no-code"])).await;
+    let (status, refusal) = harness
+        .start(&ticket_id, json!({"key": "nothing-to-write"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+    assert!(refusal.to_string().contains("no-code"), "{refusal}");
+}

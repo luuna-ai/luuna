@@ -298,6 +298,7 @@ mod repo_config;
 pub mod roots;
 mod roots_init;
 mod roots_routes;
+mod routing;
 mod scaffold;
 mod scout_schema;
 mod scout_session;
