@@ -2371,3 +2371,136 @@ fn cancel_settles_a_validating_run_only_while_its_candidate_is_pending() {
         RunState::Validating
     );
 }
+
+/// A ticket, plan and approved workflow named `name` whose one task writes
+/// `paths` in `app`; then the workflow is offered implementation.
+fn admit(
+    store: &mut Store,
+    hash: &str,
+    name: &str,
+    paths: &[&str],
+) -> Result<luuna_storage::RunRecord, StorageError> {
+    let mut t = ticket();
+    t.id = format!("ticket-{name}");
+    store.create_ticket(&t, &format!("key-{name}")).unwrap();
+    let mut p = plan(hash, 1, 1);
+    p.id = format!("plan-{name}");
+    p.ticket_id = t.id.clone();
+    p.tasks[0].paths = paths.iter().map(|p| (*p).to_owned()).collect();
+    p.permissions
+        .repositories
+        .insert("app".into(), p.tasks[0].paths.clone());
+    let p = p.seal().unwrap();
+    let run = store
+        .open_plan_workflow(&format!("workflow-{name}"), &p)
+        .unwrap();
+    let mut a = approval(&p);
+    a.id = format!("approval-{name}");
+    let run = store.approve_plan(&run.id, run.revision, &a).unwrap();
+    store.begin_implementation(&run.id, run.revision, HOST)
+}
+
+fn refusal(result: Result<luuna_storage::RunRecord, StorageError>) -> String {
+    match result {
+        Err(StorageError::AlreadyExists(detail)) => detail,
+        other => panic!("expected a busy writer slot, got {other:?}"),
+    }
+}
+
+#[test]
+fn plans_with_disjoint_paths_share_a_repository_up_to_the_setting_and_overlapping_ones_queue() {
+    let (mut store, hash) = confirmed_store();
+    store.set_writers_per_repository(2);
+    passed_baseline(&mut store, &plan(&hash, 1, 1));
+    let a = admit(&mut store, &hash, "a", &["src/a.rs"]).unwrap();
+    // `src` contains `src/a.rs`: the second writer would share a file.
+    let detail = refusal(admit(&mut store, &hash, "c", &["src"]));
+    assert!(
+        detail.contains("already has an active writer (workflow workflow-a)"),
+        "{detail}"
+    );
+    assert!(detail.contains("overlap src"), "{detail}");
+    assert!(detail.contains("one writer per repository"), "{detail}");
+    assert_eq!(
+        store.get_run("workflow-c").unwrap().unwrap().state,
+        RunState::Approved
+    );
+    // Disjoint paths implement concurrently, each in its own leased worktree.
+    let b = admit(&mut store, &hash, "b", &["src/b.rs"]).unwrap();
+    assert_eq!(b.state, RunState::Implementing);
+    store
+        .acquire_worktree_lease(&lease(&a.id, "lease-a", "/private/wt/a"))
+        .unwrap();
+    store
+        .acquire_worktree_lease(&lease(&b.id, "lease-b", "/private/wt/b"))
+        .unwrap();
+    assert_eq!(store.active_worktree_leases().unwrap().len(), 2);
+    // A workflow still has one active lease per repository.
+    assert!(matches!(
+        store.acquire_worktree_lease(&lease(&a.id, "lease-a2", "/private/wt/a2")),
+        Err(StorageError::AlreadyExists(_))
+    ));
+    // At the limit, even a disjoint plan waits, and the refusal names it.
+    let detail = refusal(admit(&mut store, &hash, "d", &["docs/d.md"]));
+    assert!(detail.contains("LUUNA_WRITERS_PER_REPOSITORY"), "{detail}");
+    assert!(detail.contains("workflow-a, workflow-b"), "{detail}");
+    assert!(detail.contains("one writer per repository"), "{detail}");
+    // The early check the runtime makes says the same before any transaction.
+    let c_plan = store.get_plan("plan-c", 1).unwrap().unwrap();
+    assert!(store
+        .writer_slot_refusal("workflow-c", &c_plan)
+        .unwrap()
+        .unwrap()
+        .contains("overlap src"));
+}
+
+#[test]
+fn a_shared_file_serializes_the_plans_that_list_it() {
+    let (mut store, hash) = confirmed_store();
+    store.set_writers_per_repository(3);
+    passed_baseline(&mut store, &plan(&hash, 1, 1));
+    admit(
+        &mut store,
+        &hash,
+        "x",
+        &["crates/x/src/lib.rs", "Cargo.lock"],
+    )
+    .unwrap();
+    admit(&mut store, &hash, "y", &["crates/y/src/lib.rs"]).unwrap();
+    let detail = refusal(admit(&mut store, &hash, "z", &["crates/z", "Cargo.lock"]));
+    assert!(detail.contains("overlap Cargo.lock"), "{detail}");
+    // The whole repository overlaps everything; case does not separate paths.
+    assert!(luuna_storage::writer_paths_overlap(".", "src/a.rs"));
+    assert!(luuna_storage::writer_paths_overlap("Src/A.rs", "src/a.rs"));
+    assert!(luuna_storage::writer_paths_overlap(
+        "crates/x",
+        "crates/x/src/lib.rs"
+    ));
+    assert!(!luuna_storage::writer_paths_overlap(
+        "crates/x",
+        "crates/xy/src/lib.rs"
+    ));
+    assert!(!luuna_storage::writer_paths_overlap(
+        "crates/x/src/lib.rs",
+        "crates/y/src/lib.rs"
+    ));
+}
+
+#[test]
+fn the_default_is_one_writer_per_repository_whatever_the_paths() {
+    let (mut store, hash) = confirmed_store();
+    assert_eq!(store.writers_per_repository(), 1);
+    passed_baseline(&mut store, &plan(&hash, 1, 1));
+    let a = admit(&mut store, &hash, "a", &["src/a.rs"]).unwrap();
+    let detail = refusal(admit(&mut store, &hash, "b", &["docs/b.md"]));
+    assert_eq!(
+        detail,
+        "repository app already has an active writer (workflow workflow-a); one writer per repository"
+    );
+    // Out-of-range settings clamp to 1..=4.
+    store.set_writers_per_repository(0);
+    assert_eq!(store.writers_per_repository(), 1);
+    store.set_writers_per_repository(99);
+    assert_eq!(store.writers_per_repository(), 4);
+    assert_eq!(a.state, RunState::Implementing);
+}

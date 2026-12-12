@@ -269,6 +269,7 @@ impl Store {
                 "environment fingerprint is required".into(),
             ));
         }
+        let limit = self.writers_per_repository;
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -328,7 +329,7 @@ impl Store {
             }
             baselines.insert(repository_id.clone(), evidence.id.clone());
         }
-        crate::writer::require_repositories_free(&tx, run_id, &plan)?;
+        crate::writer::require_repositories_free(&tx, run_id, &plan, limit)?;
         transition(
             &tx,
             run_id,

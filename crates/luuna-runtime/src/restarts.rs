@@ -142,6 +142,9 @@ pub(crate) fn record_start(state: &AppState) {
         // And how long it waits for writers when it stops, so `lu restart`
         // waits that long for it, whatever the shell's own settings say.
         "writer_drain_seconds": state.writer_drain().as_secs(),
+        // And how many writers may share a repository (luuna-553b), so
+        // `lu restart` keeps that limit too.
+        "writers_per_repository": state.writers_per_repository(),
     });
     // The newest request with no start after it is the restart this start
     // completes; a start after an unrecorded stop names the previous build.

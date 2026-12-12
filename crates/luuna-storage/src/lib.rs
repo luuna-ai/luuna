@@ -51,7 +51,10 @@ pub use validation::{
     TicketUsage, WorkflowUsageView, COST_UNREPORTED_EVENT, MULTI_REPOSITORY_REPAIR,
     STAGE_HEARTBEAT_SECONDS,
 };
-pub use writer::{AttemptRecord, PlanOpening, TaskRecord, TicketRevision};
+pub use writer::{
+    writer_paths, writer_paths_overlap, AttemptRecord, PlanOpening, TaskRecord, TicketRevision,
+    MAX_WRITERS_PER_REPOSITORY, WRITERS_PER_REPOSITORY_VAR,
+};
 
 #[derive(Error)]
 pub enum StorageError {
@@ -165,6 +168,9 @@ pub struct Store {
     /// The data folder: the database file's parent directory. `None` for
     /// `:memory:`, which writes no project files.
     data_dir: Option<PathBuf>,
+    /// How many writers with disjoint writer paths may share a repository
+    /// (luuna-553b); 1, one writer per repository, until the runtime sets it.
+    writers_per_repository: u32,
 }
 
 impl Store {
@@ -222,6 +228,7 @@ impl Store {
         let mut store = Self {
             connection,
             data_dir,
+            writers_per_repository: 1,
         };
         store.initialize_component_state()?;
         if let Some(data_dir) = &store.data_dir {
@@ -1102,6 +1109,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (14, MIGRATION_14),
     (15, MIGRATION_15),
     (16, MIGRATION_16),
+    (17, MIGRATION_17),
 ];
 
 /// The highest schema version this build creates and understands. A database
@@ -1339,6 +1347,17 @@ pub(crate) fn refuse_removed_project(connection: &Connection, project_id: &str) 
 /// A manifest revision stays immutable; when a squash merge takes its
 /// confirmed base out of the default branch's history, the runtime appends
 /// the base it moved to here instead (luuna-154a).
+/// Writers with disjoint paths may share a repository (luuna-553b): the
+/// admitting transaction and lease acquisition enforce the limit and the path
+/// rule, so the index that allowed one active lease per repository becomes a
+/// plain one.
+const MIGRATION_17: &str = "
+BEGIN IMMEDIATE;
+DROP INDEX IF EXISTS one_active_lease_per_repository;
+CREATE INDEX IF NOT EXISTS active_leases_by_repository ON worktree_leases(project_id, repository_id) WHERE state='active';
+INSERT OR IGNORE INTO schema_migrations(version) VALUES (17);
+COMMIT;
+";
 const MIGRATION_16: &str = "
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS manifest_base_rebinds(project_id TEXT NOT NULL, revision INTEGER NOT NULL, repository_id TEXT NOT NULL,

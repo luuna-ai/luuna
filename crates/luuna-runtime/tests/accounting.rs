@@ -215,6 +215,19 @@ impl Harness {
         self.approve(&opened["plan"]).await;
         opened["run"]["id"].as_str().unwrap().to_owned()
     }
+    /// An approved workflow whose one task writes `paths` in `app`.
+    async fn approved_paths(&self, scenario: &str, paths: &[&str]) -> String {
+        let ticket = self.ticket(scenario).await;
+        let (status, opened) = self
+            .plan(
+                &ticket,
+                json!({"task": {"repository_id": "app", "paths": paths, "operations": ["read", "write"]}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{opened}");
+        self.approve(&opened["plan"]).await;
+        opened["run"]["id"].as_str().unwrap().to_owned()
+    }
     async fn implement(&self, run_id: &str) -> (StatusCode, Value) {
         self.request(
             "POST",
@@ -592,6 +605,43 @@ async fn concurrent_implementations_of_one_repository_admit_exactly_one_writer()
     // The refused workflow keeps its approval and spent nothing.
     assert_eq!(harness.run(refused).await["state"], "approved");
     assert!(harness.store().attempts(refused).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn writers_with_disjoint_paths_implement_one_repository_concurrently_and_overlapping_ones_queue(
+) {
+    // luuna-553b: LUUNA_WRITERS_PER_REPOSITORY=2 for this runtime.
+    let harness = Harness::new();
+    let _ = harness.state.clone().with_writers_per_repository(2);
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path(), vec![passing_check()]).await;
+    let first = harness.approved_paths("slow", &["src/main.py"]).await;
+    let second = harness.approved_paths("slow", &["docs"]).await;
+    let (a, b) = tokio::join!(harness.implement(&first), harness.implement(&second));
+    assert_eq!(a.0, StatusCode::ACCEPTED, "{a:?}");
+    assert_eq!(b.0, StatusCode::ACCEPTED, "{b:?}");
+    // Both writers hold their own leased worktree of the one repository.
+    let mut leased = 0;
+    for _ in 0..400 {
+        leased = harness.store().active_worktree_leases().unwrap().len();
+        if leased == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(leased, 2);
+    // `src` contains the first writer's `src/main.py`: this one queues.
+    let overlapping = harness.approved_paths("slow", &["src"]).await;
+    let (status, refusal) = harness.implement(&overlapping).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    let refusal = refusal["error"].as_str().unwrap();
+    assert!(
+        refusal.contains("already has an active writer"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("overlap src"), "{refusal}");
+    assert_eq!(harness.run(&overlapping).await["state"], "approved");
+    assert!(harness.store().attempts(&overlapping).unwrap().is_empty());
 }
 
 #[tokio::test]

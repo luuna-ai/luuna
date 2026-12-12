@@ -23,6 +23,7 @@ variables locally; keep credentials out of repository files:
 | `LUUNA_DATA_DIR` | Private durable state directory, default `.luuna`; on Unix it and its `worktrees` directory are made owner-only (0700) at startup, and a directory owned by another user is refused; keep it short on Windows, where worktrees below it count toward the 260-character path limit |
 | `LUUNA_PORT` | Loopback port, default `4242` |
 | `LUUNA_RUN_TIMEOUT_SECONDS` | Positive operation deadline, default `600`; version probe has a separate 15s deadline |
+| `LUUNA_WRITERS_PER_REPOSITORY` | How many writers may hold one repository at a time when their plans' writer paths do not overlap, `1` to `4`, default `1` (one writer per repository); shared files such as `Cargo.lock` serialize the plans that list them; see [ADR 0111](../../docs/decisions/0111-parallel-writers-by-path-set.md) |
 | `LUUNA_DEFAULT_STORE_MODE` | Where a newly registered project keeps its tickets, memory and prompts: `repository` (default; the first checkout's `.luuna/` stores, when they hold no records yet) or `runtime` (the private store under the data directory); see [ADR 0067](../../docs/decisions/0067-repository-store-by-default.md) |
 | `LUUNA_STORE_AUTO_COMMIT` | `1` (default) commits each change Luuna makes to a checkout's `.luuna/` stores, and only those paths, to the checkout's current branch; `0` leaves them for you to commit; see [ADR 0068](../../docs/decisions/0068-commit-repository-store-changes.md) |
 
