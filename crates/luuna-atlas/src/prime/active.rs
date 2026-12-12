@@ -231,6 +231,10 @@ pub fn resolve_active_work(
                 .env_clear()
                 .envs(ctx.env.vars().iter().map(|(k, v)| (k, v)))
                 .env("PWD", &ctx.cwd)
+                // luuna-0c7f: gh otherwise writes a telemetry device id and update-check
+                // state under $HOME; prime must leave HOME untouched.
+                .env("GH_TELEMETRY", "false")
+                .env("GH_NO_UPDATE_NOTIFIER", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
