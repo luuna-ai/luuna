@@ -356,7 +356,8 @@ PUBLICATION  Push the reviewed commits and open pull requests; merging stays you
                                     pull requests once
   publication <run>                 Show the publication record with CI and merge observation
   reconcile-publication <run>       Reconcile a partial publication, retrying only missing steps
-  publication-repair <run>          Repair a published candidate after its pull request failed CI
+  publication-repair <run>          Repair a published candidate after its pull request failed CI or
+                                    a person's review found problems
 
 RUNTIME  Isolated sessions and the service itself.
   start-session <prompt>            Start an isolated Pi session without repository tools
