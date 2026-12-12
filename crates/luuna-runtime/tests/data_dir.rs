@@ -388,6 +388,26 @@ mod binary {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    /// `build-identity` prints the identity `/health` reports and touches
+    /// no data directory, so a client can tell whether the runtime that
+    /// answers is the build installed beside it (luuna-bd04).
+    #[test]
+    fn build_identity_prints_the_embedded_identity_without_a_data_directory() {
+        let cwd = tempfile::tempdir().unwrap();
+        let output = admin(cwd.path(), None, &["build-identity".into()]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let printed = text(&output.stdout);
+        assert!(
+            printed.starts_with("sha256:") || printed.starts_with("unbound:"),
+            "{printed}"
+        );
+        assert_eq!(printed.lines().count(), 1, "{printed}");
+        assert!(!cwd.path().join(".luuna").exists());
+        let extra = admin(cwd.path(), None, &["build-identity".into(), "x".into()]);
+        assert!(!extra.status.success());
+        assert!(!cwd.path().join(".luuna").exists());
+    }
+
     #[test]
     fn admin_defaults_to_dot_luuna_in_its_current_directory() {
         let cwd = tempfile::tempdir().unwrap();

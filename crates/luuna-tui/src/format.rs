@@ -1828,11 +1828,17 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
     Ok(match id {
         "doctor" => format_doctor(v)?,
         "health" => format!(
-            "runtime {} · Pi {} · native execution {} · build {}",
+            "runtime {} · Pi {} · native execution {} · build {}{}",
             paint(&s(f(v, "status")?), Some(if f(v, "status")?.as_str() == Some("ok") { "success" } else { "danger" }), colour),
             s(f(v, "pi_version")?),
             if f(v, "native_execution")?.truthy() { "yes" } else { "no" },
-            or(f(v, "build_identity")?, "unknown")
+            or(f(v, "build_identity")?, "unknown"),
+            // What a restart would stop (luuna-bd04); older runtimes omit it.
+            match f(v, "active_runs")?.as_arr().map(Vec::len) {
+                Some(1) => " · 1 active run".to_owned(),
+                Some(n) => format!(" · {n} active runs"),
+                None => String::new(),
+            }
         ),
         "projects.list" => listed(v, "No projects registered.", |project| {
             Ok(format!("{}  {}  {}", s(f(project, "id")?), if positive(f(project, "revision")?) { format!("manifest r{}", s(f(project, "revision")?)) } else { "unconfirmed".into() }, s(f(project, "name")?)))
@@ -2167,6 +2173,21 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_counts_the_active_runs_when_the_runtime_lists_them() {
+        let line = |body: &str| format("health", &js::parse(body).unwrap(), false).unwrap();
+        let base = r#""status":"ok","pi_version":"1.3.0","native_execution":true,"build_identity":"sha256:ab""#;
+        assert_eq!(
+            line(&format!("{{{base}}}")),
+            "runtime ok · Pi 1.3.0 · native execution yes · build sha256:ab"
+        );
+        assert!(line(&format!(r#"{{{base},"active_runs":[]}}"#)).ends_with(" · 0 active runs"));
+        assert!(line(&format!(r#"{{{base},"active_runs":["a"]}}"#)).ends_with(" · 1 active run"));
+        assert!(
+            line(&format!(r#"{{{base},"active_runs":["a","b"]}}"#)).ends_with(" · 2 active runs")
+        );
+    }
 
     #[test]
     fn adopted_issues_default_nullish_status_to_open() {

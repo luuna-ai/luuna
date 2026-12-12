@@ -30,6 +30,8 @@ export interface Health {
   build_flags?: string;
   /** While an orderly stop waits for implementing writers (status `shutting_down`), their run ids. */
   waiting_for_writers?: string[];
+  /** Runs holding an active slot, sorted: what a restart would stop (luuna-bd04). */
+  active_runs?: string[];
 }
 
 /** One item of the runtime's doctor report: `ok`, `warning`, or `missing` (which fails a required item). */

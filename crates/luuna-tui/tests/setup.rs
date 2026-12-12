@@ -1478,3 +1478,63 @@ async fn a_restart_gives_up_on_a_runtime_that_keeps_answering_without_writers() 
     .unwrap_err();
     assert!(err.to_string().contains("did not stop"));
 }
+
+/// After a rebuild, the runtime that answers is still the old build. Every
+/// command keeps answering from it; only a note on stderr says so, naming
+/// the runs a restart would interrupt (luuna-bd04).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runtime_older_than_the_installed_build_is_noted_not_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let installed = |identity: &str| {
+        let path = dir
+            .path()
+            .join(format!("runtime-{}", identity.replace(':', "-")));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = build-identity ] && [ $# -eq 1 ] && echo {identity} && exit 0\nexit 9\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let server = support::serve(|request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => support::json(serde_json::json!({
+            "status": "ok",
+            "build_identity": "sha256:0123456789abcdef0123",
+            "active_runs": ["run-1", "run-2"]
+        })),
+        other => panic!("unexpected request: {other}"),
+    });
+    let client = luuna_tui::client::Client::new(&server.url(), "token").unwrap();
+    let newer = installed("sha256:fedcba9876543210fedc");
+    let note = luuna_tui::setup::stale_build_note(&client, &newer, "lu")
+        .await
+        .expect("a note for a different build");
+    assert!(note.contains("sha256:012345678"), "{note}");
+    assert!(note.contains("sha256:fedcba987"), "{note}");
+    assert!(note.contains("still answer"), "{note}");
+    assert!(note.contains("2 active runs"), "{note}");
+    assert!(note.contains("lu shutdown"), "{note}");
+    assert!(!note.contains('\n'), "{note}");
+    // The same build, an installed runtime that cannot say, or none at all: no note.
+    let same = installed("sha256:0123456789abcdef0123");
+    assert_eq!(
+        luuna_tui::setup::stale_build_note(&client, &same, "lu").await,
+        None
+    );
+    let old = dir.path().join("old-runtime");
+    std::fs::write(&old, "#!/bin/sh\nexit 3\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        luuna_tui::setup::stale_build_note(&client, &old, "lu").await,
+        None
+    );
+    assert_eq!(
+        luuna_tui::setup::stale_build_note(&client, &dir.path().join("absent"), "lu").await,
+        None
+    );
+}
