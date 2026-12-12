@@ -560,6 +560,15 @@ fn a_failure_before_the_commit_moves_everything_back() {
     let triggers_before = triggers(&side);
     let locked = fixture.data.join("sandboxes");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    // Root (or any process with CAP_DAC_OVERRIDE, as in cloud VMs) writes
+    // through a 0o500 folder, so the injected failure never happens there.
+    let probe = locked.join("probe");
+    if fs::write(&probe, b"probe").is_ok() {
+        fs::remove_file(&probe).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipping: file modes do not bind this process (for example as root), so a folder cannot be made unmovable");
+        return;
+    }
     let result = store.purge_project("alpha", &paths("alpha"));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(result.is_err(), "{result:?}");
