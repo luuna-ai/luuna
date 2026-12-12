@@ -191,6 +191,15 @@ impl Harness {
     }
     /// Ticket, plan and a hands-off approval: the last call any client makes.
     async fn approve_hands_off(&self, scenario: &str) -> String {
+        self.approve_hands_off_with(scenario, json!({"max_attempts": 2}), None)
+            .await
+    }
+    async fn approve_hands_off_with(
+        &self,
+        scenario: &str,
+        budgets: Value,
+        max_task_repairs: Option<u32>,
+    ) -> String {
         let (status, ticket) = self
             .request(
                 "POST",
@@ -209,10 +218,16 @@ impl Harness {
             .request(
                 "POST",
                 &format!("/api/v1/tickets/{}/plans", ticket["id"].as_str().unwrap()),
-                Some(json!({
-                    "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
-                    "budgets": {"max_attempts": 2},
-                })),
+                Some({
+                    let mut body = json!({
+                        "task": {"repository_id": "app", "paths": ["src"], "operations": ["read", "write"]},
+                        "budgets": budgets,
+                    });
+                    if let Some(allowance) = max_task_repairs {
+                        body["max_task_repairs"] = json!(allowance);
+                    }
+                    body
+                }),
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{opened}");
@@ -738,4 +753,242 @@ async fn a_candidate_failing_a_cheap_check_reports_without_running_the_full_suit
         "{candidate}"
     );
     assert_no_merge_requests(&harness.fake);
+}
+
+impl Harness {
+    async fn candidate(&self, id: &str) -> Value {
+        self.request("GET", &format!("/api/v1/runs/{id}/candidate"), None)
+            .await
+            .1
+    }
+}
+
+/// luuna-6bc5: once hands-off driving stopped, a person's `lu run repair`
+/// recorded a candidate that sat at `validating` forever, and nothing handed
+/// the workflow back. The repaired candidate is now validated without another
+/// call, and `POST …/hands-off` resumes driving under the existing approval.
+#[tokio::test]
+async fn a_repair_after_hands_off_stopped_is_validated_and_hands_off_resumes() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness.register(repo.path(), vec![check(REGRESSION)]).await;
+    let id = harness
+        .approve_hands_off_with("repair_after_release", json!({"max_attempts": 4}), None)
+        .await;
+    // The automatic repair writes outside its scope, so driving stops.
+    harness
+        .wait_for_event(&id, "workflow.hands_off_stopped")
+        .await;
+    let stopped = harness.candidate(&id).await;
+    assert_eq!(stopped["repair_allowed"], true, "{stopped}");
+    let hash = stopped["evidence"]["candidate"]["hash"].clone();
+    // Resuming is refused until there is something to drive.
+    let (status, refused) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/hands-off"),
+            Some(json!({"by": "developer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    // The person's one fix.
+    fs::write(harness.root.join("worktrees").join(&id).join("RELEASE"), "").unwrap();
+    let (status, repair) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/repair"),
+            Some(json!({"candidate_hash": hash, "provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    // No client calls validate: the repaired candidate is checked and reviewed.
+    let mut reviewed = Value::Null;
+    for _ in 0..2400 {
+        reviewed = harness.candidate(&id).await;
+        if reviewed["evidence"]["status"] == "reviewed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        reviewed["evidence"]["status"],
+        "reviewed",
+        "{reviewed} {:?}",
+        harness.events(&id).await
+    );
+    assert_eq!(
+        reviewed["evidence"]["candidate"]["revision"], 2,
+        "{reviewed}"
+    );
+    assert_eq!(
+        harness
+            .payloads(&id, "workflow.validation_started")
+            .await
+            .len(),
+        1
+    );
+    // Hands-off stays stopped until a person resumes it: nothing is published.
+    assert_eq!(harness.pull_requests(), 0);
+    let (status, resumed) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/hands-off"),
+            Some(json!({"by": "developer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{resumed}");
+    let record = loop_until_published(&harness, &id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    let resumed = harness.payloads(&id, "workflow.hands_off_resumed").await;
+    assert_eq!(resumed.last().unwrap()["by"], "developer", "{resumed:?}");
+    // A second resume while driving is refused.
+    let (status, _) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/hands-off"),
+            Some(json!({"by": "developer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(harness.pull_requests(), 1);
+    assert_no_merge_requests(&harness.fake);
+}
+
+/// A slower `REGRESSION`, so a person can resume hands-off while the
+/// candidate's check is still running.
+const SLOW_REGRESSION: &str = "from pathlib import Path; import sys, time; bad = 'seeded regression' in Path('src/main.py').read_text(); time.sleep(3 if bad else 0); print('running 1 tests'); print('test result: ' + ('FAILED. 0 passed; 1 failed' if bad else 'ok. 1 passed; 0 failed; 0 ignored; 0 measured')); sys.exit(1 if bad else 0)";
+
+#[tokio::test]
+async fn resuming_hands_off_during_the_validation_after_a_stop_hands_its_repair_to_the_runtime() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    harness
+        .register(repo.path(), vec![check(SLOW_REGRESSION)])
+        .await;
+    let id = harness
+        .approve_hands_off_with("repair_after_release", json!({"max_attempts": 4}), Some(3))
+        .await;
+    harness
+        .wait_for_event(&id, "workflow.hands_off_stopped")
+        .await;
+    let hash = harness.candidate(&id).await["evidence"]["candidate"]["hash"].clone();
+    // The person's repair misses the regression; the automatic one fixes it.
+    fs::write(
+        harness.root.join("worktrees").join(&id).join("RELEASE"),
+        "once",
+    )
+    .unwrap();
+    let (status, repair) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/repair"),
+            Some(json!({"candidate_hash": hash, "provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    // Resume while the runtime's validation of that repair is still running.
+    harness
+        .wait_for_event(&id, "workflow.validation_started")
+        .await;
+    let (status, resumed) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/hands-off"),
+            Some(json!({"by": "developer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{resumed}");
+    let record = loop_until_published(&harness, &id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    let events = harness.events(&id).await;
+    assert!(
+        !events
+            .iter()
+            .skip_while(|e| *e != "workflow.hands_off_resumed")
+            .any(|e| e == "workflow.hands_off_stopped"),
+        "{events:?}"
+    );
+    let candidate = harness.candidate(&id).await;
+    assert_eq!(
+        candidate["evidence"]["candidate"]["revision"], 3,
+        "{candidate}"
+    );
+    assert_eq!(harness.pull_requests(), 1);
+    assert_no_merge_requests(&harness.fake);
+}
+
+async fn loop_until_published(harness: &Harness, id: &str) -> Value {
+    for _ in 0..2400 {
+        let (status, record) = harness
+            .request("GET", &format!("/api/v1/runs/{id}/publication"), None)
+            .await;
+        if status == StatusCode::OK && record["publication_state"] == "pr_open" {
+            return record;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "never published: {} {:?}",
+        harness.run(id).await,
+        harness.events(id).await
+    );
+}
+
+#[tokio::test]
+async fn a_restart_during_the_validation_after_a_stop_validates_the_repair_again() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness
+        .register(repo.path(), vec![check(SLOW_REGRESSION)])
+        .await;
+    let id = harness
+        .approve_hands_off_with("repair_after_release", json!({"max_attempts": 4}), Some(3))
+        .await;
+    harness
+        .wait_for_event(&id, "workflow.hands_off_stopped")
+        .await;
+    let hash = harness.candidate(&id).await["evidence"]["candidate"]["hash"].clone();
+    // The person's repair still fails its (slow) check.
+    fs::write(
+        harness.root.join("worktrees").join(&id).join("RELEASE"),
+        "once",
+    )
+    .unwrap();
+    let (status, repair) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/repair"),
+            Some(json!({"candidate_hash": hash, "provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    harness
+        .wait_for_event(&id, "workflow.validation_started")
+        .await;
+    harness.restart().await;
+    // The runtime validates the interrupted candidate again, without
+    // automatic repair or publication: hands-off stays stopped.
+    let mut failed = Value::Null;
+    for _ in 0..2400 {
+        failed = harness.candidate(&id).await;
+        if failed["evidence"]["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(failed["evidence"]["status"], "failed", "{failed}");
+    assert_eq!(failed["evidence"]["candidate"]["revision"], 2, "{failed}");
+    assert_eq!(
+        harness
+            .payloads(&id, "workflow.validation_started")
+            .await
+            .len(),
+        2
+    );
+    let events = harness.events(&id).await;
+    assert!(
+        !events.iter().any(|e| e == "workflow.hands_off_resumed"),
+        "{events:?}"
+    );
+    assert_eq!(harness.pull_requests(), 0);
 }

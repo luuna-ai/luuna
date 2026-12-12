@@ -2281,6 +2281,29 @@ pub async fn run(
                 .post(&format!("/runs/{}/{route}", e(0)), Some(&body), s)
                 .await
         }
+        "runs.hands_off" => {
+            let mut name = input.text_if("as").map(|t| js_trim(&t)).unwrap_or_default();
+            if name.is_empty() && io.interactive() {
+                name = js_trim(
+                    &io.prompt("Type your name to resume hands-off driving".into())
+                        .await?,
+                );
+            }
+            if name.is_empty() {
+                return Err(refusal("Name who resumes hands-off with --as."));
+            }
+            if bytes(&name) > LIMIT_APPROVER {
+                return Err(refusal(format!(
+                    "The name is {} bytes; the runtime accepts at most {LIMIT_APPROVER} (UTF-8).",
+                    bytes(&name)
+                )));
+            }
+            let mut body = obj![("by", name)];
+            model_settings(input, &mut body);
+            client
+                .post(&format!("/runs/{}/hands-off", e(0)), Some(&body), s)
+                .await
+        }
         "runs.publish" => {
             let hash = candidate_hash(client, &a(0), input, s).await?;
             let body = obj![
@@ -3072,7 +3095,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 107);
+        assert_eq!(table.commands.len(), 108);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(

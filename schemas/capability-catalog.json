@@ -1968,6 +1968,29 @@
       ]
     },
     {
+      "id": "runs.hands_off",
+      "title": "Resume hands-off driving of a stopped workflow under its existing approval",
+      "method": "POST",
+      "route": "/api/v1/runs/{id}/hands-off",
+      "client_method": "resumeHandsOff",
+      "desktop": "runs.hands_off",
+      "desktop_note": "The desktop has no control for it yet; the terminal client resumes it with `lu run hands-off <run> --as <name>`.",
+      "tui": "hands-off",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "R10"
+      ]
+    },
+    {
       "id": "runs.publish",
       "title": "Publish a reviewed candidate: push exact commits and open linked pull requests once",
       "method": "POST",

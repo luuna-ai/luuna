@@ -2480,6 +2480,38 @@
       }
     },
     {
+      "id": "runs.hands_off",
+      "name": "hands-off",
+      "action": "Hands-off",
+      "context": "run",
+      "args": [
+        {
+          "name": "run",
+          "context": true
+        }
+      ],
+      "flags": {
+        "as": {
+          "description": "who resumes it (required), recorded on workflow.hands_off_resumed",
+          "prompt": "Type your name to resume hands-off driving"
+        },
+        "provider": {
+          "description": "provider override (default: the one the approval named)"
+        },
+        "model": {
+          "description": "model override (default: the one the approval named)"
+        }
+      },
+      "example": {
+        "args": [
+          "run-1"
+        ],
+        "flags": {
+          "as": "Ada"
+        }
+      }
+    },
+    {
       "id": "runs.publish",
       "name": "publish",
       "action": "Publication",

@@ -1841,7 +1841,7 @@ pub fn format(id: &str, value: &J, colour: bool) -> R<String> {
         "projects.discover" => format_discovery(v)?,
         "runs.audit" => crate::audit_view::format(&v.to_serde(), colour),
         "projects.events" | "runs.events" => listed(v, "No events.", event_line)?,
-        "baselines.start" | "runs.start" | "runs.show" | "runs.cancel" | "runs.dismiss" | "runs.implement" | "runs.validate" | "runs.repair" => run_line(v, colour)?,
+        "baselines.start" | "runs.start" | "runs.show" | "runs.cancel" | "runs.dismiss" | "runs.implement" | "runs.validate" | "runs.repair" | "runs.hands_off" => run_line(v, colour)?,
         "baselines.list" => listed(v, "No baselines recorded.", |b| format_baseline(b, colour))?,
         "runs.list" => listed(v, "No runs.", |run| run_line(run, colour))?,
         "components.status" | "components.enable" => {

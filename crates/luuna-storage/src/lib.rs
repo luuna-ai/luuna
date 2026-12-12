@@ -386,6 +386,23 @@ impl Store {
         Ok(event)
     }
 
+    /// Append several events to a run in one transaction: all or none.
+    pub fn append_events(
+        &mut self,
+        run_id: &str,
+        events: &[(&str, Value)],
+    ) -> Result<Vec<EventEnvelope>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut appended = Vec::with_capacity(events.len());
+        for (event_type, payload) in events {
+            appended.push(append(&tx, run_id, event_type, payload.clone())?);
+        }
+        tx.commit()?;
+        Ok(appended)
+    }
+
     /// Settle a workflow that has no worker running (ADR 0083): `discovered`,
     /// `plan_ready`, `approved`, `paused` or `testing_blocked`, or
     /// `validating` with a candidate still pending, becomes `cancelled` with a

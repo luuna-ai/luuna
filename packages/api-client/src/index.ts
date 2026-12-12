@@ -1666,6 +1666,15 @@ export interface CandidateActionRequest {
   model?: string;
 }
 
+/** Hands a stopped hands-off workflow back to the runtime under its existing approval. */
+export interface ResumeHandsOffRequest {
+  /** Who resumes it; recorded on `workflow.hands_off_resumed`. */
+  by: string;
+  /** Overrides of the provider and model the approval named. */
+  provider?: string;
+  model?: string;
+}
+
 export interface ValidateCandidateRequest extends CandidateActionRequest {
   /** Opt in to bounded automatic repair under this immutable plan's approval. */
   auto_repair?: boolean;
@@ -2606,6 +2615,12 @@ export class LuunaClient {
   /** Requests a bounded writer repair under the existing approval. */
   repairCandidate(runId: string, request: CandidateActionRequest, signal?: AbortSignal): Promise<RunRecord> {
     return this.candidateAction(runId, "repair", request, signal);
+  }
+
+  /** Resumes hands-off driving of a workflow whose driving stopped, under the existing approval. */
+  resumeHandsOff(runId: string, request: ResumeHandsOffRequest, signal?: AbortSignal): Promise<RunRecord> {
+    if (!request.by.trim()) throw new Error("Name who resumes hands-off.");
+    return this.request(`/runs/${encodeURIComponent(runId)}/hands-off`, { method: "POST", body: JSON.stringify(request), signal });
   }
 
   private candidateAction(runId: string, action: "validate" | "repair", request: CandidateActionRequest, signal?: AbortSignal): Promise<RunRecord> {

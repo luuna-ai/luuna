@@ -480,6 +480,25 @@ def run_writer(request_id, kind, scenario, prompt):
         # must quote the failing check output, not just an exit code.
         repaired = repairing and "test result: FAILED" in prompt
         write_file("src/main.py", "print('repaired by the synthetic writer')\n" if repaired else "print('seeded regression')\n")
+    elif scenario == "repair_after_release":
+        # luuna-6bc5: the automatic repair writes outside its scope, so the
+        # hands-off workflow stops; once the run's worktree directory holds a
+        # RELEASE file, a person's repair fixes what the failing check showed.
+        repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
+        release = os.path.join(os.getcwd(), os.pardir, os.pardir, "RELEASE")
+        released = os.path.exists(release)
+        # A RELEASE file that says "once": the person's first repair still
+        # leaves the regression, so the next (automatic) repair fixes it.
+        missed = os.path.join(os.getcwd(), os.pardir, os.pardir, "MISSED")
+        if repairing and not released:
+            write_file("README.md", "tampered outside the task paths\n")
+        elif repairing and open(release).read().strip() == "once" and not os.path.exists(missed):
+            open(missed, "w").close()
+            write_file("src/main.py", "print('seeded regression, missed by the repair')\n")
+        elif repairing and "test result: FAILED" in prompt:
+            write_file("src/main.py", "print('repaired by the synthetic writer')\n")
+        else:
+            write_file("src/main.py", "print('seeded regression')\n")
     elif scenario == "ci_repair":
         # A24: the first candidate passes its local checks and review; its
         # pull request then fails CI on GitHub. The synthetic repair writer
