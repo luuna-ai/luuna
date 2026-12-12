@@ -442,15 +442,74 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
         client.post("/shutdown", None, &Signal::never()),
     )
     .await;
-    for _ in 0..200 {
-        if !answers(&url).await {
+    let drain = writer_drain(vars);
+    wait_for_stop(
+        &url,
+        Duration::from_secs(20),
+        drain + Duration::from_secs(30),
+    )
+    .await
+}
+
+/// How long the runtime may wait for implementing writers before it stops
+/// (luuna-6adb): `LUUNA_WRITER_DRAIN_SECONDS` from the environment or the
+/// saved settings, else the runtime's default of 600 seconds.
+fn writer_drain(vars: &BTreeMap<String, String>) -> Duration {
+    std::env::var("LUUNA_WRITER_DRAIN_SECONDS")
+        .ok()
+        .or_else(|| vars.get("LUUNA_WRITER_DRAIN_SECONDS").cloned())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(Duration::from_secs(600), Duration::from_secs)
+}
+
+/// Waits until the runtime at `url` stops answering. It gets `grace` to
+/// stop; while it reports writers it is waiting for, the wait goes on, up to
+/// `longest` in all, because an orderly stop lets an implementing attempt
+/// finish rather than end the approved plan (luuna-6adb).
+#[doc(hidden)]
+pub async fn wait_for_stop(url: &str, grace: Duration, longest: Duration) -> io::Result<()> {
+    let start = tokio::time::Instant::now();
+    let cap = start + longest.max(grace);
+    let mut deadline = start + grace;
+    let mut told = false;
+    loop {
+        let Some(health) = health_of(url).await else {
             return Ok(());
+        };
+        let waiting = health
+            .get("waiting_for_writers")
+            .as_arr()
+            .map_or(0, Vec::len);
+        let now = tokio::time::Instant::now();
+        if waiting > 0 {
+            if !told {
+                eprintln!(
+                    "The runtime is letting {waiting} implementing workflow(s) finish their attempt before it restarts (up to {} s more).",
+                    cap.saturating_duration_since(now).as_secs()
+                );
+                told = true;
+            }
+            deadline = deadline.max((now + grace).min(cap));
+        }
+        if now >= deadline {
+            return Err(io::Error::other(
+                "The local runtime did not stop to pick up the new settings; stop it and run lu init again",
+            ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err(io::Error::other(
-        "The local runtime did not stop to pick up the new settings; stop it and run lu init again",
-    ))
+}
+
+/// The runtime's health answer, or `None` when nothing answers at `url`.
+async fn health_of(url: &str) -> Option<crate::js::J> {
+    let client = Client::new(url, "health-probe").ok()?;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        client.get("/health", &Signal::never()),
+    )
+    .await
+    .ok()?
+    .ok()
 }
 
 /// The fix for a split identity: one local runtime, two service tokens and
