@@ -1509,6 +1509,14 @@ async fn a_runtime_older_than_the_installed_build_is_noted_not_refused() {
         })),
         other => panic!("unexpected request: {other}"),
     });
+    // A runtime from before this change reports no list: unknown, not none.
+    let older = support::serve(|request| match request.path.as_str() {
+        "/api/v1/health" | "/health" => support::json(serde_json::json!({
+            "status": "ok",
+            "build_identity": "sha256:0123456789abcdef0123"
+        })),
+        other => panic!("unexpected request: {other}"),
+    });
     let client = luuna_tui::client::Client::new(&server.url(), "token").unwrap();
     let newer = installed("sha256:fedcba9876543210fedc");
     let note = luuna_tui::setup::stale_build_note(&client, &newer, "lu")
@@ -1520,6 +1528,15 @@ async fn a_runtime_older_than_the_installed_build_is_noted_not_refused() {
     assert!(note.contains("2 active runs"), "{note}");
     assert!(note.contains("lu shutdown"), "{note}");
     assert!(!note.contains('\n'), "{note}");
+    let older = luuna_tui::client::Client::new(&older.url(), "token").unwrap();
+    let unknown = luuna_tui::setup::stale_build_note(&older, &newer, "lu")
+        .await
+        .expect("a note for a different build");
+    assert!(!unknown.contains("no runs are active"), "{unknown}");
+    assert!(
+        unknown.contains("does not report its active runs"),
+        "{unknown}"
+    );
     // The same build, an installed runtime that cannot say, or none at all: no note.
     let same = installed("sha256:0123456789abcdef0123");
     assert_eq!(

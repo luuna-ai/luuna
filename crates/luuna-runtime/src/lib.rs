@@ -504,10 +504,17 @@ impl AppState {
     /// The runs holding one of the active slots, sorted: what an orderly
     /// stop signals (or, for implementing writers, waits for). A launcher
     /// reads them from health before it restarts the runtime (luuna-bd04).
-    pub(crate) fn active_runs(&self) -> Vec<String> {
-        let mut runs: Vec<String> = recover(&self.active).keys().cloned().collect();
+    /// Admission holds the slots' lock across database work, and health
+    /// never waits on the database, so `None` (unknown) while it is held.
+    pub(crate) fn active_runs(&self) -> Option<Vec<String>> {
+        let active = match self.active.try_lock() {
+            Ok(active) => active,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let mut runs: Vec<String> = active.keys().cloned().collect();
         runs.sort();
-        runs
+        Some(runs)
     }
 
     /// End the wait for writers at once; they are then interrupted as any
@@ -2302,6 +2309,28 @@ mod ownership_tests {
             active.insert("run-b".into(), watch::channel(false).0);
             active.insert("run-a".into(), watch::channel(false).0);
         }
+        assert_eq!(
+            health(app.clone()).await["active_runs"],
+            json!(["run-a", "run-b"])
+        );
+        // An admission holds the slots' lock across database work; health
+        // answers at once and reports the list as unknown meanwhile.
+        let slots = state.active.clone();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = slots.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        });
+        held_rx.recv().unwrap();
+        let busy = tokio::time::timeout(Duration::from_secs(30), health(app.clone()))
+            .await
+            .expect("health must not wait for the slots' lock");
+        assert_eq!(busy["active_runs"], Value::Null, "{busy}");
+        assert!(busy["build_identity"].is_string(), "{busy}");
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
         assert_eq!(health(app).await["active_runs"], json!(["run-a", "run-b"]));
     }
 

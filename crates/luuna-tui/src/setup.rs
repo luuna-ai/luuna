@@ -1600,11 +1600,13 @@ pub async fn stale_build_note(client: &Client, installed: &Path, program: &str) 
         return None;
     }
     let short = |identity: &str| identity.chars().take(19).collect::<String>();
-    let active = health.get("active_runs").as_arr().map_or(0, Vec::len);
-    let runs = match active {
-        0 => "no runs are active".to_owned(),
-        1 => "1 active run would be stopped (an implementing writer may finish its attempt first)".to_owned(),
-        n => format!("{n} active runs would be stopped (implementing writers may finish their attempt first)"),
+    // A runtime from before luuna-bd04, or one busy admitting a run, does
+    // not say which runs are active: say so rather than imply none are.
+    let runs = match health.get("active_runs").as_arr().map(Vec::len) {
+        None => "it does not report its active runs, so check them with run list first".to_owned(),
+        Some(0) => "no runs are active".to_owned(),
+        Some(1) => "1 active run would be stopped (an implementing writer may finish its attempt first)".to_owned(),
+        Some(n) => format!("{n} active runs would be stopped (implementing writers may finish their attempt first)"),
     };
     Some(format!(
         "Luuna: the running runtime is build {}, not the installed {}; commands still answer from the running one. To load the new build, run {program} shutdown and then any {program} command ({runs}).",

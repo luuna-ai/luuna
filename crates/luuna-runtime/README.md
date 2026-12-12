@@ -82,7 +82,8 @@ an override). The route is unauthenticated, so it carries names and none/set sta
 flag values, wrapper paths or config file paths. `active_runs` lists the ids of the runs
 holding one of the active slots (the ones an orderly stop signals, or waits for while they
 implement), as `waiting_for_writers` lists ids during that wait, so a launcher can report or wait
-for them before it restarts the runtime (luuna-bd04). `luuna-runtime build-identity` prints the
+for them before it restarts the runtime (luuna-bd04); it is `null` (unknown) while a run admission
+holds the slots, since health never waits on that work. `luuna-runtime build-identity` prints the
 binary's `build_identity` and exits, reading no settings and no data directory; `lu` compares it
 with the running runtime's and, when they differ (a rebuild not yet loaded), keeps answering from
 the running runtime with one note on stderr. All other endpoints
