@@ -389,6 +389,11 @@ fn normalize(result: &mut ScoutResult, root: &Path) {
     for path in &mut result.proposal.paths {
         *path = normalize_path(path, root);
     }
+    for part in result.proposal.parts.iter_mut().flatten() {
+        for path in &mut part.paths {
+            *path = normalize_path(path, root);
+        }
+    }
 }
 
 /// A `<repository>/<relative path>` under the scouting root: `/`-separated,
@@ -835,6 +840,23 @@ mod tests {
         let parsed = parse_result(&text, &assignment).unwrap();
         assert_eq!(parsed.proposal.paths, vec!["app/src"]);
         assert_eq!(parsed.evidence[0].reference, "app/src/main.py:1");
+        // So are the paths of proposed parts (luuna-e286 review).
+        let part = |title: &str, path: String| Part {
+            title: title.into(),
+            intent: "Change it.".into(),
+            paths: vec![path],
+            criteria: vec!["it changes".into()],
+        };
+        let mut parted = valid();
+        parted.proposal.parts = Some(vec![
+            part("Source", "./app/src/".into()),
+            part("Root", format!("{}/app", root.path().display())),
+        ]);
+        let text = serde_json::to_string(&parted).unwrap();
+        let parsed = parse_result(&text, &assignment).unwrap();
+        let parts = parsed.proposal.parts.unwrap();
+        assert_eq!(parts[0].paths, ["app/src"]);
+        assert_eq!(parts[1].paths, ["app"]);
         // Still refused: escapes, other absolute paths, empty paths.
         for bad in [
             "/etc/passwd",
