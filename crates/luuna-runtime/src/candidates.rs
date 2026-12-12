@@ -995,7 +995,13 @@ fn static_cost(recipe: &CheckRecipe) -> u64 {
 /// `cargo fetch`, …). Every other check may need what it installs, so
 /// preparation always runs first, in manifest order, whatever it costs.
 fn is_preparation(recipe: &CheckRecipe) -> bool {
-    let id = recipe.id.to_lowercase();
+    is_preparation_step(&recipe.id, &recipe.executable, &recipe.args)
+}
+
+/// [`is_preparation`] for any recipe shape, so a baseline's manifest checks
+/// are recognised by the same rule as a candidate's required checks.
+pub(crate) fn is_preparation_step(id: &str, executable: &str, args: &[String]) -> bool {
+    let id = id.to_lowercase();
     if ["install", "setup", "prepare", "deps", "bootstrap"]
         .iter()
         .any(|word| id.contains(word))
@@ -1003,22 +1009,21 @@ fn is_preparation(recipe: &CheckRecipe) -> bool {
     {
         return true;
     }
-    let exe = std::path::Path::new(&recipe.executable)
+    let exe = std::path::Path::new(executable)
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or(&recipe.executable)
+        .unwrap_or(executable)
         .to_lowercase();
-    let first = recipe.args.first().map(|arg| arg.to_lowercase());
+    let first = args.first().map(|arg| arg.to_lowercase());
     let first = first.as_deref();
     match exe.as_str() {
         "npm" | "pnpm" | "yarn" | "bun" => matches!(first, Some("ci" | "install" | "i")),
-        "pip" | "pip3" | "uv" | "poetry" | "pipenv" => recipe
-            .args
-            .iter()
-            .any(|arg| arg == "install" || arg == "sync"),
+        "pip" | "pip3" | "uv" | "poetry" | "pipenv" => {
+            args.iter().any(|arg| arg == "install" || arg == "sync")
+        }
         "bundle" => matches!(first, Some("install")),
         "cargo" => matches!(first, Some("fetch")),
-        "go" => recipe.args.iter().any(|arg| arg == "download"),
+        "go" => args.iter().any(|arg| arg == "download"),
         _ => false,
     }
 }
@@ -1034,7 +1039,7 @@ fn seconds_between(started: Option<&str>, finished: Option<&str>) -> Option<u64>
 fn cheapest_first<'a>(
     state: &AppState,
     project_id: &str,
-    mut recipes: Vec<&'a CheckRecipe>,
+    recipes: Vec<&'a CheckRecipe>,
 ) -> Vec<&'a CheckRecipe> {
     let mut recorded: BTreeMap<(String, String), u64> = BTreeMap::new();
     if let Ok(store) = state.store.lock() {
@@ -1065,8 +1070,16 @@ fn cheapest_first<'a>(
             .copied()
             .unwrap_or(fallback)
     };
-    // Stable sort: preparation recipes first in manifest order, then the
-    // rest cheapest first.
+    order_checks(recipes, cost)
+}
+
+/// Preparation recipes first, in manifest order whatever they cost (a test
+/// measured cheaper than its install must still wait for it); every other
+/// recipe cheapest first, ties in manifest order (luuna-aa6d).
+fn order_checks(
+    mut recipes: Vec<&CheckRecipe>,
+    cost: impl Fn(&CheckRecipe) -> u64,
+) -> Vec<&CheckRecipe> {
     recipes.sort_by_key(|recipe| {
         if is_preparation(recipe) {
             (0, 0)
@@ -1978,7 +1991,7 @@ fn keep_rejected_review(
 
 #[cfg(test)]
 mod preparation_order_tests {
-    use super::{is_preparation, static_cost};
+    use super::{is_preparation, order_checks, static_cost};
     use luuna_domain::CheckRecipe;
 
     fn recipe(id: &str, exe: &str, args: &[&str]) -> CheckRecipe {
@@ -2024,15 +2037,53 @@ mod preparation_order_tests {
         let install = recipe("npm-install", "npm", &["install"]);
         let test = recipe("npm-test", "npm", &["test"]);
         let fmt = recipe("cargo-fmt", "cargo", &["fmt", "--all", "--", "--check"]);
-        let mut recipes = [&test, &fmt, &install];
-        recipes.sort_by_key(|r| {
-            if is_preparation(r) {
-                (0, 0)
-            } else {
-                (1, static_cost(r))
-            }
-        });
-        let ids: Vec<&str> = recipes.iter().map(|r| r.id.as_str()).collect();
+        let ordered = order_checks(vec![&test, &fmt, &install], static_cost);
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["npm-install", "cargo-fmt", "npm-test"]);
+    }
+
+    #[test]
+    fn a_manifest_listing_npm_test_before_npm_install_still_installs_first() {
+        // luuna-aa6d: PR #151 kept manifest order, so this manifest brought the
+        // bug back. Recorded durations make the install the most expensive.
+        let test = recipe("npm-test", "npm", &["test"]);
+        let install = recipe("npm-install", "npm", &["install"]);
+        let ci = recipe("pip-deps", "pip", &["install", "-r", "requirements.txt"]);
+        let cost = |r: &luuna_domain::CheckRecipe| match r.id.as_str() {
+            "npm-test" => 3,
+            "npm-install" => 90,
+            "pip-deps" => 40,
+            _ => unreachable!(),
+        };
+        let ordered = order_checks(vec![&test, &install, &ci], cost);
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["npm-install", "pip-deps", "npm-test"]);
+    }
+
+    #[test]
+    fn every_other_check_stays_cheapest_first() {
+        // luuna-aa6d: PR #151 turned cheapest-first off for every project.
+        let suite = recipe("workspace", "cargo", &["test", "--workspace"]);
+        let unit = recipe("unit", "npm", &["test"]);
+        let lint = recipe("lint", "npm", &["run", "lint"]);
+        let build = recipe("build", "npm", &["run", "build"]);
+        let install = recipe("npm-ci", "npm", &["ci"]);
+        let measured = recipe("slow-lint", "npm", &["run", "lint:all"]);
+        let cost = |r: &luuna_domain::CheckRecipe| {
+            if r.id == "slow-lint" {
+                900
+            } else {
+                static_cost(r)
+            }
+        };
+        let ordered = order_checks(
+            vec![&suite, &unit, &measured, &lint, &build, &install],
+            cost,
+        );
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["npm-ci", "lint", "build", "unit", "slow-lint", "workspace"]
+        );
     }
 }
