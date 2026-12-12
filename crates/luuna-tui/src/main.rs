@@ -263,12 +263,12 @@ async fn main() -> std::process::ExitCode {
                     }
                 }
             }
-            if init || !vars.is_empty() {
-                // `lu restart` records the restart and the runtime stops
-                // (luuna-fe51); Luuna then starts it again, as it would on
-                // the next launch, once the old process has stopped.
-                let restart =
-                    !init && !offline(&argv) && argv.first().map(String::as_str) == Some("restart");
+            // `lu restart` records the restart and the runtime stops
+            // (luuna-fe51); Luuna then starts it again once the old process
+            // has stopped, also when its settings come only from this shell.
+            let restart =
+                !init && !offline(&argv) && argv.first().map(String::as_str) == Some("restart");
+            if init || restart || !vars.is_empty() {
                 let saved = restart.then(|| vars.clone());
                 let mut command = tokio::process::Command::new(std::env::current_exe()?);
                 command

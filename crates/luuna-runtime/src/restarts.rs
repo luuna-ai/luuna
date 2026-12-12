@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{BufRead, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::Ordering::SeqCst,
 };
@@ -66,7 +66,9 @@ fn log_path(data_dir: &Path) -> PathBuf {
     data_dir.join(LOG)
 }
 
-/// Append one event to the log, flushed to disk before it is reported.
+/// Append one event to the log, flushed to disk before it is reported. A
+/// record a crash cut short (no final newline) is ended first, so it stays
+/// a line of its own that [`read_log`] skips and the new event is kept.
 fn append(data_dir: &Path, event_type: &str, payload: Value) -> std::io::Result<Value> {
     let event = json!({
         "event_id": uuid::Uuid::new_v4().to_string(),
@@ -74,11 +76,31 @@ fn append(data_dir: &Path, event_type: &str, payload: Value) -> std::io::Result<
         "timestamp": now(),
         "payload": payload,
     });
+    let path = log_path(data_dir);
+    let torn = match fs::File::open(&path) {
+        Ok(mut file) => {
+            let length = file.metadata()?.len();
+            if length == 0 {
+                false
+            } else {
+                let mut last = [0u8; 1];
+                file.seek(SeekFrom::End(-1))?;
+                file.read_exact(&mut last)?;
+                last[0] != b'\n'
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path(data_dir))?;
-    let mut line = serde_json::to_vec(&event).map_err(std::io::Error::other)?;
+        .open(&path)?;
+    let mut line = Vec::new();
+    if torn {
+        line.push(b'\n');
+    }
+    line.extend(serde_json::to_vec(&event).map_err(std::io::Error::other)?);
     line.push(b'\n');
     file.write_all(&line)?;
     file.sync_data()?;
@@ -86,23 +108,18 @@ fn append(data_dir: &Path, event_type: &str, payload: Value) -> std::io::Result<
 }
 
 /// Every event in the log, oldest first. A line that does not parse (a
-/// write cut short by a crash) is skipped.
+/// write cut short by a crash, even mid-character) is skipped.
 pub fn read_log(data_dir: &Path) -> std::io::Result<Vec<Value>> {
-    let file = match fs::File::open(log_path(data_dir)) {
-        Ok(file) => file,
+    let bytes = match fs::read(log_path(data_dir)) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut events = Vec::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line?;
-        if let Ok(event) = serde_json::from_str::<Value>(&line) {
-            if event.is_object() {
-                events.push(event);
-            }
-        }
-    }
-    Ok(events)
+    Ok(bytes
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(Value::is_object)
+        .collect())
 }
 
 /// Record `runtime.started` for a runtime that just opened its data
@@ -205,10 +222,25 @@ pub async fn restart(
             "the requester's name is longer than {MAX_REQUESTER_BYTES} bytes"
         )));
     }
+    // Hold admission while deciding: every admitted mutation (a baseline
+    // start among them) has finished and none can start, so no baseline can
+    // slip in between the check and the stop. A refusal reopens admission.
+    let admission = state.admission.clone();
+    let write = admission.write();
+    tokio::pin!(write);
+    let guard = tokio::time::timeout(crate::ADMISSION_DRAIN, write.as_mut())
+        .await
+        .ok();
     if state.shutting_down() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "runtime is shutting down".into(),
+        ));
+    }
+    if guard.is_none() && !request.force {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "requests that change runtime state are still running; try the restart again shortly, or force it".into(),
         ));
     }
     let (in_flight, checkout_baselines) = in_flight(&state)?;
@@ -259,10 +291,11 @@ pub async fn restart(
             .map(|name| format!(" by {name}"))
             .unwrap_or_default()
     );
-    // The same stop as `POST /api/v1/shutdown`: admission closes before the
-    // answer, so a client that saw 202 can never start new work.
+    // The same stop as `POST /api/v1/shutdown`: admission is closed before
+    // the answer, so a client that saw 202 can never start new work.
+    state.shutting_down.store(true, SeqCst);
+    drop(guard);
     state.request_shutdown();
-    state.close_admission().await;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({
@@ -314,4 +347,28 @@ fn in_flight(state: &AppState) -> Result<(Vec<Value>, Vec<String>), ApiError> {
         }));
     }
     Ok((runs, checkout_baselines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_cut_short_by_a_crash_does_not_swallow_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), STARTED, json!({"n": 1})).unwrap();
+        // A crash mid-write: no newline, and a character cut in half.
+        let mut torn = br#"{"type":"runtime.restart_requested","payload":{"reason":"caf"#.to_vec();
+        torn.push(0xc3);
+        fs::OpenOptions::new()
+            .append(true)
+            .open(log_path(dir.path()))
+            .unwrap()
+            .write_all(&torn)
+            .unwrap();
+        append(dir.path(), STARTED, json!({"n": 2})).unwrap();
+        let events = read_log(dir.path()).unwrap();
+        let kept: Vec<&Value> = events.iter().map(|e| &e["payload"]["n"]).collect();
+        assert_eq!(kept, [&json!(1), &json!(2)], "{events:?}");
+    }
 }
