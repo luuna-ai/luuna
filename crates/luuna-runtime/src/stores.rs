@@ -379,6 +379,35 @@ pub(crate) async fn is_ancestor(state: &AppState, root: &Path, base: &str, head:
                 .is_some())
 }
 
+/// Whether `base` has definitely left the local branch `branch`: the branch
+/// resolves and git answers that `base` is not its ancestor, as when a squash
+/// merge replaced the commit (luuna-5971). Any git failure, a missing branch
+/// or a timeout answers no, so only a definite answer abandons work.
+pub(crate) async fn left_branch(state: &AppState, root: &Path, base: &str, branch: &str) -> bool {
+    if base.is_empty() || branch.is_empty() {
+        return false;
+    }
+    let tip = format!("refs/heads/{branch}^{{commit}}");
+    let Some(tip) = git_read(state, root, &["rev-parse", "--verify", "--quiet", &tip]).await else {
+        return false;
+    };
+    let run = tokio::process::Command::new(&state.config.git_program)
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", base, &tip])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    // Exit 1 is git's "not an ancestor"; 128 (an unknown commit) and every
+    // other failure decide nothing.
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(30), run).await,
+        Ok(Ok(status)) if status.code() == Some(1)
+    )
+}
+
 /// How far back [`store_base`] walks Luuna's own store commits.
 const STORE_WALK_LIMIT: usize = 1000;
 

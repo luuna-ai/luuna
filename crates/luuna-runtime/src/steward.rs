@@ -1187,21 +1187,23 @@ fn has_current_work(state: &AppState, ticket: &Ticket, track: &Track) -> bool {
 }
 
 /// Whether a workflow's hands-off driver last stopped because the default
-/// branch changed the paths its plan writes (luuna-fbca): the plan is stale and
-/// the ticket needs a new one.
+/// branch changed the paths its plan writes (luuna-fbca), or the runtime
+/// abandoned the workflow because it can never implement (luuna-5971): the
+/// plan is stale, not failed, and the ticket needs a new one.
 fn stopped_for_replan(events: &[luuna_domain::EventEnvelope]) -> bool {
-    events
-        .iter()
-        .rev()
-        .find(|e| {
-            matches!(
-                e.event_type.as_str(),
-                "workflow.hands_off" | "workflow.hands_off_stopped"
-            )
-        })
-        .filter(|e| e.event_type == "workflow.hands_off_stopped")
-        .and_then(|e| e.payload["reason"].as_str())
-        .is_some_and(|reason| reason.contains(crate::writer::MAIN_CHANGED_WRITER_PATHS))
+    events.iter().any(|e| e.event_type == "workflow.abandoned")
+        || events
+            .iter()
+            .rev()
+            .find(|e| {
+                matches!(
+                    e.event_type.as_str(),
+                    "workflow.hands_off" | "workflow.hands_off_stopped"
+                )
+            })
+            .filter(|e| e.event_type == "workflow.hands_off_stopped")
+            .and_then(|e| e.payload["reason"].as_str())
+            .is_some_and(|reason| reason.contains(crate::writer::MAIN_CHANGED_WRITER_PATHS))
 }
 
 /// Resume a paused repair once no workflow of the project holds the writer
@@ -1442,6 +1444,32 @@ mod tests {
             day_ago,
         );
         assert_eq!(failed.consecutive_failures, 1);
+    }
+
+    #[test]
+    fn an_abandoned_workflow_is_a_replan_not_a_failure() {
+        let event = |kind: &str, reason: &str| luuna_domain::EventEnvelope {
+            schema_version: "1".into(),
+            event_id: kind.into(),
+            sequence: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            project_id: "project".into(),
+            run_id: "w".into(),
+            event_type: kind.into(),
+            payload: json!({"reason": reason}),
+        };
+        let stopped = event(
+            "workflow.hands_off_stopped",
+            "implementation refused: repository app: the approved base is no longer on the default branch main",
+        );
+        assert!(!stopped_for_replan(std::slice::from_ref(&stopped)));
+        assert!(stopped_for_replan(&[
+            event(
+                "workflow.abandoned",
+                "the approved base is no longer on the default branch main"
+            ),
+            stopped,
+        ]));
     }
 
     #[test]

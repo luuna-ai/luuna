@@ -598,6 +598,87 @@ fn a_ticket_revised_after_approval_blocks_scheduling_until_replanned() {
 }
 
 #[test]
+fn an_approved_workflow_that_can_never_start_is_abandoned() {
+    let (mut store, hash) = confirmed_store();
+    store.create_ticket(&ticket(), "key").unwrap();
+    let plan = plan(&hash, 1, 1);
+    let run = store.open_plan_workflow("workflow-1", &plan).unwrap();
+    store
+        .approve_plan(&run.id, run.revision, &approval(&plan))
+        .unwrap();
+    // Current bindings and no reason: nothing to abandon.
+    assert!(store
+        .abandon_unstarted_workflow(&run.id, None)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().unwrap().state,
+        RunState::Approved
+    );
+    // The ticket is revised: the plan can never implement (luuna-5971).
+    store
+        .update_ticket(
+            "ticket-1",
+            1,
+            "Changed intent",
+            "Different work.",
+            &["new bar".into()],
+        )
+        .unwrap();
+    let abandoned = store
+        .abandon_unstarted_workflow(&run.id, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(abandoned.state, RunState::Cancelled);
+    let events = store.events_after(&run.id, 0).unwrap();
+    let event = events
+        .iter()
+        .find(|e| e.event_type == "workflow.abandoned")
+        .unwrap();
+    assert!(
+        event.payload["reason"]
+            .as_str()
+            .unwrap()
+            .contains("re-plan"),
+        "{event:?}"
+    );
+    assert_eq!(
+        events.last().unwrap().payload["abandoned"],
+        serde_json::json!(true)
+    );
+    // A settled run is left alone.
+    assert!(store
+        .abandon_unstarted_workflow(&run.id, Some("again"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_started_workflow_is_never_abandoned() {
+    let (mut store, hash) = confirmed_store();
+    store.create_ticket(&ticket(), "key").unwrap();
+    let plan = plan(&hash, 1, 1);
+    let run = store.open_plan_workflow("workflow-1", &plan).unwrap();
+    store
+        .approve_plan(&run.id, run.revision, &approval(&plan))
+        .unwrap();
+    store
+        .append_event(&run.id, "run.implementing", serde_json::json!({}))
+        .unwrap();
+    assert!(store
+        .abandon_unstarted_workflow(
+            &run.id,
+            Some("the approved base is no longer on the default branch main")
+        )
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().unwrap().state,
+        RunState::Approved
+    );
+}
+
+#[test]
 fn leases_are_exclusive_attempts_are_budgeted_and_restart_abandons_both() {
     let (mut store, hash) = confirmed_store();
     store.create_ticket(&ticket(), "key").unwrap();

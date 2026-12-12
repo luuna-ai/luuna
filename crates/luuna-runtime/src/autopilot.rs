@@ -724,7 +724,7 @@ fn pending_publication(store: &luuna_storage::Store, run_id: &str) -> Option<Str
 
 /// A refusal that only means "not now": the run or its repository writer slot
 /// is held by other work, or the runtime's four active runs are in use.
-fn busy(status: StatusCode, reason: &str) -> bool {
+pub(crate) fn busy(status: StatusCode, reason: &str) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS
         || (status == StatusCode::CONFLICT
             && (reason.contains("one writer per repository")

@@ -189,13 +189,8 @@ impl Harness {
         }
         panic!("baseline did not complete: {}", self.run(id).await);
     }
-    /// Ticket, plan and a hands-off approval: the last call any client makes.
-    pub async fn approve_hands_off(
-        &self,
-        scenario: &str,
-        budgets: Value,
-        hands_off: bool,
-    ) -> String {
+    /// Ticket and plan, not yet approved: the opened plan and its workflow run.
+    pub async fn open_plan(&self, scenario: &str, budgets: Value) -> (Value, String) {
         let (status, ticket) = self
             .request(
                 "POST",
@@ -221,7 +216,20 @@ impl Harness {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{opened}");
-        let plan = &opened["plan"];
+        (
+            opened["plan"].clone(),
+            opened["run"]["id"].as_str().unwrap().to_owned(),
+        )
+    }
+    /// Ticket, plan and a hands-off approval: the last call any client makes.
+    pub async fn approve_hands_off(
+        &self,
+        scenario: &str,
+        budgets: Value,
+        hands_off: bool,
+    ) -> String {
+        let (plan, run) = self.open_plan(scenario, budgets).await;
+        let plan = &plan;
         let (status, approved) = self
             .request(
                 "POST",
@@ -235,7 +243,7 @@ impl Harness {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED, "{approved}");
-        opened["run"]["id"].as_str().unwrap().to_owned()
+        run
     }
     /// Wait, without acting, until the workflow's pull request is open.
     pub async fn published(&self, id: &str) -> Value {
