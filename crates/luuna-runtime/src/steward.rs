@@ -25,7 +25,7 @@ use axum::{
 };
 use luuna_domain::{AutonomyLevel, RunState, Ticket};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -192,9 +192,12 @@ pub(crate) fn ensure(state: &AppState, project: &str) {
 /// Within-process memory that need not survive a restart.
 #[derive(Default)]
 struct Memory {
-    /// Baselines started, by repository and commit, so a failing baseline is
-    /// not restarted every tick.
-    baselines: HashSet<(String, String)>,
+    /// Baseline runs started, by repository and commit, so one starts per
+    /// current base and a failing baseline is not restarted every tick.
+    baselines: HashMap<(String, String), String>,
+    /// The last refusal recorded per repository and commit: a refused start
+    /// is retried every tick but recorded once per reason.
+    refused: HashMap<(String, String), String>,
     /// Runs seen stuck at `run.validating` on the previous tick.
     validating: HashSet<String>,
 }
@@ -807,18 +810,16 @@ async fn offer(
         .all(|r| RECHECKABLE.contains(&r.as_str()))
     {
         let plan = latest.expect("checked above");
-        for (repository, commit) in &plan.base_commits {
-            if memory
-                .baselines
-                .insert((repository.clone(), commit.clone()))
-            {
-                start_baseline(state, project, repository, commit).await;
-            }
+        match wait_for_baseline(state, project, ticket, &plan, memory).await {
+            BaselineWait::Replan(reason) => record(
+                state,
+                project,
+                REPLAN_EVENT,
+                json!({"ticket": ticket, "plan": plan_id, "plan_revision": revision,
+                    "reason": reason}),
+            ),
+            BaselineWait::Waiting(reason) => waiting(reason, json!(failing)),
         }
-        waiting(
-            "the plan waits for a passing baseline at its base".into(),
-            json!(failing),
-        );
         return;
     }
     needs_human(
@@ -833,11 +834,140 @@ async fn offer(
     .await;
 }
 
-async fn start_baseline(state: &AppState, project: &str, repository: &str, commit: &str) {
+/// What a plan that lacks only a baseline waits on (luuna-9e7c).
+enum BaselineWait {
+    /// The default branch moved past the plan's base. A baseline binds only
+    /// the current base, so this plan can never get one: scout it again.
+    Replan(String),
+    /// The plan stays and is offered again next tick; the reason says why.
+    Waiting(String),
+}
+
+/// Start one baseline at the current base of each repository the plan
+/// waits on, and say what the plan waits for (luuna-9e7c). A merge to the
+/// default branch moves the current base, and the baseline at the old base
+/// can never bind a new plan: the steward starts the baseline at the new
+/// base, once, however many plans wait, and a waiting plan made on the old
+/// base is scouted again on the new one. Nothing about it is silent: every
+/// start, refusal, failed baseline and replan is an event with a reason.
+async fn wait_for_baseline(
+    state: &AppState,
+    project: &str,
+    ticket: &str,
+    plan: &luuna_domain::PlanRevision,
+    memory: &mut Memory,
+) -> BaselineWait {
+    let current_ticket = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.get_ticket(ticket).ok().flatten());
+    let Some(current_ticket) = current_ticket else {
+        return BaselineWait::Waiting(format!(
+            "ticket {ticket} could not be read to find the current base"
+        ));
+    };
+    let bases = match crate::writer::plan_bases(state, &current_ticket).await {
+        Ok((_, bases)) => bases,
+        Err(ApiError(_, error)) => {
+            return BaselineWait::Waiting(format!(
+                "the current base could not be read for a baseline: {error}"
+            ))
+        }
+    };
+    let mut moved = Vec::new();
+    let mut reasons = Vec::new();
+    for (repository, base) in &plan.base_commits {
+        let current = match bases.get(repository) {
+            Some(Ok(current)) => current,
+            Some(Err(reason)) => {
+                reasons.push(format!(
+                    "repository {repository} has no current base for a baseline: {reason}"
+                ));
+                continue;
+            }
+            None => {
+                reasons.push(format!(
+                    "repository {repository} is not one of the ticket's repositories"
+                ));
+                continue;
+            }
+        };
+        reasons.push(
+            ensure_baseline(
+                state,
+                project,
+                repository,
+                current,
+                &plan.manifest_hash,
+                memory,
+            )
+            .await,
+        );
+        if current != base {
+            moved.push(format!("{repository} from {base} to {current}"));
+        }
+    }
+    if !moved.is_empty() {
+        return BaselineWait::Replan(format!(
+            "the default branch moved while the plan waited for a baseline ({}); a baseline binds only the current base, so the ticket is scouted again on it",
+            moved.join(", ")
+        ));
+    }
+    BaselineWait::Waiting(reasons.join("; "))
+}
+
+/// One baseline at `commit`, the repository's current base: none starts when
+/// one already ran or runs there, or the steward started one this process.
+/// A refused start (another baseline running, the active-run limit) is
+/// retried next tick and recorded once per reason. Returns what the plan
+/// waits for.
+async fn ensure_baseline(
+    state: &AppState,
+    project: &str,
+    repository: &str,
+    commit: &str,
+    manifest_hash: &str,
+    memory: &mut Memory,
+) -> String {
+    let key = (repository.to_owned(), commit.to_owned());
+    let latest = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.latest_baseline(project, repository).ok().flatten())
+        .filter(|b| b.identity.commit == commit && b.identity.manifest_hash == manifest_hash);
+    if let Some(latest) = &latest {
+        use luuna_domain::BaselineStatus;
+        match latest.status {
+            BaselineStatus::Passed => {
+                return format!(
+                    "the passing baseline at {commit} for {repository} applies at the next offer"
+                )
+            }
+            BaselineStatus::Running => {
+                return format!(
+                    "the plan waits for baseline run {} at {commit} for {repository}",
+                    latest.run_id
+                )
+            }
+            // A restart interrupted it: that is no verdict on the code.
+            BaselineStatus::Interrupted if !memory.baselines.contains_key(&key) => {}
+            status => {
+                return format!(
+                    "the baseline at the current base {commit} of {repository} settled {status:?} (run {}); the plan waits until a person fixes the default branch or runs the baseline again",
+                    latest.run_id
+                )
+            }
+        }
+    }
+    if let Some(run) = memory.baselines.get(&key) {
+        return format!("the plan waits for baseline run {run} at {commit} for {repository}");
+    }
     let request: crate::baselines::StartBaseline =
         match serde_json::from_value(json!({"repository_id": repository})) {
             Ok(request) => request,
-            Err(_) => return,
+            Err(error) => return format!("a baseline request could not be built: {error}"),
         };
     let result = crate::baselines::start_baseline(
         State(state.clone()),
@@ -846,19 +976,35 @@ async fn start_baseline(state: &AppState, project: &str, repository: &str, commi
     )
     .await;
     match result {
-        Ok((_, Json(run))) => record(
-            state,
-            project,
-            "autonomy.baseline_started",
-            json!({"repository": repository, "commit": commit, "run": run.id,
-                "reason": "plans wait for a passing baseline at this base"}),
-        ),
-        Err(ApiError(_, error)) => record(
-            state,
-            project,
-            "autonomy.baseline_refused",
-            json!({"repository": repository, "commit": commit, "reason": error}),
-        ),
+        Ok((_, Json(run))) => {
+            memory.refused.remove(&key);
+            memory.baselines.insert(key, run.id.clone());
+            record(
+                state,
+                project,
+                "autonomy.baseline_started",
+                json!({"repository": repository, "commit": commit, "run": run.id,
+                    "reason": "plans wait for a passing baseline at the repository's current base"}),
+            );
+            format!(
+                "the plan waits for baseline run {} at {commit} for {repository}",
+                run.id
+            )
+        }
+        Err(ApiError(_, error)) => {
+            if memory.refused.get(&key) != Some(&error) {
+                record(
+                    state,
+                    project,
+                    "autonomy.baseline_refused",
+                    json!({"repository": repository, "commit": commit, "reason": error}),
+                );
+                memory.refused.insert(key, error.clone());
+            }
+            format!(
+                "a baseline at {commit} for {repository} could not start yet ({error}); the steward tries again next tick"
+            )
+        }
     }
 }
 
