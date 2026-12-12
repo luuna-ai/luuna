@@ -788,6 +788,107 @@ pub async fn get(
     Ok(Json(view(&state, &record)?))
 }
 
+/// Most findings one person review may send back at once.
+const MAX_REVIEW_FINDINGS: usize = 20;
+/// Longest finding summary, in UTF-8 bytes.
+const MAX_FINDING_SUMMARY_BYTES: usize = 2000;
+/// Longest finding path, in UTF-8 bytes.
+const MAX_FINDING_PATH_BYTES: usize = 512;
+/// Longest reviewer name, in UTF-8 bytes (the hands-off `by` limit).
+const MAX_REVIEWER_BYTES: usize = 200;
+
+/// The body of `POST …/publication/repair`: the `POST …/repair` shape, plus
+/// the findings of a person's review of the published pull request
+/// (luuna-2c07). With findings the repair does not need a CI failure.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationRepairRequest {
+    pub candidate_hash: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub review_findings: Vec<ReviewFinding>,
+    pub reviewed_by: Option<String>,
+}
+
+/// One finding of a person's review of a published pull request, in the
+/// reviewer's words, optionally anchored to a file and line.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewFinding {
+    pub summary: String,
+    pub path: Option<String>,
+    pub line: Option<u64>,
+}
+
+/// The reviewer's name and the findings, trimmed and bounded, or the refusal.
+fn checked_review(
+    request: &PublicationRepairRequest,
+) -> Result<Option<(String, Vec<ReviewFinding>)>, ApiError> {
+    if request.review_findings.is_empty() {
+        if request.reviewed_by.is_some() {
+            return Err(unprocessable(
+                "reviewed_by names who reviewed the pull request; send it with review_findings",
+            ));
+        }
+        return Ok(None);
+    }
+    let by = request
+        .reviewed_by
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if by.is_empty() || by.len() > MAX_REVIEWER_BYTES {
+        return Err(unprocessable(format!(
+            "review findings need reviewed_by: the name of the person who reviewed the pull request (1 to {MAX_REVIEWER_BYTES} bytes)"
+        )));
+    }
+    if request.review_findings.len() > MAX_REVIEW_FINDINGS {
+        return Err(unprocessable(format!(
+            "at most {MAX_REVIEW_FINDINGS} review findings can be sent at once; {} were sent",
+            request.review_findings.len()
+        )));
+    }
+    let mut findings = Vec::new();
+    for (index, finding) in request.review_findings.iter().enumerate() {
+        let summary = finding.summary.trim();
+        if summary.is_empty() || summary.len() > MAX_FINDING_SUMMARY_BYTES {
+            return Err(unprocessable(format!(
+                "review finding {} needs a summary of 1 to {MAX_FINDING_SUMMARY_BYTES} bytes",
+                index + 1
+            )));
+        }
+        let path = finding
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        if let Some(path) = path {
+            if path.len() > MAX_FINDING_PATH_BYTES
+                || path.starts_with('/')
+                || path.split(['/', '\\']).any(|part| part == "..")
+            {
+                return Err(unprocessable(format!(
+                    "review finding {} names a path that is not relative to the repository root",
+                    index + 1
+                )));
+            }
+        }
+        if finding.line == Some(0) {
+            return Err(unprocessable(format!(
+                "review finding {} names line 0; lines count from 1",
+                index + 1
+            )));
+        }
+        findings.push(ReviewFinding {
+            summary: summary.to_owned(),
+            path: path.map(ToOwned::to_owned),
+            line: finding.line.filter(|_| path.is_some()),
+        });
+    }
+    Ok(Some((by.to_owned(), findings)))
+}
+
 /// `POST /api/v1/runs/{id}/publication/repair` with the exact candidate hash
 /// (and the provider and model, as for `POST …/repair`): the bounded repair
 /// after a published candidate's pull request failed CI (A24). The run's
@@ -805,8 +906,9 @@ pub async fn get(
 pub async fn repair(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(request): Json<crate::candidates::CandidateRequest>,
+    Json(request): Json<PublicationRepairRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let review = checked_review(&request)?;
     if state.active.lock().map_err(internal)?.contains_key(&id) {
         return Err(conflict(
             "workflow has active work; wait for it to settle, then request the repair",
@@ -868,7 +970,7 @@ pub async fn repair(
         .filter(|(_, r)| r.ci.state == CiState::Failure)
         .map(|(id, r)| (id.clone(), r.clone()))
         .collect();
-    if failing.is_empty() {
+    if failing.is_empty() && review.is_none() {
         let states: Vec<String> = record
             .repositories
             .iter()
@@ -891,7 +993,7 @@ pub async fn repair(
             })
             .collect();
         return Err(conflict(format!(
-            "a CI repair needs an observed CI failure on at least one pull request; none is observed: {}",
+            "a CI repair needs an observed CI failure on at least one pull request; none is observed: {}. A person's review findings on the pull request are sent with review_findings and reviewed_by (lu publication-repair <run> --finding <text> --by <name>)",
             states.join("; ")
         )));
     }
@@ -960,10 +1062,66 @@ pub async fn repair(
             "failed_checks": failed.iter().map(|c| json!({"name": c.name, "status": c.status, "conclusion": c.conclusion})).collect::<Vec<_>>(),
         }));
     }
-    let reason = format!(
-        "CI failed on the published pull request ({}); the developer sent the candidate to a bounded repair: the reviewed evidence is invalidated, the pull request stays open for the developer, and the next candidate revision is implemented in a fresh worktree with the CI failure in its evidence",
-        sentences.join("; ")
-    );
+    // A person's review findings, each tied to the pull request it was
+    // written on (one repository set has one pull request per repository).
+    let pull_requests: Vec<Value> = record
+        .repositories
+        .iter()
+        .filter_map(|(repository_id, r)| {
+            r.pull_request.as_ref().map(
+                |pr| json!({"repository_id": repository_id, "number": pr.number, "url": pr.url}),
+            )
+        })
+        .collect();
+    let review_findings: Option<(String, Vec<Value>)> = review.as_ref().map(|(by, findings)| {
+        let pull_request = (pull_requests.len() == 1).then(|| pull_requests[0].clone());
+        (
+            by.clone(),
+            findings
+                .iter()
+                .map(|f| {
+                    json!({
+                        "summary": f.summary,
+                        "path": f.path,
+                        "line": f.line,
+                        "pull_request": pull_request,
+                    })
+                })
+                .collect(),
+        )
+    });
+    let reason = match &review {
+        Some((by, findings)) => {
+            let listed: Vec<String> = findings
+                .iter()
+                .map(|f| match (&f.path, f.line) {
+                    (Some(path), Some(line)) => format!("{path}:{line}: {}", f.summary),
+                    (Some(path), None) => format!("{path}: {}", f.summary),
+                    _ => f.summary.clone(),
+                })
+                .collect();
+            let prs: Vec<String> = pull_requests
+                .iter()
+                .map(|pr| format!("pull request #{} ({})", pr["number"], pr["url"].as_str().unwrap_or_default()))
+                .collect();
+            let ci = if sentences.is_empty() {
+                String::new()
+            } else {
+                format!("; CI also failed ({})", sentences.join("; "))
+            };
+            format!(
+                "the published {} was reviewed by {by}, who found {} problem{}: {}{ci}; the candidate is sent to a bounded repair: the reviewed evidence is invalidated, the pull request stays open for the developer, and the next candidate revision is implemented in a fresh worktree with the review findings in its evidence",
+                if prs.is_empty() { "candidate".to_owned() } else { prs.join(", ") },
+                findings.len(),
+                if findings.len() == 1 { "" } else { "s" },
+                listed.join("; ")
+            )
+        }
+        None => format!(
+            "CI failed on the published pull request ({}); the developer sent the candidate to a bounded repair: the reviewed evidence is invalidated, the pull request stays open for the developer, and the next candidate revision is implemented in a fresh worktree with the CI failure in its evidence",
+            sentences.join("; ")
+        ),
+    };
     let hash = record.candidate_hash.clone();
     let invalidated = state
         .store
@@ -983,26 +1141,56 @@ pub async fn repair(
             &hash,
             &reason,
             &now,
-            (
-                "publication.repair_requested",
-                json!({
+            ("publication.repair_requested", {
+                let mut payload = json!({
                     "candidate_hash": hash,
                     "candidate_status": invalidated.status,
                     "observed_at": now,
                     "ci_failure": summary,
                     "reason": reason,
-                }),
-            ),
+                });
+                if let Some((by, findings)) = &review_findings {
+                    payload["reviewed_by"] = json!(by);
+                    payload["review_findings"] = json!(findings);
+                }
+                payload
+            }),
         )
         .map_err(storage_error)?;
-    let ci_failure = json!({
-        "observed_at": record.observed_at,
-        "repositories": summary,
-        "note": "observed on GitHub after the independent review; check names, statuses and conclusions only, no log content",
-    });
-    let (status, Json(run)) =
-        crate::writer::repair_after_ci_failure(state.clone(), id.clone(), request, ci_failure)
-            .await
+    let mut evidence = serde_json::Map::new();
+    if !summary.is_empty() {
+        evidence.insert(
+            "ci_failure".into(),
+            json!({
+                "observed_at": record.observed_at,
+                "repositories": summary,
+                "note": "observed on GitHub after the independent review; check names, statuses and conclusions only, no log content",
+            }),
+        );
+    }
+    if let Some((by, findings)) = &review_findings {
+        evidence.insert(
+            "review_findings".into(),
+            json!({
+                "reviewed_by": by,
+                "findings": findings,
+                "note": "written by a person who reviewed the published pull request after the independent review passed; each finding is a problem to fix within the ticket and its scope",
+            }),
+        );
+    }
+    let candidate_request = crate::candidates::CandidateRequest {
+        candidate_hash: request.candidate_hash,
+        auto_repair: false,
+        provider: request.provider,
+        model: request.model,
+    };
+    let (status, Json(run)) = crate::writer::repair_after_publication(
+        state.clone(),
+        id.clone(),
+        candidate_request,
+        Value::Object(evidence),
+    )
+    .await
             .map_err(|error| {
                 ApiError(
                     error.0,

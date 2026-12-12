@@ -509,6 +509,16 @@ def run_writer(request_id, kind, scenario, prompt):
         write_file("src/main.py", "print('repaired after the ci failure')\n" if repaired
                    else "print('repaired without ci evidence')\n" if repairing
                    else "print('implemented by the synthetic writer')\n")
+    elif scenario == "person_review_repair":
+        # luuna-2c07: the candidate passes its checks, its review and CI; a
+        # person's review of the published pull request then finds a problem.
+        # The synthetic repair writer only fixes what the runtime quoted: the
+        # `review_findings` evidence and the finding's own words.
+        repairing = "Repair feedback:" in prompt or "Repair feedback:" in (flag("--system-prompt") or "")
+        repaired = repairing and "review_findings" in prompt and "print the reviewed greeting" in prompt
+        write_file("src/main.py", "print('repaired after the review finding')\n" if repaired
+                   else "print('repaired without the review finding')\n" if repairing
+                   else "print('implemented by the synthetic writer')\n")
     elif scenario == "extension_error":
         send({"type": "extension_error", "extensionPath": "luuna-scope-guard.js",
               "event": "tool_call", "error": "synthetic scope guard failure"})
