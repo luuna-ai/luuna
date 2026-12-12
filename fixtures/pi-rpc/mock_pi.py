@@ -364,6 +364,18 @@ def run_scout(request_id, kind, message):
                            "checks": ["unit"]}}
     if area == "tests-checks":
         result["proposal"]["paths"].append(repository + "/tests")
+    if scenario in ("scout_wide", "scout_parts"):
+        # Ten paths across two subsystems: more than one writer attempt
+        # (luuna-e286). `scout_parts` also proposes the ordered breakdown.
+        result["proposal"]["paths"] = (
+            [f"{repository}/src/part{i}.py" for i in range(6)]
+            + [f"{repository}/tests/test_part{i}.py" for i in range(4)])
+    if scenario == "scout_parts":
+        result["proposal"]["parts"] = [
+            {"title": "Greeting core", "intent": "Add the greeting functions under src.",
+             "paths": [repository + "/src"], "criteria": ["the greeting functions exist"]},
+            {"title": "Greeting tests", "intent": "Cover the greeting functions with tests.",
+             "paths": [repository + "/tests"], "criteria": ["the greeting tests pass"]}]
     text = "Scout result:\n" + json.dumps(result)
     if scenario == "scout_invalid":
         text = "The ticket looks fine."

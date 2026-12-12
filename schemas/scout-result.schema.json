@@ -87,6 +87,52 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "parts": {
+          "description": "luuna-e286: the ordered breakdown a scout proposes when the change is too big for one writer attempt; the runtime files the parts as child tickets instead of one plan.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "intent",
+              "paths",
+              "criteria"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "intent": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "paths": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "criteria": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
         }
       }
     }

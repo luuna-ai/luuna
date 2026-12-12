@@ -800,3 +800,162 @@ async fn a_retry_replays_its_run_after_the_category_changes() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
 }
+
+/// luuna-e286: a proposal too big for one writer attempt (more than eight
+/// paths across subsystems) becomes ordered child tickets, not one plan.
+/// Returns the scouting view and the child tickets in order.
+async fn break_down(harness: &Harness, repo: &Path, scenario: Value) -> (Value, Vec<Value>) {
+    let ticket = harness.ready(repo).await;
+    scenarios(repo, scenario);
+    let ticket_id = ticket["id"].as_str().unwrap();
+    let (status, view) = harness.start(ticket_id, json!({"key": "wide"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let id = view["id"].as_str().unwrap().to_owned();
+    let view = harness.settled(&id).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert!(view.get("plan_id").is_none(), "{view}");
+    let (_, plans) = harness
+        .request("GET", &format!("/api/v1/tickets/{ticket_id}/plans"), None)
+        .await;
+    assert_eq!(plans.as_array().unwrap().len(), 0, "{plans}");
+    let mut children = Vec::new();
+    for child in view["children"].as_array().unwrap() {
+        let (status, child) = harness
+            .request(
+                "GET",
+                &format!("/api/v1/tickets/{}", child.as_str().unwrap()),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{child}");
+        assert_eq!(child["repository_ids"], json!(["app"]), "{child}");
+        assert!(
+            child["labels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("breakdown-part")),
+            "{child}"
+        );
+        assert!(
+            child["intent"].as_str().unwrap().contains(ticket_id),
+            "{child}"
+        );
+        children.push(child);
+    }
+    let events = harness.events(&id).await;
+    let broken = of_type(&events, "scouting.broken_down");
+    assert_eq!(broken.len(), 1, "{events:?}");
+    assert_eq!(broken[0]["payload"]["children"], view["children"]);
+    assert_eq!(of_type(&events, "scouting.plan_proposed").len(), 0);
+    // The same key replays the run: no second set of children.
+    let (status, again) = harness.start(ticket_id, json!({"key": "wide"})).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["children"], view["children"]);
+    (view, children)
+}
+
+#[tokio::test]
+async fn an_oversized_proposal_becomes_the_scouts_ordered_parts() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let (view, children) = break_down(
+        &harness,
+        repo.path(),
+        json!({"code-paths": "scout_parts", "*": "scout_wide"}),
+    )
+    .await;
+    assert_eq!(children.len(), 2, "{view}");
+    assert_eq!(
+        children[0]["title"],
+        "Greet the user, part 1 of 2: Greeting core"
+    );
+    assert_eq!(
+        children[1]["title"],
+        "Greet the user, part 2 of 2: Greeting tests"
+    );
+    assert_eq!(
+        children[0]["acceptance_criteria"],
+        json!(["the greeting functions exist"])
+    );
+    assert!(children[0]["intent"]
+        .as_str()
+        .unwrap()
+        .contains("Add the greeting functions under src."));
+    assert!(children[1]["intent"]
+        .as_str()
+        .unwrap()
+        .contains("app/tests"));
+    assert_eq!(
+        harness
+            .events(view["id"].as_str().unwrap())
+            .await
+            .iter()
+            .find(|e| e["type"] == "scouting.broken_down")
+            .unwrap()["payload"]["source"],
+        "scouts"
+    );
+}
+
+#[tokio::test]
+async fn without_proposed_parts_an_oversized_plan_splits_by_subsystem() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let (view, children) = break_down(&harness, repo.path(), json!({"*": "scout_wide"})).await;
+    assert_eq!(children.len(), 2, "{view}");
+    assert_eq!(children[0]["title"], "Greet the user, part 1 of 2: app/src");
+    assert_eq!(
+        children[1]["title"],
+        "Greet the user, part 2 of 2: app/tests"
+    );
+    let first = children[0]["intent"].as_str().unwrap();
+    assert!(first.contains("app/src/part0.py"), "{first}");
+    assert!(!first.contains("app/tests/"), "{first}");
+}
+
+/// A part is never split again: scouting it proposes one plan, however wide.
+#[tokio::test]
+async fn a_part_is_planned_whole() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    let (_, children) = break_down(&harness, repo.path(), json!({"*": "scout_wide"})).await;
+    let child = children[0]["id"].as_str().unwrap();
+    let (status, view) = harness.start(child, json!({"key": "part"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let view = harness.settled(view["id"].as_str().unwrap()).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert!(view["plan_id"].is_string(), "{view}");
+    assert!(view.get("children").is_none(), "{view}");
+}
+
+#[tokio::test]
+async fn a_testing_setup_ticket_is_planned_whole_however_wide() {
+    // A testing-setup ticket establishes the project's baseline in one plan:
+    // its parts would lose the purpose that admits it (luuna-e286 review).
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path()).await;
+    scenarios(repo.path(), json!({"*": "scout_wide"}));
+    let (status, ticket) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/tickets",
+            Some(json!({
+                "idempotency_key": "setup-ticket",
+                "title": "Set up the test baseline",
+                "intent": "Add the project's test runner and a first passing test.",
+                "acceptance_criteria": ["the checks run a test"],
+                "repository_ids": ["app"],
+                "purpose": "testing_setup",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ticket}");
+    let (status, view) = harness
+        .start(ticket["id"].as_str().unwrap(), json!({"key": "setup"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let view = harness.settled(view["id"].as_str().unwrap()).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert!(view["plan_id"].is_string(), "{view}");
+    assert!(view.get("children").is_none(), "{view}");
+}

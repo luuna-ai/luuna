@@ -1757,6 +1757,18 @@ fn format_scouting(v: &J) -> String {
             or(o(v, "plan_hash"), "?")
         ));
     }
+    // luuna-e286: too big for one writer attempt, filed as ordered parts.
+    if let J::Arr(children) = o(v, "children") {
+        if !children.is_empty() {
+            lines.push(format!(
+                "too big for one writer attempt: broken down into {} parts, planned in order:",
+                children.len()
+            ));
+            for (index, child) in children.iter().enumerate() {
+                lines.push(format!("  {}. {}", index + 1, s(child)));
+            }
+        }
+    }
     let approval = o(v, "approval");
     if approval.truthy() {
         lines.push(
@@ -2199,6 +2211,23 @@ mod tests {
         assert!(
             line(&format!(r#"{{{base},"active_runs":["a","b"]}}"#)).ends_with(" · 2 active runs")
         );
+    }
+
+    #[test]
+    fn a_broken_down_scouting_run_lists_its_parts_in_order() {
+        let view = js::parse(
+            r#"{"id":"scouting-1","ticket_id":"ticket-p","state":"settled","scouts":[],
+                "children":["ticket-a","ticket-b"]}"#,
+        )
+        .unwrap();
+        let text = format_scouting(&view);
+        assert!(
+            text.ends_with(
+                "broken down into 2 parts, planned in order:\n  1. ticket-a\n  2. ticket-b"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("approve the plan yourself"), "{text}");
     }
 
     #[test]
