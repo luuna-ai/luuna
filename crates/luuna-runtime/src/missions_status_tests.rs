@@ -841,6 +841,52 @@ async fn a_damaged_envelope_is_rewritten_from_the_last_projection() {
 }
 
 #[tokio::test]
+async fn an_envelope_that_no_longer_parses_keeps_the_projected_intent() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = enabled(&directory).await;
+    let ticket = delivered(&state, "ticket-a").await;
+    let issue = issue_of(&state, &ticket).await;
+    let envelope = json!({"luuna_ticket_schema": 1, "ticket_id": "ticket-a", "project_id": PROJECT,
+        "intent": ticket.intent, "acceptance_criteria": ticket.acceptance_criteria,
+        "repository_ids": ticket.repository_ids})
+    .to_string();
+    for damaged in [
+        envelope.trim_end_matches('}').to_owned(),
+        format!("{},}}", envelope.trim_end_matches('}')),
+    ] {
+        run(
+            &state,
+            &["update", &issue, &format!("--description={damaged}")],
+        )
+        .await;
+        let current = stored(&state, "ticket-a");
+        let restored = restore_envelope(&state, &current, current.revision)
+            .await
+            .unwrap();
+        assert_eq!(restored.intent, ticket.intent, "{damaged}");
+        assert!(restored.same_content(&ticket), "{restored:?}");
+    }
+    let foreign = envelope.replace("ticket-a", "ticket-b");
+    run(
+        &state,
+        &[
+            "update",
+            &issue,
+            &format!("--description={}", foreign.trim_end_matches('}')),
+        ],
+    )
+    .await;
+    let bytes = issues_file(&state);
+    let current = stored(&state, "ticket-a");
+    let ApiError(status, reason) = restore_envelope(&state, &current, current.revision)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT, "{reason}");
+    assert!(reason.contains("bound elsewhere"), "{reason}");
+    assert_eq!(issues_file(&state), bytes);
+}
+
+#[tokio::test]
 async fn an_envelope_of_another_ticket_is_never_overwritten() {
     let directory = tempfile::tempdir().unwrap();
     let state = enabled(&directory).await;

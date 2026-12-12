@@ -622,8 +622,8 @@ pub(crate) async fn reconcile_before_work(
 /// Restore the Luuna intent envelope of a ticket whose Missions description
 /// is no longer one (luuna-31d3), then reconcile it. A plain-text description
 /// (someone rewrote the issue outside Luuna) becomes the ticket's intent, as
-/// adoption reads one; a damaged envelope is rewritten from the ticket's last
-/// projection. An envelope that names another ticket or project is refused:
+/// adoption reads one; a damaged envelope, including one that no longer parses
+/// as JSON, is rewritten from the ticket's last projection. An envelope that names another ticket or project is refused:
 /// that issue is bound elsewhere. A valid envelope is left alone and the
 /// ticket is only reconciled. Rewriting the description is idempotent, so a
 /// retry after an uncertain write simply finds the envelope restored. The
@@ -659,6 +659,11 @@ pub(crate) async fn restore_envelope(
     let source_id = binding.source_id.as_deref().ok_or_else(malformed)?;
     let description = issue["description"].as_str().unwrap_or_default().trim();
     let mut restored = ticket.clone();
+    let bound_elsewhere = || {
+        conflict(&format!(
+            "Missions issue {source_id} carries the envelope of another ticket or project; it is bound elsewhere, so its envelope is not overwritten"
+        ))
+    };
     match serde_json::from_str::<serde_json::Map<String, Value>>(description) {
         Ok(envelope) => {
             let names = |field: &str, expected: &str| {
@@ -668,9 +673,18 @@ pub(crate) async fn restore_envelope(
                     .is_some_and(|value| value != expected)
             };
             if names("ticket_id", &ticket.id) || names("project_id", &ticket.project_id) {
-                return Err(conflict(&format!(
-                    "Missions issue {source_id} carries the envelope of another ticket or project; it is bound elsewhere, so its envelope is not overwritten"
-                )));
+                return Err(bound_elsewhere());
+            }
+        }
+        // An envelope that no longer parses (a lost brace, a trailing comma)
+        // is damaged metadata, not a new intent: keep the last projected
+        // intent, unless what is left of it names another ticket or project.
+        Err(_) if damaged_envelope(description) => {
+            let names = |field: &str, expected: &str| {
+                quoted_field(description, field).is_some_and(|value| value != expected)
+            };
+            if names("ticket_id", &ticket.id) || names("project_id", &ticket.project_id) {
+                return Err(bound_elsewhere());
             }
         }
         // Plain text is the person's new intent; empty keeps the last one.
@@ -697,6 +711,22 @@ pub(crate) async fn restore_envelope(
     )
     .await?;
     reconcile(state, ticket, expected_revision).await
+}
+
+/// Whether a description that does not parse is still shaped like a Luuna
+/// intent envelope: JSON-looking text, or text naming the envelope's schema.
+fn damaged_envelope(description: &str) -> bool {
+    description.starts_with('{')
+        || description.starts_with('[')
+        || description.contains("\"luuna_ticket_schema\"")
+}
+
+/// The string value of `"field": "value"` in text that may not parse as JSON.
+fn quoted_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {
+    let key = format!("\"{field}\"");
+    let rest = text[text.find(&key)? + key.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
 }
 
 /// Edit the Missions-owned intent of an enabled project's ticket through the
