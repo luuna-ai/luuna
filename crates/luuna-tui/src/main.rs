@@ -294,12 +294,9 @@ async fn main() -> std::process::ExitCode {
             let restart =
                 !init && !offline(&argv) && argv.first().map(String::as_str) == Some("restart");
             if init || restart || !vars.is_empty() {
-                // Before the stop: the folder the running runtime uses.
+                // Before the stop: the running runtime's folder and writer drain.
                 let saved = if restart {
-                    Some((
-                        vars.clone(),
-                        luuna_tui::setup::running_data_dir(&vars).await,
-                    ))
+                    Some((vars.clone(), luuna_tui::setup::running_runtime(&vars).await))
                 } else {
                     None
                 };
@@ -311,8 +308,8 @@ async fn main() -> std::process::ExitCode {
                     command.env(name, value);
                 }
                 let status = command.status().await?;
-                if let Some((vars, data_dir)) = saved.filter(|_| status.success()) {
-                    luuna_tui::setup::complete_restart(&vars, data_dir.as_deref()).await?;
+                if let Some((vars, running)) = saved.filter(|_| status.success()) {
+                    luuna_tui::setup::complete_restart(&vars, &running).await?;
                 }
                 return Ok(Some(status));
             }

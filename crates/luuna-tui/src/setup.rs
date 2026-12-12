@@ -451,16 +451,21 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     .await
 }
 
-/// After `lu restart` recorded a restart (luuna-fe51): waits for the local
-/// runtime Luuna starts to stop, up to the writer drain, then starts it again
-/// with the saved settings and says which build it runs. A runtime that is
-/// not stopping (the request was refused, or only help was printed) is left
-/// alone; so is one on another URL, which its own launcher starts again.
-/// The data folder of the runtime that answers now, as its newest
-/// `runtime.started` record names it (luuna-fe51); read before `lu restart`
-/// stops it, so the replacement opens the same folder. `None` when the
-/// runtime does not answer or does not name an absolute folder.
-pub async fn running_data_dir(vars: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+/// The runtime `lu restart` is about to stop, as its newest `runtime.started`
+/// record describes it (luuna-fe51): read before the stop, so the replacement
+/// opens the same data folder and the wait follows the stopping runtime's own
+/// writer drain rather than this shell's settings.
+#[derive(Debug, Clone, Default)]
+pub struct RunningRuntime {
+    /// Its absolute data folder, when it names one.
+    pub data_dir: Option<std::path::PathBuf>,
+    /// How long it waits for implementing writers before it stops.
+    pub writer_drain: Option<Duration>,
+}
+
+/// Reads [`RunningRuntime`] from the runtime that answers now; empty when it
+/// does not answer or keeps no such record.
+pub async fn running_runtime(vars: &BTreeMap<String, String>) -> RunningRuntime {
     let value = |name: &str| {
         std::env::var(name)
             .ok()
@@ -468,26 +473,50 @@ pub async fn running_data_dir(vars: &BTreeMap<String, String>) -> Option<std::pa
             .or_else(|| vars.get(name).cloned())
     };
     let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
-    let client = Client::new(&url, &value("LUUNA_API_TOKEN")?).ok()?;
-    let events = tokio::time::timeout(
+    let Some(client) = value("LUUNA_API_TOKEN").and_then(|token| Client::new(&url, &token).ok())
+    else {
+        return RunningRuntime::default();
+    };
+    let Ok(Ok(events)) = tokio::time::timeout(
         Duration::from_secs(5),
         client.get("/runtime/events", &Signal::never()),
     )
     .await
-    .ok()?
-    .ok()?;
-    let started = events
+    else {
+        return RunningRuntime::default();
+    };
+    let Some(started) = events
         .items()
         .iter()
         .rev()
-        .find(|event| event.get("type").as_str() == Some("runtime.started"))?;
-    let folder = std::path::PathBuf::from(started.get("payload").get("data_dir").as_str()?);
-    folder.is_absolute().then_some(folder)
+        .find(|event| event.get("type").as_str() == Some("runtime.started"))
+    else {
+        return RunningRuntime::default();
+    };
+    let payload = started.get("payload");
+    RunningRuntime {
+        data_dir: payload
+            .get("data_dir")
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .filter(|folder| folder.is_absolute()),
+        writer_drain: payload
+            .get("writer_drain_seconds")
+            .as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(Duration::from_secs_f64),
+    }
 }
 
+/// After `lu restart` recorded a restart (luuna-fe51): waits for the local
+/// runtime Luuna starts to stop, up to its writer drain, then starts it again
+/// on the same data folder with the saved settings and says which build it
+/// runs. A runtime that is not stopping (the request was refused, or only
+/// help was printed) is left alone; so is one on another URL, which its own
+/// launcher starts again, and one whose data folder is unknown.
 pub async fn complete_restart(
     vars: &BTreeMap<String, String>,
-    data_dir: Option<&std::path::Path>,
+    running: &RunningRuntime,
 ) -> io::Result<()> {
     let value = |name: &str| {
         std::env::var(name)
@@ -509,13 +538,13 @@ pub async fn complete_restart(
     {
         return Ok(());
     }
-    let Some(data_dir) = data_dir else {
+    let Some(data_dir) = running.data_dir.as_deref() else {
         eprintln!(
             "The runtime is stopping, but Luuna could not tell which data folder it uses; start it again the way it was started."
         );
         return Ok(());
     };
-    let drain = writer_drain(vars);
+    let drain = running.writer_drain.unwrap_or_else(|| writer_drain(vars));
     wait_for_stop(&url, Duration::from_secs(20), drain + Duration::from_secs(30))
         .await
         .map_err(|_| {

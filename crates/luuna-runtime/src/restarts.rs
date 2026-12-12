@@ -139,6 +139,9 @@ pub(crate) fn record_start(state: &AppState) {
         // Where this runtime keeps its data, so `lu restart` starts the next
         // one on the same folder whatever directory it is run from.
         "data_dir": data_dir.display().to_string(),
+        // And how long it waits for writers when it stops, so `lu restart`
+        // waits that long for it, whatever the shell's own settings say.
+        "writer_drain_seconds": state.writer_drain().as_secs(),
     });
     // The newest request with no start after it is the restart this start
     // completes; a start after an unrecorded stop names the previous build.

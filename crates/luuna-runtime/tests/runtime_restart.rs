@@ -147,6 +147,10 @@ async fn a_start_without_a_recorded_request_still_records_the_build_change() {
     let folder = latest["payload"]["data_dir"].as_str().unwrap_or_default();
     assert!(std::path::Path::new(folder).is_absolute(), "{latest}");
     assert_eq!(starts[0]["payload"]["data_dir"], folder);
+    assert!(
+        latest["payload"]["writer_drain_seconds"].is_u64(),
+        "{latest}"
+    );
 }
 
 #[tokio::test]
