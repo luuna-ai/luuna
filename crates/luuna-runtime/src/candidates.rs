@@ -818,9 +818,28 @@ async fn validate_or_resume(
                 settle_failure(&worker, &id, &current, &reason);
                 break;
             }
-            if !request.auto_repair || *rx.borrow() {
+            // A validation started without automatic repair (a person's, or
+            // the one after hands-off stopped) hands the repair to the runtime
+            // when hands-off driving was resumed while it ran (luuna-6bc5).
+            let resumed_driving = if request.auto_repair {
+                None
+            } else {
+                worker
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| crate::writer::autopilot::settings_of(&store, &id))
+            };
+            if (!request.auto_repair && resumed_driving.is_none()) || *rx.borrow() {
                 break;
             }
+            let (repair_provider, repair_model) = match resumed_driving {
+                Some(settings) => (
+                    settings.provider.or_else(|| provider.clone()),
+                    settings.model.or_else(|| model.clone()),
+                ),
+                None => (provider.clone(), model.clone()),
+            };
             let next = worker
                 .store
                 .lock()
@@ -836,8 +855,8 @@ async fn validate_or_resume(
                 worker.clone(),
                 id.clone(),
                 next.candidate.hash.clone(),
-                provider.clone(),
-                model.clone(),
+                repair_provider,
+                repair_model,
                 rx.clone(),
             )
             .await;
