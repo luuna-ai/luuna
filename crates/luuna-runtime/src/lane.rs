@@ -4,17 +4,20 @@
 //! were approved earlier and already wait for it.
 //!
 //! Hands-off drivers retry a busy slot every few hundred milliseconds, so the
-//! first one to retry after the slot frees would win. A lane workflow refused
-//! for a busy slot is noted here; while a note is fresh, a first
+//! first one to retry after the slot frees would win. A lane workflow is
+//! noted here on every try at its first implementation, whatever refuses it
+//! (a busy slot, the active-run limit); while a note is fresh, a first
 //! implementation outside the lane that would write one of the same
 //! repositories is refused with the same busy-slot reason, so its driver keeps
 //! waiting (`workflow.queued`) instead of taking the slot. Repairs keep their
 //! own priority (`writer::repairs_first`) ahead of both, and approvals the
 //! runtime deferred for a full approval queue are retried lane first.
 //!
-//! Notes live in memory only: a restarted runtime's drivers note their lane
-//! workflows again on their first refusal. A note the driver no longer
-//! refreshes lapses, so a stopped lane workflow never holds others back.
+//! A note ends when the workflow leaves `approved` (its implementation was
+//! admitted, or it was cancelled or abandoned) or its driver ends. Notes live
+//! in memory only: a restarted runtime's drivers note their lane workflows
+//! again on their next try. A note the driver no longer refreshes lapses, so
+//! a stopped lane workflow never holds others back.
 use crate::{ApiError, AppState};
 use axum::http::StatusCode;
 use luuna_domain::{RunState, Ticket};
@@ -43,7 +46,7 @@ fn identity(state: &AppState) -> usize {
     std::sync::Arc::as_ptr(&state.store) as *const () as usize
 }
 
-/// Note that a lane workflow waits for a writer slot on `repositories`.
+/// Note that a lane workflow is trying to start on `repositories`.
 /// Does nothing for a ticket outside the lane.
 pub(crate) fn note_waiting<'a>(
     state: &AppState,
@@ -80,7 +83,7 @@ pub(crate) fn run_in_lane(store: &luuna_storage::Store, run: &luuna_storage::Run
         .is_some_and(|ticket| ticket.in_pipeline_lane())
 }
 
-/// The lane workflow started, or its driver stopped: it holds nothing back.
+/// The lane workflow's driver stopped: it holds nothing back.
 pub(crate) fn forget(state: &AppState, run_id: &str) {
     if let Ok(mut waiting) = registry().lock() {
         waiting.remove(&(identity(state), run_id.to_owned()));
