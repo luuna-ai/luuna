@@ -89,6 +89,33 @@
       "confirm": "Stop the runtime? Runs, candidates and worktrees stay durable; start it again with the same data directory and token."
     },
     {
+      "id": "runtime.restart",
+      "name": "restart",
+      "action": "Restart",
+      "context": "runtime",
+      "args": [],
+      "flags": {
+        "reason": {
+          "description": "why the runtime restarts (required), recorded on runtime.restart_requested and runtime.started",
+          "prompt": "Why restart the runtime?"
+        },
+        "as": {
+          "description": "who asks (default: your login name)"
+        },
+        "force": {
+          "boolean": true,
+          "description": "restart even while a baseline runs in the developer checkout; the baseline is interrupted"
+        }
+      },
+      "example": {
+        "args": [],
+        "flags": {
+          "reason": "load the new build"
+        }
+      },
+      "confirm": "Restart the runtime? It records who asked and why, lets implementing writers finish (up to LUUNA_WRITER_DRAIN_SECONDS), then stops; runs in flight resume when it starts again."
+    },
+    {
       "id": "projects.list",
       "name": "projects",
       "action": "Project listing",

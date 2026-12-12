@@ -251,6 +251,9 @@ pub struct AppState {
     /// wait ends or a second shutdown request cuts it short.
     waiting_writers: Arc<Mutex<std::collections::HashSet<String>>>,
     writer_wait_cut: Arc<std::sync::atomic::AtomicBool>,
+    /// A recorded restart was accepted (luuna-fe51); a second one is refused
+    /// even before admission has closed.
+    restart_requested: Arc<std::sync::atomic::AtomicBool>,
     shutdown_requested: Arc<Notify>,
     admission: Arc<RwLock<()>>,
     request_slots: Arc<tokio::sync::Semaphore>,
@@ -321,6 +324,7 @@ mod projects;
 mod publication;
 mod reclaim;
 mod repo_config;
+pub mod restarts;
 pub mod roots;
 mod roots_init;
 mod roots_routes;
@@ -387,6 +391,7 @@ impl ClaimedDataDir {
             writer_drain_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             waiting_writers: Arc::new(Mutex::new(Default::default())),
             writer_wait_cut: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            restart_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shutdown_requested: Arc::new(Notify::new()),
             admission: Arc::new(RwLock::new(())),
             request_slots: Arc::new(tokio::sync::Semaphore::new(32)),
@@ -948,6 +953,7 @@ pub(crate) fn active_run_limit() -> usize {
 /// for in-process use and tests. The service ([`serve`],
 /// [`serve_opening`]) answers requests first and resumes that work after.
 pub fn router(state: AppState) -> Router {
+    restarts::record_start(&state);
     resume_unfinished_work(&state);
     routes(state)
 }
@@ -1087,6 +1093,8 @@ fn routes(state: AppState) -> Router {
         .route("/api/v1/scouting/{id}/cancel", post(scout_session::cancel))
         .route("/api/v1/tickets/{id}/reopen", post(writer::reopen_ticket))
         .route("/api/v1/shutdown", post(request_shutdown))
+        .route("/api/v1/runtime/restart", post(restarts::restart))
+        .route("/api/v1/runtime/events", get(restarts::events))
         .route("/api/v1/doctor", get(doctor::doctor))
         .route("/api/v1/runs", get(list_runs).post(start_run))
         .route("/api/v1/runs/{id}", get(get_run))
@@ -1349,6 +1357,8 @@ where
             state
         }
     };
+    // A recorded restart (luuna-fe51) is completed by this start.
+    restarts::record_start(&state);
     let _ = opened.send(state.clone());
     // Launchers and tests read this exact line as readiness: print it only
     // now, unchanged, and the timing on its own line.

@@ -61,7 +61,7 @@ pub const HELP_GROUPS: [(&str, &str, &[&str]); 4] = [
     (
         "Runtime",
         "Isolated sessions and the service itself.",
-        &["start-session", "shutdown"],
+        &["start-session", "shutdown", "restart"],
     ),
 ];
 

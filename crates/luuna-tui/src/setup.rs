@@ -451,6 +451,69 @@ pub async fn stop_owned_runtime(vars: &BTreeMap<String, String>, url: &str) -> i
     .await
 }
 
+/// After `lu restart` recorded a restart (luuna-fe51): waits for the local
+/// runtime Luuna starts to stop, up to the writer drain, then starts it again
+/// with the saved settings and says which build it runs. A runtime that is
+/// not stopping (the request was refused, or only help was printed) is left
+/// alone; so is one on another URL, which its own launcher starts again.
+pub async fn complete_restart(vars: &BTreeMap<String, String>) -> io::Result<()> {
+    let value = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| vars.get(name).cloned())
+    };
+    let url = value("LUUNA_URL").unwrap_or_else(|| crate::cli::DEFAULT_URL.into());
+    if value("LUUNA_API_TOKEN").is_none() {
+        return Ok(());
+    }
+    if url != crate::cli::DEFAULT_URL {
+        eprintln!("The runtime at {url} is stopping; start it again the way it was started.");
+        return Ok(());
+    }
+    if health_of(&url)
+        .await
+        .is_some_and(|health| health.get("status").as_str() != Some("shutting_down"))
+    {
+        return Ok(());
+    }
+    let drain = writer_drain(vars);
+    wait_for_stop(&url, Duration::from_secs(20), drain + Duration::from_secs(30))
+        .await
+        .map_err(|_| {
+            io::Error::other(
+                "The runtime recorded the restart but has not stopped yet; it starts again on the next lu command once it has",
+            )
+        })?;
+    eprintln!("The runtime stopped; starting it again…");
+    let client = start_runtime(vars).await?;
+    let started = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get("/runtime/events", &Signal::never()),
+    )
+    .await;
+    let latest = match &started {
+        Ok(Ok(events)) => events.items().last().cloned(),
+        _ => None,
+    };
+    match latest.filter(|event| event.get("type").as_str() == Some("runtime.started")) {
+        Some(event) => {
+            let payload = event.get("payload");
+            let after = payload.get("build_identity").js();
+            if payload.get("build_changed") == &crate::js::J::Bool(true) {
+                eprintln!(
+                    "The runtime restarted with a new build: {} -> {after}.",
+                    payload.get("build_identity_before").js()
+                );
+            } else {
+                eprintln!("The runtime restarted with the same build: {after}.");
+            }
+        }
+        None => eprintln!("The runtime started again."),
+    }
+    Ok(())
+}
+
 /// How long the runtime may wait for implementing writers before it stops
 /// (luuna-6adb): `LUUNA_WRITER_DRAIN_SECONDS` from the environment or the
 /// saved settings, else the runtime's default of 600 seconds.

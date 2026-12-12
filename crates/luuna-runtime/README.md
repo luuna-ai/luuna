@@ -88,6 +88,8 @@ operation failed; the cause is written to the runtime's stderr with the request 
 failed, never with payloads or credentials.
 
 - `POST /api/v1/shutdown`: idempotently request an orderly service stop (202).
+- `POST /api/v1/runtime/restart`: a recorded restart (luuna-fe51). Body `{"reason": "...", "requested_by": "...", "force": false}`; `reason` is required. Records `runtime.restart_requested` (who asked, why, the build identity, the runs in flight, the writer drain) in `runtime-events.jsonl` in the data directory, then stops in the orderly way (202 `{"status":"restarting","event_id":...}`). A baseline running in the developer checkout refuses it with 409 unless `force` is true; a runtime already stopping answers 503. Whoever started the runtime starts it again (`lu restart --reason <why>` does).
+- `GET /api/v1/runtime/events`: the runtime's own events, newest last (at most 100): `runtime.restart_requested`, and `runtime.started`, which every start records with its build identity and, after a recorded request, `restart_of`, the reason, `build_identity_before` and `build_changed`.
   Already admitted scheduling requests drain (at most five seconds; a request
   that never finishes its body cannot hold the stop open, and work it starts
   later begins already signalled to stop); new mutations receive

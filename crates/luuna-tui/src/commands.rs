@@ -22,6 +22,8 @@ pub const LIMIT_TITLE: usize = 200;
 pub const LIMIT_INTENT: usize = 16_000;
 pub const LIMIT_CRITERION: usize = 16_000;
 pub const LIMIT_APPROVER: usize = 200;
+/// The longest restart reason the runtime accepts (luuna-fe51).
+pub const LIMIT_RESTART_REASON: usize = 1000;
 /// A close or reopen reason, after trimming (ADR 0082).
 pub const LIMIT_REASON: usize = 1000;
 
@@ -975,6 +977,50 @@ pub async fn run(
             client.post("/runs", Some(&request), s).await
         }
         "shutdown" => client.post("/shutdown", None, s).await,
+        "runtime.restart" => {
+            let mut reason = input
+                .text_if("reason")
+                .map(|t| js_trim(&t))
+                .unwrap_or_default();
+            if reason.is_empty() && io.interactive() {
+                reason = js_trim(&io.prompt("Why restart the runtime?".into()).await?);
+            }
+            if reason.is_empty() {
+                return Err(refusal("Name why the runtime restarts with --reason."));
+            }
+            if bytes(&reason) > LIMIT_RESTART_REASON {
+                return Err(refusal(format!(
+                    "The reason is {} bytes; the runtime accepts at most {LIMIT_RESTART_REASON} (UTF-8).",
+                    bytes(&reason)
+                )));
+            }
+            // Who asks: --as, else the login name of whoever runs lu.
+            let by = input
+                .text_if("as")
+                .map(|t| js_trim(&t))
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    ["USER", "USERNAME"]
+                        .iter()
+                        .find_map(|name| std::env::var(name).ok())
+                        .map(|t| js_trim(&t))
+                        .filter(|t| !t.is_empty())
+                });
+            let mut body = obj![("reason", reason)];
+            if let Some(by) = by {
+                if bytes(&by) > LIMIT_APPROVER {
+                    return Err(refusal(format!(
+                        "The name is {} bytes; the runtime accepts at most {LIMIT_APPROVER} (UTF-8).",
+                        bytes(&by)
+                    )));
+                }
+                body.set("requested_by", J::Str(by));
+            }
+            if input.truthy("force") {
+                body.set("force", J::Bool(true));
+            }
+            client.post("/runtime/restart", Some(&body), s).await
+        }
         "projects.list" => client.get("/projects", s).await,
         "projects.register" => {
             let mut rows = vec![(a(1), a(2))];
@@ -3095,7 +3141,7 @@ mod tests {
     #[test]
     fn the_table_matches_the_catalog_and_parses_specs_like_the_regular_expressions() {
         let table = table();
-        assert_eq!(table.commands.len(), 108);
+        assert_eq!(table.commands.len(), 109);
         assert_eq!(table.projections.len(), 2);
         for command in &table.commands {
             assert_eq!(
