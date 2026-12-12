@@ -1372,6 +1372,18 @@ mod harness {
         }
     }
 
+    /// Whether file modes bind this process. Root (or any process with
+    /// CAP_DAC_OVERRIDE, as in cloud VMs) reads and writes through them, so a
+    /// test that needs an unreadable or unwritable path skips, with a
+    /// printed reason, when this is false.
+    pub fn file_modes_apply() -> bool {
+        let dir = tempfile::tempdir().expect("a temporary folder for the probe");
+        let probe = dir.path().join("probe");
+        fs::write(&probe, b"probe").expect("write the probe");
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o200)).expect("chmod the probe");
+        fs::File::open(&probe).is_err()
+    }
+
     /// Panics unless this process really cannot open `path` for reading
     /// (for example when the tests run as root).
     pub fn assert_unreadable(path: &Path) {
