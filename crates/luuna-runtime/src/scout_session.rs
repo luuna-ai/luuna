@@ -1,6 +1,8 @@
 //! Ticket-scoped scouting (ADR 0103). `POST /api/v1/tickets/{id}/scouting`
 //! starts a run (`metadata.kind = "scouting"`) of up to four sandboxed,
-//! read-only Pi scouts, each on one slice of the ticket, through the
+//! read-only Pi scouts, each on one slice of the ticket, sized by the
+//! ticket's category (ADR 0109, `routing`): a feature gets three, a bug two,
+//! a chore one, and a no-code ticket is refused. They run through the
 //! explorer machinery of `explore_session` (`run_read_only`): the same scope
 //! guard, OS sandbox, per-session token bound, run-wide cost budget and
 //! accounting. Scouts read one Luuna-owned detached worktree per ticket
@@ -23,9 +25,9 @@ use crate::{
     explore_session::{run_read_only, ReadOnlySession, Stop},
     internal, recover,
     scout_schema::{
-        self as schema, Budgets, Document, ScoutRecord, AREAS, DEFAULT_COST_USD_MICROS,
-        DEFAULT_SCOUTS, DEFAULT_TIMEOUT_SECONDS, MAX_COST_USD_MICROS, MAX_SCOUTS,
-        MAX_TIMEOUT_SECONDS, MAX_TOKENS_PER_SCOUT,
+        self as schema, Budgets, Document, ScoutRecord, DEFAULT_COST_USD_MICROS,
+        DEFAULT_TIMEOUT_SECONDS, MAX_COST_USD_MICROS, MAX_SCOUTS, MAX_TIMEOUT_SECONDS,
+        MAX_TOKENS_PER_SCOUT,
     },
     ApiError, AppState,
 };
@@ -221,8 +223,10 @@ pub async fn start(
             "key must be 1 to 128 visible ASCII characters",
         ));
     }
-    let scouts = request.scouts.unwrap_or(DEFAULT_SCOUTS);
-    if !(1..=MAX_SCOUTS).contains(&scouts) {
+    if request
+        .scouts
+        .is_some_and(|scouts| !(1..=MAX_SCOUTS).contains(&scouts))
+    {
         return Err(unprocessable(format!(
             "scouts must be between 1 and {MAX_SCOUTS}"
         )));
@@ -247,6 +251,22 @@ pub async fn start(
             "timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}"
         )));
     }
+    let ticket = state
+        .store
+        .lock()
+        .map_err(internal)?
+        .get_ticket(&ticket_id)
+        .map_err(internal)?
+        .ok_or_else(ticket_not_found)?;
+    // The ticket's category sizes the scouting (ADR 0109).
+    let category = ticket.category();
+    if category == luuna_domain::TicketCategory::NoCode {
+        return Err(unprocessable(
+            "this ticket is labelled no-code: a person verifies, folds or decides it, so it is never scouted; remove the no-code label to plan it",
+        ));
+    }
+    let areas = crate::routing::route(category).scout_areas(request.scouts);
+    let scouts = areas.len() as u32;
     let budgets = Budgets {
         scouts,
         cost_usd_micros,
@@ -274,13 +294,6 @@ pub async fn start(
         ));
     }
     let hash = request_hash(&budgets, &provider, &model);
-    let ticket = state
-        .store
-        .lock()
-        .map_err(internal)?
-        .get_ticket(&ticket_id)
-        .map_err(internal)?
-        .ok_or_else(ticket_not_found)?;
     let documents = all(&state)?;
     if let Some(existing) = documents
         .iter()
@@ -362,11 +375,7 @@ pub async fn start(
         project_id: ticket.project_id.clone(),
         ticket_revision: ticket.revision,
         state: "queued".into(),
-        scouts: AREAS
-            .iter()
-            .take(scouts as usize)
-            .map(|(area, _)| ScoutRecord::new(area))
-            .collect(),
+        scouts: areas.iter().map(|area| ScoutRecord::new(area)).collect(),
         plan_id: None,
         plan_revision: None,
         plan_hash: None,
@@ -416,6 +425,7 @@ pub async fn start(
                     "provider": provider,
                     "model": model,
                     "scouts": scouts,
+                    "category": category.as_str(),
                 }),
             )
             .map_err(internal)?;
@@ -437,6 +447,7 @@ pub async fn start(
             "ticket_id": ticket.id,
             "ticket_revision": ticket.revision,
             "areas": document.scouts.iter().map(|s| s.area.clone()).collect::<Vec<_>>(),
+            "category": category.as_str(),
             "budgets": document.budgets,
         }),
     );
@@ -902,6 +913,11 @@ fn plan_request(
     let repositories: Vec<String> = ticket.repository_ids.clone();
     let mut paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut criteria: Vec<String> = ticket.acceptance_criteria.clone();
+    // A bug or a chore keeps (nearly) the ticket's own criteria; only a
+    // feature-sized ticket lets the scouts widen the plan (ADR 0109).
+    let limit = (ticket.acceptance_criteria.len()
+        + crate::routing::route(ticket.category()).extra_criteria)
+        .min(schema::MAX_PLAN_CRITERIA);
     for result in document.scouts.iter().filter_map(|s| s.result.as_ref()) {
         for path in &result.proposal.paths {
             if let Some((repository, relative)) = schema::split_path(path, &repositories) {
@@ -912,7 +928,7 @@ fn plan_request(
             }
         }
         for criterion in &result.proposal.criteria {
-            if !criteria.contains(criterion) && criteria.len() < schema::MAX_PLAN_CRITERIA {
+            if !criteria.contains(criterion) && criteria.len() < limit {
                 criteria.push(criterion.clone());
             }
         }

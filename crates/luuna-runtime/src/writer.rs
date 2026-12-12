@@ -3310,11 +3310,19 @@ fn writer_prompt(job: &WriterJob) -> String {
         .map(|(i, c)| format!("{}. {c}", i + 1))
         .collect();
     format!(
-        "{follow_up}Ticket: {title}\n\n{intent}\n\nAcceptance criteria:\n{criteria}",
+        "{follow_up}{playbook}Ticket: {title}\n\n{intent}\n\nAcceptance criteria:\n{criteria}",
         follow_up = job
             .follow_up
             .as_deref()
             .map(|note| format!("{note}\n\n"))
+            .unwrap_or_default(),
+        // The category's playbook (ADR 0109) keeps a bug or a chore from
+        // turning into a design exercise; a plain task gets none.
+        playbook = job
+            .ticket
+            .category()
+            .playbook()
+            .map(|playbook| format!("{playbook}\n\n"))
             .unwrap_or_default(),
         title = job.ticket.title,
         intent = format_args!(

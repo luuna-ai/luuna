@@ -450,7 +450,8 @@ fn candidates(state: &AppState, project: &str, setting: &Setting) -> Vec<Ticket>
         .into_iter()
         .filter(|t| {
             t.status.is_open()
-                && t.ticket_type != luuna_domain::TicketType::Epic
+                // Epics and no-code tickets wait for a person (ADR 0109).
+                && t.category().needs_code()
                 && picked(
                     &setting.pick_up,
                     &t.labels.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -917,6 +918,7 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
                     project,
                     "autonomy.scouting_started",
                     json!({"ticket": ticket.id, "scouting": view["id"], "cycle": track.cycles + 1,
+                        "category": ticket.category().as_str(),
                         "reason": "the ticket has no current plan"}),
                 );
             }
