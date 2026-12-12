@@ -58,3 +58,13 @@ Storage's manifest binding no longer requires a plan's base to equal the manifes
 ## Amendment (2026-12-06, base follows main)
 
 Store-only commits are still skipped when finding a base. The base a plan was approved at no longer has to equal the implementation base; it must be an ancestor of it. See the base-follows-main amendment to [ADR 0105](0105-hands-off-workflows.md).
+
+## Amendment (2026-12-12, luuna-154a): a squash-merged confirmed base is rebound
+
+Pull requests are squash-merged, so a manifest confirmed at a local commit loses its base as soon as local main follows `origin/<default branch>`: that commit never reached origin, and its change arrived there as a new commit. The manifest itself is unchanged, so re-confirming it only to move the base was busywork that refused every plan until a person did it.
+
+When HEAD does not descend from the confirmed base, the runtime now checks `refs/remotes/origin/<default branch>`. If it exists, does not contain the confirmed base, and shares history with HEAD, the base moves to the merge base of HEAD and that remote branch, a commit that exists on origin. Plan creation records the move as a project event `manifest.base_rebound` (repository, from, to) and an append-only row in `manifest_base_rebinds` (schema migration 16). The manifest revision stays immutable; reading a manifest lays its latest rebinds over the bases it was confirmed at. The manifest hash and project revision do not change, so approved plans and baselines bound to the manifest stay valid. A baseline whose confirmed base was squash-merged stops its store-only walk at the same commit a new plan would.
+
+Everything else still refuses as before: a checkout off the default branch, a confirmed base that is on origin but not under HEAD (a local rewrite), and any repository without an `origin/<default branch>` remote-tracking branch, where nothing tells a squash merge from a rewrite.
+
+Evidence: `crates/luuna-runtime/tests/writer.rs` `a_squash_merged_confirmed_base_is_rebound_without_reconfirmation` (refused with "history was rewritten; re-confirm the manifest" on the old code), `a_confirmed_base_on_origin_rewritten_locally_still_refuses` and `rewritten_history_has_no_current_base`.

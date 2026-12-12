@@ -440,6 +440,12 @@ pub(crate) async fn store_base(
 /// confirmed at. HEAD must be on the manifest's default branch and descend
 /// from the confirmed base; otherwise the refusal says why, and re-confirming
 /// the manifest is the way on.
+///
+/// One exception needs no re-confirmation (luuna-154a): a confirmed base that
+/// never reached origin's default branch, because its pull request was
+/// squash-merged, is rebound to the commit HEAD shares with
+/// `origin/<default branch>` (see [`squash_merged_base`]). The second value is
+/// that rebound base, for the caller to record on the manifest.
 pub(crate) async fn current_base(
     state: &AppState,
     root: &Path,
@@ -447,7 +453,7 @@ pub(crate) async fn current_base(
     head: &str,
     default_branch: &str,
     confirmed: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     if branch != Some(default_branch) {
         return Err(format!(
             "the checkout is {} and not on the manifest's default branch {default_branch}; switch it back to {default_branch}, or re-confirm the manifest",
@@ -460,10 +466,53 @@ pub(crate) async fn current_base(
     if confirmed.is_empty() {
         return Err("the manifest recorded no base commit for this repository".to_owned());
     }
-    if !is_ancestor(state, root, confirmed, head).await {
-        return Err(format!(
-            "HEAD {head} does not descend from the base {confirmed} the manifest was confirmed at (history was rewritten); re-confirm the manifest"
-        ));
+    if is_ancestor(state, root, confirmed, head).await {
+        return Ok((store_base(state, root, head, Some(confirmed)).await, None));
     }
-    Ok(store_base(state, root, head, Some(confirmed)).await)
+    match squash_merged_base(state, root, head, default_branch, confirmed).await {
+        Some(rebound) => Ok((
+            store_base(state, root, head, Some(&rebound)).await,
+            Some(rebound),
+        )),
+        None => Err(format!(
+            "HEAD {head} does not descend from the base {confirmed} the manifest was confirmed at (history was rewritten); re-confirm the manifest"
+        )),
+    }
+}
+
+/// Where a confirmed base that HEAD no longer descends from was merged
+/// (luuna-154a). Pull requests are squash-merged, so a manifest confirmed at a
+/// local commit loses its base once local main follows origin: the commit
+/// never reached `origin/<default_branch>`, and its change arrived there as a
+/// new commit. When `origin/<default_branch>` is known, does not contain the
+/// confirmed base, and shares history with HEAD, the base moves to their
+/// merge base: a commit on origin that HEAD descends from. A confirmed base
+/// that is on origin but not under HEAD was rewritten locally, and without
+/// an `origin/<default_branch>` nothing tells a squash merge from a rewrite;
+/// both give `None` and the manifest still needs re-confirming.
+pub(crate) async fn squash_merged_base(
+    state: &AppState,
+    root: &Path,
+    head: &str,
+    default_branch: &str,
+    confirmed: &str,
+) -> Option<String> {
+    let remote = git_read(
+        state,
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/remotes/origin/{default_branch}^{{commit}}"),
+        ],
+    )
+    .await
+    .filter(|commit| !commit.is_empty())?;
+    if is_ancestor(state, root, confirmed, &remote).await {
+        return None;
+    }
+    git_read(state, root, &["merge-base", head, &remote])
+        .await
+        .filter(|commit| !commit.is_empty())
 }

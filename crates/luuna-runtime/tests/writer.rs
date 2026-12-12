@@ -1086,6 +1086,102 @@ async fn rewritten_history_has_no_current_base() {
     );
 }
 
+/// luuna-154a: the manifest was confirmed at a local commit that never
+/// reached origin, because the pull request was squash-merged; once local
+/// main follows origin/main, the confirmed base is no longer an ancestor. The
+/// manifest itself is unchanged, so the runtime rebinds the base to the
+/// commit main shares with origin and records that, instead of refusing every
+/// plan until a person re-confirms.
+#[tokio::test]
+async fn a_squash_merged_confirmed_base_is_rebound_without_reconfirmation() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    git(
+        repo.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    fs::write(repo.path().join("extra.txt"), "feature\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "feature (local only)"]);
+    let confirmed = git(repo.path(), &["rev-parse", "HEAD"]);
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    // The pull request is squash-merged on origin, and local main is aligned
+    // to origin/main: the confirmed commit is gone from main's history.
+    git(repo.path(), &["reset", "-q", "--hard", "HEAD~1"]);
+    fs::write(repo.path().join("extra.txt"), "feature\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "feature (#1)"]);
+    git(
+        repo.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    let squashed = git(repo.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(squashed, confirmed);
+    let (status, body) = plan_attempt(&harness).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["plan"]["base_commits"]["app"], squashed);
+    let (_, events) = harness
+        .request("GET", "/api/v1/projects/fixture/events", None)
+        .await;
+    let rebound: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "manifest.base_rebound")
+        .collect();
+    assert_eq!(rebound.len(), 1, "{events}");
+    assert_eq!(rebound[0]["payload"]["repository_id"], "app");
+    assert_eq!(rebound[0]["payload"]["from"], confirmed);
+    assert_eq!(rebound[0]["payload"]["to"], squashed);
+    // The rebound base sticks: the next plan neither refuses nor rebinds again.
+    let (status, body) = plan_attempt(&harness).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, events) = harness
+        .request("GET", "/api/v1/projects/fixture/events", None)
+        .await;
+    assert_eq!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "manifest.base_rebound")
+            .count(),
+        1,
+        "{events}"
+    );
+}
+
+/// A confirmed base that did reach origin and is no longer in local main's
+/// history was rewritten locally, not squash-merged: that still refuses.
+#[tokio::test]
+async fn a_confirmed_base_on_origin_rewritten_locally_still_refuses() {
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    clean_repository(repo.path());
+    fs::write(repo.path().join("extra.txt"), "first\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "pushed"]);
+    git(
+        repo.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    register(&harness, repo.path()).await;
+    harness.confirm(0, vec![passing_check()]).await;
+    git(repo.path(), &["reset", "-q", "--hard", "HEAD~1"]);
+    fs::write(repo.path().join("extra.txt"), "second\n").unwrap();
+    git(repo.path(), &["add", "extra.txt"]);
+    git(repo.path(), &["commit", "-q", "-m", "rewritten"]);
+    let (status, body) = plan_attempt(&harness).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("history was rewritten") && error.contains("re-confirm the manifest"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn out_of_scope_changes_are_rejected_and_the_worktree_is_preserved() {
     let harness = Harness::new();
