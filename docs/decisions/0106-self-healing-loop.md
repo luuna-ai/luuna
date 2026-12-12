@@ -81,3 +81,10 @@ A hands-off workflow whose plan ran out of budget (repairs, attempts, time or co
 - **No futile repairs.** The steward no longer offers a repair to a paused run whose budget is spent, so the event log does not grow every tick and the paused runs behind it get their turn.
 
 Budgets themselves are unchanged: a plan's budget, and what a stopped writer reserves, stay as they are.
+
+## Amendment (2026-12-12): a person hands a needs-human ticket back (luuna-2529)
+
+The steward rebuilds each ticket's cycles and `needs-human` state from its `autonomy.*` events, so removing the label did nothing: a ticket that used its cycles on a full disk stayed handed over after the disk was cleaned.
+
+- **An explicit hand-back.** `POST /api/v1/tickets/{id}/autonomy/return` (`lu plan autonomy-return <ticket> --as <name> --reason <why>`) takes a person's name and a reason, like pause and resume. It removes the `needs-human` label and records `autonomy.returned`, which resets the ticket's cycles and needs-human state, so the steward scouts it again with a fresh `max_cycles_per_ticket`. A ticket the steward has not handed over is refused with 409. Removing the label alone still changes nothing.
+- **Infrastructure failures are not the ticket's cycles.** A scouting run that could not create its worktree records `autonomy.cycle_failed` with `infrastructure: true`. It does not use one of the ticket's cycles, but it still counts toward the failed cycles in a row that pause the project, so a broken disk stops the steward instead of retrying every tick. A restart already did not count (`autonomy.scouting_interrupted`), and a hands-off workflow continues after a restart.

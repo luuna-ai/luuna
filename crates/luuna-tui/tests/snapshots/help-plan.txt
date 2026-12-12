@@ -20,6 +20,8 @@ PLANS AND APPROVAL  Immutable plan revisions; approval binds to one exact hash.
                                             by a named human
   luuna-tui plan autonomy-pause [project]   Pause a project's autonomy at once, named by a human
   luuna-tui plan autonomy-resume [project]  Resume a project's paused autonomy, named by a human
+  luuna-tui plan autonomy-return <ticket>   Hand a ticket the steward labelled needs-human back to
+                                            it with a fresh cycle budget, named by a human
 
 luuna-tui plan <verb> --help shows one verb's page. Runtime verbs take --json; the others take it
 where their page lists it.

@@ -1667,6 +1667,30 @@
       "acknowledgment": "The request names the acknowledging human; the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0106)."
     },
     {
+      "id": "autonomy.return",
+      "title": "Hand a ticket the steward labelled needs-human back to it with a fresh cycle budget, named by a human",
+      "method": "POST",
+      "route": "/api/v1/tickets/{id}/autonomy/return",
+      "client_method": "returnTicketToSteward",
+      "desktop": "autonomy.return",
+      "desktop_note": "The desktop has no control for it yet; the terminal client hands a ticket back with `lu plan autonomy-return <ticket> --as <name> --reason <why>`.",
+      "tui": "autonomy-return",
+      "failure_modes": [
+        "unreachable",
+        "aborted",
+        "rejected_token",
+        "not_found",
+        "refused",
+        "shutting_down",
+        "internal",
+        "client"
+      ],
+      "required_by": [
+        "docs/decisions/0106-self-healing-loop.md"
+      ],
+      "acknowledgment": "The request names the acknowledging human and a reason; the runtime refuses an empty name or one starting with \"agent:\" or \"policy:\" (ADR 0106)."
+    },
+    {
       "id": "plans.approve_by_policy",
       "title": "Approve a plan revision under the project's standing approval policy, or record why it does not qualify",
       "method": "POST",

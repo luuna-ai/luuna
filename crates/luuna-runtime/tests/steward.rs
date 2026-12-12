@@ -1493,3 +1493,136 @@ async fn a_workflow_that_spent_its_budget_is_scouted_again_with_what_failed() {
         assert_eq!(harness.fake.lock().unwrap().count("POST", "/pulls"), 0);
     }
 }
+
+/// luuna-2529: removing the `needs-human` label alone does nothing, because
+/// the steward rebuilds a ticket's state from its events. A person hands the
+/// ticket back with `POST /api/v1/tickets/{id}/autonomy/return`, which
+/// removes the label and records `autonomy.returned`; the steward then scouts
+/// the ticket again with a fresh cycle budget.
+#[tokio::test]
+async fn a_person_hands_a_needs_human_ticket_back_with_a_fresh_cycle_budget() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    // The scout proposes src; the policy forbids it, so every cycle ends
+    // with the ticket handed to a person.
+    harness.prepared(repo.path(), &["src/**"]).await;
+    let mut setting = run_setting();
+    setting["max_cycles_per_ticket"] = json!(1);
+    harness.autonomy(setting).await;
+    let event = harness.wait_project_event("autonomy.needs_human").await;
+    let ticket = event["payload"]["ticket"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/tickets/{ticket}/autonomy/return");
+
+    // Only a named person, with a reason, can hand it back.
+    for body in [
+        json!({"by": "agent:steward", "reason": "try again"}),
+        json!({"by": "policy:standing", "reason": "try again"}),
+        json!({"by": "Dana Developer", "reason": "  "}),
+    ] {
+        let (status, view) = harness.request("POST", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{view}");
+    }
+    let (status, view) = harness
+        .request(
+            "POST",
+            "/api/v1/tickets/ticket-missing/autonomy/return",
+            Some(json!({"by": "Dana Developer", "reason": "try again"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{view}");
+    // A ticket the steward never handed over has nothing to return.
+    let (_, tickets) = harness
+        .request("GET", "/api/v1/projects/fixture/tickets", None)
+        .await;
+    let tickets = tickets
+        .as_array()
+        .cloned()
+        .or_else(|| tickets["tickets"].as_array().cloned())
+        .unwrap();
+    let locator = tickets
+        .iter()
+        .find(|t| t["title"] == "Not for the steward")
+        .unwrap();
+    let (status, view) = harness
+        .request(
+            "POST",
+            &format!(
+                "/api/v1/tickets/{}/autonomy/return",
+                locator["id"].as_str().unwrap()
+            ),
+            Some(json!({"by": "Dana Developer", "reason": "try again"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{view}");
+
+    // The steward does not scout a handed-over ticket again by itself.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let scoutings = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|e| {
+                e["type"] == "autonomy.scouting_started"
+                    && e["payload"]["ticket"] == ticket.as_str()
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scoutings(&harness.autonomy_events().await).len(), 1);
+
+    let (status, view) = harness
+        .request(
+            "POST",
+            &path,
+            Some(json!({"by": "Dana Developer", "reason": "the policy now allows src"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["ticket"], ticket.as_str(), "{view}");
+    let labels = harness.ticket(&ticket).await["labels"].clone();
+    assert!(
+        !labels
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "needs-human"),
+        "{labels}"
+    );
+    let returned = harness.wait_project_event("autonomy.returned").await;
+    assert_eq!(returned["payload"]["ticket"], ticket.as_str(), "{returned}");
+    assert_eq!(returned["payload"]["by"], "Dana Developer", "{returned}");
+    assert_eq!(
+        returned["payload"]["reason"], "the policy now allows src",
+        "{returned}"
+    );
+
+    // A fresh budget: the ticket is scouted again as its first cycle, and
+    // handed back to a person when the policy refuses it again.
+    let mut again = Vec::new();
+    for _ in 0..2400 {
+        again = scoutings(&harness.autonomy_events().await);
+        if again.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(again.len(), 2, "{again:#?}");
+    assert_eq!(again[1]["payload"]["cycle"], 1, "{:#}", again[1]);
+    for _ in 0..2400 {
+        let handed = harness
+            .autonomy_events()
+            .await
+            .into_iter()
+            .filter(|e| {
+                e["type"] == "autonomy.needs_human" && e["payload"]["ticket"] == ticket.as_str()
+            })
+            .count();
+        if handed >= 2 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "the returned ticket was not handed over again: {:#?}",
+        harness.autonomy_events().await
+    );
+}
