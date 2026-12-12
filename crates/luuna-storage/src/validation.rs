@@ -936,17 +936,24 @@ impl Store {
         }
         // A testing-setup candidate is repaired under the same admission that
         // scheduled it: there is no baseline yet by definition (ADR 0022).
+        // The baseline that decides is the newest one at a base this
+        // workflow built on (luuna-a2a7), never a newer one at a commit the
+        // candidate is not built on; it binds to that base.
         for repository_id in plan.base_commits.keys() {
             if plan.purpose == TicketPurpose::TestingSetup {
                 break;
             }
-            let evidence = crate::baselines::latest_baseline(&tx, &plan.project_id, repository_id)?
+            let evidence = crate::baselines::repair_baseline(&tx, run_id, &plan, repository_id)?
                 .ok_or_else(|| {
                     StorageError::Domain(DomainError::BaselineRequired(
                         "repair requires a passed baseline".into(),
                     ))
                 })?;
-            evidence.authorizes(&plan, repository_id, environment_fingerprint)?;
+            let mut bound = plan.clone();
+            bound
+                .base_commits
+                .insert(repository_id.clone(), evidence.identity.commit.clone());
+            evidence.authorizes(&bound, repository_id, environment_fingerprint)?;
             let run = get_run(&tx, &evidence.run_id)?
                 .ok_or_else(|| StorageError::NotFound(evidence.run_id.clone()))?;
             if run.state != RunState::Completed {

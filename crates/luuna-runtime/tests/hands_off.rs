@@ -992,3 +992,248 @@ async fn a_restart_during_the_validation_after_a_stop_validates_the_repair_again
     );
     assert_eq!(harness.pull_requests(), 0);
 }
+
+/// luuna-a2a7: the REGRESSION check, except that a run in the developer
+/// checkout itself (a baseline, never a candidate worktree) waits while the
+/// `hold` file exists and then fails while the `fail` file exists.
+fn baseline_hold_check(repo: &Path, hold: &Path, fail: &Path) -> Value {
+    let code = format!(
+        "import os, sys, time; a = sys.argv; c = os.path.realpath(os.getcwd()) == os.path.realpath(a[1]); [time.sleep(0.05) for _ in iter(lambda: c and os.path.exists(a[2]), False)]; c and os.path.exists(a[3]) and (print('running 1 tests'), print('test result: FAILED. 0 passed; 1 failed'), sys.exit(1)); {REGRESSION}"
+    );
+    let mut recipe = check(&code);
+    for path in [repo, hold, fail] {
+        recipe["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(path.to_string_lossy()));
+    }
+    recipe
+}
+
+impl Harness {
+    /// Start a baseline of `app` at the checkout's HEAD while `hold` exists,
+    /// so it stays running until the test removes the file.
+    async fn hold_baseline(&self, hold: &Path) -> String {
+        fs::write(hold, "").unwrap();
+        let (status, run) = self
+            .request(
+                "POST",
+                "/api/v1/projects/fixture/baselines",
+                Some(json!({"repository_id": "app"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+        run["id"].as_str().unwrap().to_owned()
+    }
+    async fn wait_for_run_state(&self, id: &str, state: &str) {
+        for _ in 0..1200 {
+            if self.run(id).await["state"] == state {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("run never reached {state}: {}", self.run(id).await);
+    }
+}
+
+#[tokio::test]
+async fn an_automatic_repair_waits_for_a_running_baseline_at_its_base_and_proceeds_when_it_passes()
+{
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let hold = harness.root.join("HOLD_BASELINE");
+    let fail = harness.root.join("FAIL_BASELINE");
+    harness
+        .register(
+            repo.path(),
+            vec![baseline_hold_check(repo.path(), &hold, &fail)],
+        )
+        .await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    // A baseline at the same base starts while the candidate's check fails.
+    let baseline = harness.hold_baseline(&hold).await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+    let queued = harness.payloads(&id, "workflow.queued").await;
+    assert!(
+        queued[0]["waiting_for"]
+            .as_str()
+            .unwrap()
+            .contains("baseline"),
+        "{queued:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let events = harness.events(&id).await;
+    assert!(
+        !events.iter().any(|e| e == "workflow.hands_off_stopped"),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e == "candidate.repair_started"),
+        "the repair started before the baseline passed: {events:?}"
+    );
+    assert_ne!(harness.run(&id).await["state"], "paused");
+    assert_eq!(harness.payloads(&id, "workflow.queued").await.len(), 1);
+    // The baseline passes; the repair runs without another command.
+    fs::remove_file(&hold).unwrap();
+    harness.wait_for_run_state(&baseline, "completed").await;
+    let record = harness.published(&id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    assert_eq!(
+        harness
+            .payloads(&id, "candidate.repair_started")
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(harness.payloads(&id, "workflow.queued").await.len(), 1);
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn an_automatic_repair_waiting_for_a_baseline_is_refused_when_the_baseline_fails() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let hold = harness.root.join("HOLD_BASELINE");
+    let fail = harness.root.join("FAIL_BASELINE");
+    harness
+        .register(
+            repo.path(),
+            vec![baseline_hold_check(repo.path(), &hold, &fail)],
+        )
+        .await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    let baseline = harness.hold_baseline(&hold).await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+    fs::write(&fail, "").unwrap();
+    fs::remove_file(&hold).unwrap();
+    harness.wait_for_run_state(&baseline, "failed").await;
+    harness
+        .wait_for_event(&id, "workflow.hands_off_stopped")
+        .await;
+    let (_, raw) = harness
+        .request("GET", &format!("/api/v1/runs/{id}/events"), None)
+        .await;
+    assert!(raw.to_string().contains("not passed"), "{raw}");
+    assert!(harness
+        .payloads(&id, "candidate.repair_started")
+        .await
+        .is_empty());
+    assert_eq!(harness.pull_requests(), 0);
+}
+
+#[tokio::test]
+async fn a_baseline_running_at_a_commit_the_workflow_never_built_on_does_not_hold_back_a_repair() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let hold = harness.root.join("HOLD_BASELINE");
+    let fail = harness.root.join("FAIL_BASELINE");
+    harness
+        .register(
+            repo.path(),
+            vec![baseline_hold_check(repo.path(), &hold, &fail)],
+        )
+        .await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    // The default branch moves on and a baseline of the new HEAD starts and
+    // keeps running. The repair keeps the workflow's base, so that baseline
+    // says nothing about it.
+    fs::write(
+        repo.path().join("README.md"),
+        "fixture, edited by the developer\n",
+    )
+    .unwrap();
+    git(
+        repo.path(),
+        &["commit", "-q", "-am", "unrelated developer work"],
+    );
+    let baseline = harness.hold_baseline(&hold).await;
+    let record = harness.published(&id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    assert_eq!(harness.run(&baseline).await["state"], "running");
+    assert!(harness.payloads(&id, "workflow.queued").await.is_empty());
+    assert_eq!(
+        harness
+            .payloads(&id, "candidate.repair_started")
+            .await
+            .len(),
+        1
+    );
+    fs::remove_file(&hold).unwrap();
+    harness.wait_for_run_state(&baseline, "completed").await;
+    assert_no_merge_requests(&harness.fake);
+}
+
+#[tokio::test]
+async fn a_repair_on_an_advanced_base_waits_for_the_baseline_running_there() {
+    let harness = Harness::new().await;
+    let repo = Repo::new();
+    let hold = harness.root.join("HOLD_BASELINE");
+    let fail = harness.root.join("FAIL_BASELINE");
+    harness
+        .register(
+            repo.path(),
+            vec![baseline_hold_check(repo.path(), &hold, &fail)],
+        )
+        .await;
+    // The workflow waits for the writer slot while the default branch moves
+    // on, so its first implementation advances its base to the new HEAD.
+    let blocker = harness.approve_hands_off("write_hold_4").await;
+    harness.wait_for_event(&blocker, "attempt.started").await;
+    let id = harness.approve_hands_off("repair_in_scope").await;
+    harness.wait_for_event(&id, "workflow.queued").await;
+    fs::write(
+        repo.path().join("README.md"),
+        "fixture, edited by the developer\n",
+    )
+    .unwrap();
+    git(
+        repo.path(),
+        &["commit", "-q", "-am", "unrelated developer work"],
+    );
+    harness.wait_for_event(&id, "candidate.recorded").await;
+    assert!(harness
+        .events(&id)
+        .await
+        .iter()
+        .any(|e| e == "workflow.base_advanced"));
+    // A baseline of that base starts while the candidate's check fails: the
+    // older pass at the approved base does not admit the repair.
+    let baseline = harness.hold_baseline(&hold).await;
+    harness
+        .wait_for_event(&id, "candidate.automatic_repair_pending")
+        .await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let events = harness.events(&id).await;
+    assert!(
+        !events.iter().any(|e| e == "candidate.repair_started"),
+        "the repair started before the baseline at its base passed: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e == "workflow.hands_off_stopped"),
+        "{events:?}"
+    );
+    let queued = harness.payloads(&id, "workflow.queued").await;
+    assert!(
+        queued.iter().any(|q| q["waiting_for"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("baseline")),
+        "{queued:?}"
+    );
+    fs::remove_file(&hold).unwrap();
+    harness.wait_for_run_state(&baseline, "completed").await;
+    let record = harness.published(&id).await;
+    assert_eq!(record["publication_state"], "pr_open");
+    assert_eq!(
+        harness
+            .payloads(&id, "candidate.repair_started")
+            .await
+            .len(),
+        1
+    );
+    harness.published(&blocker).await;
+    assert_no_merge_requests(&harness.fake);
+}

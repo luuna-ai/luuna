@@ -229,6 +229,26 @@ impl Store {
         latest_baseline(&self.connection, project_id, repository_id)
     }
 
+    /// The baseline that admits a repair of `run_id`; see [`repair_baseline`].
+    pub fn repair_baseline(
+        &self,
+        run_id: &str,
+        plan: &PlanRevision,
+        repository_id: &str,
+    ) -> Result<Option<BaselineEvidence>> {
+        repair_baseline(&self.connection, run_id, plan, repository_id)
+    }
+
+    /// The most recently recorded baseline of a repository at one exact commit.
+    pub fn latest_baseline_at(
+        &self,
+        project_id: &str,
+        repository_id: &str,
+        commit: &str,
+    ) -> Result<Option<BaselineEvidence>> {
+        latest_baseline_at(&self.connection, project_id, repository_id, commit)
+    }
+
     /// Enter `Implementing` only with a durable approval for the bound plan, the
     /// project's current manifest, and a passed baseline per repository that
     /// binds to the plan's manifest hash, base commit and this environment.
@@ -454,6 +474,83 @@ pub(crate) fn latest_baseline(
         .transpose()
 }
 
+/// The most recently recorded baseline of `repository_id` at exactly
+/// `commit`, in the same insertion order as [`latest_baseline`]. A repair
+/// keeps the approved base of its candidate (luuna-a2a7): a newer baseline at
+/// another commit, such as one started after a merge to the default branch,
+/// says nothing about that base, while a newer one at the same commit
+/// (another environment, a re-run that failed) still decides.
+pub(crate) fn latest_baseline_at(
+    connection: &Connection,
+    project_id: &str,
+    repository_id: &str,
+    commit: &str,
+) -> Result<Option<BaselineEvidence>> {
+    let id: Option<String> = connection
+        .query_row(
+            "SELECT id FROM baselines WHERE project_id=?1 AND repository_id=?2 \
+             AND json_extract(payload,'$.identity.commit')=?3 ORDER BY rowid DESC LIMIT 1",
+            params![project_id, repository_id, commit],
+            |r| r.get(0),
+        )
+        .optional()?;
+    id.map(|id| load_baseline(connection, &id)?.ok_or_else(|| StorageError::NotFound(id)))
+        .transpose()
+}
+
+/// The baseline that admits a repair of `run_id` in `repository_id`
+/// (luuna-a2a7): the newest one recorded at any base the workflow has built
+/// on, that is the plan's approved base or a base the workflow advanced to
+/// (`workflow.base_advanced`, read from the run's own events in this
+/// transaction). A baseline at another commit, such as one started after a
+/// merge the workflow never moved to, says nothing about the candidate; the
+/// newest one at the candidate's own base decides even when it is running or
+/// failed, so an older pass at the approved base cannot mask it.
+pub(crate) fn repair_baseline(
+    connection: &Connection,
+    run_id: &str,
+    plan: &PlanRevision,
+    repository_id: &str,
+) -> Result<Option<BaselineEvidence>> {
+    let Some(approved) = plan.base_commits.get(repository_id) else {
+        return Ok(None);
+    };
+    let mut bases = vec![approved.clone()];
+    let mut statement = connection.prepare(
+        "SELECT json_extract(envelope,'$.payload.to') FROM events WHERE run_id=?1 \
+         AND json_extract(envelope,'$.type')='workflow.base_advanced' \
+         AND json_extract(envelope,'$.payload.repository_id')=?2 ORDER BY sequence",
+    )?;
+    for base in statement.query_map(params![run_id, repository_id], |r| {
+        r.get::<_, Option<String>>(0)
+    })? {
+        if let Some(base) = base? {
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
+        }
+    }
+    let mut newest: Option<(i64, String)> = None;
+    for base in &bases {
+        let found: Option<(i64, String)> = connection
+            .query_row(
+                "SELECT rowid, id FROM baselines WHERE project_id=?1 AND repository_id=?2 \
+                 AND json_extract(payload,'$.identity.commit')=?3 ORDER BY rowid DESC LIMIT 1",
+                params![plan.project_id, repository_id, base],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(found) = found {
+            if newest.as_ref().is_none_or(|(rowid, _)| found.0 > *rowid) {
+                newest = Some(found);
+            }
+        }
+    }
+    newest
+        .map(|(_, id)| load_baseline(connection, &id)?.ok_or_else(|| StorageError::NotFound(id)))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,5 +630,51 @@ mod tests {
             .finish_baseline(&first.id, BaselineStatus::Failed, Some("settled"))
             .unwrap();
         store.start_baseline(&second).unwrap();
+    }
+
+    #[test]
+    fn the_latest_baseline_at_a_commit_ignores_newer_baselines_at_other_commits() {
+        let mut store = store_with_project();
+        let base = "2".repeat(40);
+        let first = running_baseline(&mut store, "run-1");
+        store.start_baseline(&first).unwrap();
+        store
+            .finish_baseline(&first.id, BaselineStatus::Passed, None)
+            .unwrap();
+        // A newer baseline at another commit is the latest overall, never the
+        // latest at the base.
+        let mut moved = running_baseline(&mut store, "run-2");
+        moved.identity.commit = "4".repeat(40);
+        store.start_baseline(&moved).unwrap();
+        assert_eq!(
+            store.latest_baseline("project", "app").unwrap().unwrap().id,
+            moved.id
+        );
+        let at_base = store
+            .latest_baseline_at("project", "app", &base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (at_base.id.as_str(), at_base.status),
+            (first.id.as_str(), BaselineStatus::Passed)
+        );
+        store
+            .finish_baseline(&moved.id, BaselineStatus::Failed, Some("settled"))
+            .unwrap();
+        // A newer baseline at the same commit decides, whatever it shows.
+        let again = running_baseline(&mut store, "run-3");
+        store.start_baseline(&again).unwrap();
+        let at_base = store
+            .latest_baseline_at("project", "app", &base)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (at_base.id.as_str(), at_base.status),
+            (again.id.as_str(), BaselineStatus::Running)
+        );
+        assert!(store
+            .latest_baseline_at("project", "app", &"5".repeat(40))
+            .unwrap()
+            .is_none());
     }
 }
