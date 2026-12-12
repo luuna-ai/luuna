@@ -258,21 +258,6 @@ pub async fn start(
         .get_ticket(&ticket_id)
         .map_err(internal)?
         .ok_or_else(ticket_not_found)?;
-    // The ticket's category sizes the scouting (ADR 0109).
-    let category = ticket.category();
-    if category == luuna_domain::TicketCategory::NoCode {
-        return Err(unprocessable(
-            "this ticket is labelled no-code: a person verifies, folds or decides it, so it is never scouted; remove the no-code label to plan it",
-        ));
-    }
-    let areas = crate::routing::route(category).scout_areas(request.scouts);
-    let scouts = areas.len() as u32;
-    let budgets = Budgets {
-        scouts,
-        cost_usd_micros,
-        timeout_seconds,
-        max_tokens: MAX_TOKENS_PER_SCOUT,
-    };
     let provider = request
         .provider
         .clone()
@@ -293,13 +278,21 @@ pub async fn start(
             crate::defaults::GUIDANCE.into(),
         ));
     }
-    let hash = request_hash(&budgets, &provider, &model);
     let documents = all(&state)?;
+    // A same-key retry replays its run before the ticket's current category
+    // is read: an omitted scout count means the count that run resolved, so
+    // editing the ticket's type or labels never turns a replay into a 409.
     if let Some(existing) = documents
         .iter()
         .find(|d| d.ticket_id == ticket_id && d.key == request.key)
     {
-        if existing.request_hash != hash {
+        let replayed = Budgets {
+            scouts: request.scouts.unwrap_or(existing.budgets.scouts),
+            cost_usd_micros,
+            timeout_seconds,
+            max_tokens: MAX_TOKENS_PER_SCOUT,
+        };
+        if existing.request_hash != request_hash(&replayed, &provider, &model) {
             return Err(conflict(
                 "this key already started a scouting run with a different request",
             ));
@@ -307,6 +300,21 @@ pub async fn start(
         let document = current(&state, existing.clone());
         return Ok((StatusCode::OK, Json(document.view())));
     }
+    // The ticket's category sizes a new run (ADR 0109).
+    let category = ticket.category();
+    if category == luuna_domain::TicketCategory::NoCode {
+        return Err(unprocessable(
+            "this ticket is labelled no-code: a person verifies, folds or decides it, so it is never scouted; remove the no-code label to plan it",
+        ));
+    }
+    let areas = crate::routing::route(category).scout_areas(request.scouts);
+    let budgets = Budgets {
+        scouts: areas.len() as u32,
+        cost_usd_micros,
+        timeout_seconds,
+        max_tokens: MAX_TOKENS_PER_SCOUT,
+    };
+    let hash = request_hash(&budgets, &provider, &model);
     let (registrations, manifest) = {
         let store = state.store.lock().map_err(internal)?;
         (
@@ -424,7 +432,7 @@ pub async fn start(
                     "ticket_revision": ticket.revision,
                     "provider": provider,
                     "model": model,
-                    "scouts": scouts,
+                    "scouts": document.budgets.scouts,
                     "category": category.as_str(),
                 }),
             )
