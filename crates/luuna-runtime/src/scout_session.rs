@@ -69,6 +69,10 @@ pub struct StartScouting {
     pub timeout_seconds: Option<u64>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    /// An earlier workflow of this ticket that spent its budget: its failing
+    /// checks and review findings become the scouts' `prior_attempt`
+    /// (luuna-020e).
+    pub previous_workflow: Option<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -167,15 +171,111 @@ fn current(state: &AppState, mut document: Document) -> Document {
     document
 }
 
-fn request_hash(budgets: &Budgets, provider: &Option<String>, model: &Option<String>) -> String {
-    luuna_domain::hash_value(&json!({
+fn request_hash(
+    budgets: &Budgets,
+    provider: &Option<String>,
+    model: &Option<String>,
+    previous_workflow: &Option<String>,
+) -> String {
+    let mut request = json!({
         "scouts": budgets.scouts,
         "cost_usd_micros": budgets.cost_usd_micros,
         "timeout_seconds": budgets.timeout_seconds,
         "provider": provider,
         "model": model,
+    });
+    // Only when given, so runs started before luuna-020e keep their hash.
+    if let Some(run) = previous_workflow {
+        request["previous_workflow"] = json!(run);
+    }
+    luuna_domain::hash_value(&request).unwrap_or_default()
+}
+
+/// Most failing checks and review findings a `prior_attempt` carries.
+const MAX_PRIOR_ITEMS: usize = 20;
+/// Longest reason or finding explanation a `prior_attempt` carries, in bytes.
+const MAX_PRIOR_TEXT: usize = 2000;
+
+fn bounded(text: &str) -> String {
+    if text.len() <= MAX_PRIOR_TEXT {
+        return text.to_owned();
+    }
+    let mut end = MAX_PRIOR_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// What a workflow of `ticket_id` left when it stopped (luuna-020e): why its
+/// newest candidate stopped, the checks that did not pass on the newest
+/// candidate that ran checks, and the findings of the newest review that did
+/// not pass. `None` when the run is not a workflow of that ticket or has no
+/// candidate.
+pub(crate) fn prior_attempt(
+    store: &luuna_storage::Store,
+    run_id: &str,
+    ticket_id: &str,
+) -> Option<Value> {
+    let run = store.get_run(run_id).ok()??;
+    if run.metadata["kind"] != "workflow" {
+        return None;
+    }
+    let plan = store
+        .get_plan(
+            run.metadata["plan_id"].as_str()?,
+            run.metadata["plan_revision"].as_u64()?,
+        )
+        .ok()??;
+    if plan.ticket_id != ticket_id {
+        return None;
+    }
+    let candidates = store.candidates(run_id).ok()?;
+    let newest = candidates.last()?;
+    let mut seen = BTreeSet::new();
+    let failing_checks: Vec<Value> = candidates
+        .iter()
+        .rev()
+        .find(|c| !c.results.is_empty())
+        .map(|c| {
+            c.results
+                .iter()
+                .rev()
+                .filter(|r| {
+                    seen.insert((r.repository_id.clone(), r.recipe_id.clone()))
+                        && r.status != luuna_domain::CheckStatus::Passed
+                })
+                .take(MAX_PRIOR_ITEMS)
+                .map(|r| {
+                    json!({"repository": r.repository_id, "check": r.recipe_id,
+                        "status": r.status})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let review_findings: Vec<Value> = candidates
+        .iter()
+        .rev()
+        .filter_map(|c| c.review.as_ref())
+        .find(|r| r.verdict != luuna_domain::ReviewVerdict::Passed)
+        .map(|review| {
+            review
+                .findings
+                .iter()
+                .take(MAX_PRIOR_ITEMS)
+                .map(|f| {
+                    json!({"severity": f.severity, "path": f.path, "line": f.line,
+                        "explanation": bounded(&f.explanation)})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "run": run_id,
+        "reason": bounded(newest.reason.as_deref().unwrap_or("no reason recorded")),
+        "failing_checks": failing_checks,
+        "review_findings": review_findings,
     }))
-    .unwrap_or_default()
 }
 
 /// Remove the scouting worktrees an unowned run left behind.
@@ -292,7 +392,9 @@ pub async fn start(
             timeout_seconds,
             max_tokens: MAX_TOKENS_PER_SCOUT,
         };
-        if existing.request_hash != request_hash(&replayed, &provider, &model) {
+        if existing.request_hash
+            != request_hash(&replayed, &provider, &model, &request.previous_workflow)
+        {
             return Err(conflict(
                 "this key already started a scouting run with a different request",
             ));
@@ -314,7 +416,18 @@ pub async fn start(
         timeout_seconds,
         max_tokens: MAX_TOKENS_PER_SCOUT,
     };
-    let hash = request_hash(&budgets, &provider, &model);
+    let hash = request_hash(&budgets, &provider, &model, &request.previous_workflow);
+    let prior_attempt = match &request.previous_workflow {
+        None => None,
+        Some(run) => {
+            let store = state.store.lock().map_err(internal)?;
+            Some(prior_attempt(&store, run, &ticket.id).ok_or_else(|| {
+                unprocessable(format!(
+                    "previous_workflow {run} is not a workflow of this ticket with a candidate"
+                ))
+            })?)
+        }
+    };
     let (registrations, manifest) = {
         let store = state.store.lock().map_err(internal)?;
         (
@@ -399,6 +512,7 @@ pub async fn start(
         provider: provider.clone(),
         model: model.clone(),
         repositories,
+        prior_attempt,
     };
     let (sender, receiver) = watch::channel(false);
     {
@@ -457,6 +571,7 @@ pub async fn start(
             "areas": document.scouts.iter().map(|s| s.area.clone()).collect::<Vec<_>>(),
             "category": category.as_str(),
             "budgets": document.budgets,
+            "previous_workflow": request.previous_workflow,
         }),
     );
     if let Ok(mut store) = state.store.lock() {
@@ -823,7 +938,13 @@ pub(crate) async fn worker(
             project_id: document.project_id.clone(),
             area: record.area.clone(),
             root: root.clone(),
-            message: schema::assignment_message(&id, &record.area, &ticket, &document.repositories),
+            message: schema::assignment_message(
+                &id,
+                &record.area,
+                &ticket,
+                &document.repositories,
+                document.prior_attempt.as_ref(),
+            ),
             provider: document.provider.clone(),
             model: document.model.clone(),
             budgets: document.budgets.clone(),
