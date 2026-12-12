@@ -926,3 +926,36 @@ async fn a_part_is_planned_whole() {
     assert!(view["plan_id"].is_string(), "{view}");
     assert!(view.get("children").is_none(), "{view}");
 }
+
+#[tokio::test]
+async fn a_testing_setup_ticket_is_planned_whole_however_wide() {
+    // A testing-setup ticket establishes the project's baseline in one plan:
+    // its parts would lose the purpose that admits it (luuna-e286 review).
+    let harness = Harness::new();
+    let repo = tempfile::tempdir().unwrap();
+    harness.ready(repo.path()).await;
+    scenarios(repo.path(), json!({"*": "scout_wide"}));
+    let (status, ticket) = harness
+        .request(
+            "POST",
+            "/api/v1/projects/fixture/tickets",
+            Some(json!({
+                "idempotency_key": "setup-ticket",
+                "title": "Set up the test baseline",
+                "intent": "Add the project's test runner and a first passing test.",
+                "acceptance_criteria": ["the checks run a test"],
+                "repository_ids": ["app"],
+                "purpose": "testing_setup",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{ticket}");
+    let (status, view) = harness
+        .start(ticket["id"].as_str().unwrap(), json!({"key": "setup"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{view}");
+    let view = harness.settled(view["id"].as_str().unwrap()).await;
+    assert_eq!(view["state"], "settled", "{view}");
+    assert!(view["plan_id"].is_string(), "{view}");
+    assert!(view.get("children").is_none(), "{view}");
+}

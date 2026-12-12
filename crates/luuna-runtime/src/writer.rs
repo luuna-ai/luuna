@@ -361,6 +361,18 @@ pub async fn create_ticket(
     Path(id): Path<String>,
     Json(request): Json<CreateTicket>,
 ) -> Result<(StatusCode, Json<Ticket>), ApiError> {
+    let _components = state.component_locks.lock().await;
+    create_ticket_locked(&state, &id, request).await
+}
+
+/// `create_ticket` for a caller that already holds `component_locks`, so it
+/// can check a source and create tickets in one serialized step (luuna-e286).
+pub(crate) async fn create_ticket_locked(
+    state: &AppState,
+    id: &str,
+    request: CreateTicket,
+) -> Result<(StatusCode, Json<Ticket>), ApiError> {
+    let id = id.to_owned();
     if !valid_project_id(&id) {
         return Err(project_not_found());
     }
@@ -386,7 +398,6 @@ pub async fn create_ticket(
     ticket
         .validate()
         .map_err(|e| unprocessable(e.to_string()))?;
-    let _components = state.component_locks.lock().await;
     state
         .store
         .lock()
@@ -394,8 +405,8 @@ pub async fn create_ticket(
         .get_project(&id)
         .map_err(internal)?
         .ok_or_else(project_not_found)?;
-    let (stored, created) = if crate::integrations::enabled(&state, &id)? {
-        crate::missions::create_projection(&state, &ticket, &request.idempotency_key).await?
+    let (stored, created) = if crate::integrations::enabled(state, &id)? {
+        crate::missions::create_projection(state, &ticket, &request.idempotency_key).await?
     } else {
         state
             .store

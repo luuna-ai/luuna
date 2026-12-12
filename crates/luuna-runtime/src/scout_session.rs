@@ -1226,7 +1226,12 @@ async fn propose(state: &AppState, document: &mut Document, ticket: &luuna_domai
         );
         return;
     };
-    if !ticket.labels.iter().any(|l| l == BREAKDOWN_PART) && oversized_request(&request) {
+    // A testing-setup ticket establishes the baseline in one plan; a part is
+    // planned whole. Neither is broken down.
+    if ticket.purpose.is_feature()
+        && !ticket.labels.iter().any(|l| l == BREAKDOWN_PART)
+        && oversized_request(&request)
+    {
         break_down(state, document, ticket).await;
         return;
     }
@@ -1465,7 +1470,7 @@ fn bounded_title(title: &str) -> String {
 /// filed instead of filing them twice. The run settles with the children and
 /// no plan; the steward plans them in order (luuna-e286).
 async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_domain::Ticket) {
-    let (parts, source) = parts(document);
+    let (parts, origin) = parts(document);
     if parts.len() < 2 {
         settle(
             state,
@@ -1483,6 +1488,43 @@ async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_do
         .cloned()
         .collect();
     labels.push(BREAKDOWN_PART.into());
+    // The parent's source is checked and the children filed under the same
+    // component lock planning holds, so a parent closed, edited or blocked in
+    // Missions while scouting ran gets no children (luuna-e286 review).
+    let components = state.component_locks.lock().await;
+    let current = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|store| store.get_ticket(&ticket.id).ok().flatten());
+    let source = match current {
+        Some(current) if current.revision == document.ticket_revision => {
+            crate::missions::ensure_current(state, &current).await
+        }
+        Some(current) => Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "ticket {} moved from revision {} to {} while scouting; scout it again",
+                ticket.id, document.ticket_revision, current.revision
+            ),
+        )),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "the ticket is gone".into())),
+    };
+    if let Err(ApiError(status, message)) = source {
+        drop(components);
+        let outcome = if status == StatusCode::CONFLICT {
+            "conflict"
+        } else {
+            "failed"
+        };
+        settle(
+            state,
+            document,
+            outcome,
+            Some(format!("the ticket cannot be broken down: {message}")),
+        );
+        return;
+    }
     let mut created: Vec<String> = Vec::new();
     for (index, child) in children(ticket, &parts).into_iter().enumerate() {
         let mut repositories: Vec<String> = Vec::new();
@@ -1521,15 +1563,10 @@ async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_do
                 return;
             }
         };
-        match crate::writer::create_ticket(
-            State(state.clone()),
-            Path(document.project_id.clone()),
-            Json(request),
-        )
-        .await
-        {
+        match crate::writer::create_ticket_locked(state, &document.project_id, request).await {
             Ok((_, Json(child))) => created.push(child.id),
             Err(ApiError(_, message)) => {
+                drop(components);
                 document.children = created;
                 settle(
                     state,
@@ -1550,12 +1587,16 @@ async fn break_down(state: &AppState, document: &mut Document, ticket: &luuna_do
         "scouting_id": document.id,
         "ticket_id": document.ticket_id,
         "children": document.children,
-        "source": source,
+        "source": origin,
     });
     let _ = state.event(&document.id, "scouting.broken_down", payload.clone());
+    // The steward's ledger folds this project event whoever started the
+    // scouting, so the parts are ordered and the parent held even for a
+    // manual `lu scout`. A part no breakdown event names yet is never picked.
     if let Ok(mut store) = state.store.lock() {
         let _ = store.record_project_event(&document.project_id, "scouting.broken_down", payload);
     }
+    drop(components);
     settle(state, document, "settled", None);
 }
 

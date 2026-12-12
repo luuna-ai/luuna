@@ -218,6 +218,10 @@ struct Track {
     children: Vec<String>,
     /// The part planned before this one: this part waits until it is closed.
     after: Option<String>,
+    /// A breakdown event names this ticket as a part. A `breakdown-part`
+    /// ticket no event names yet is not picked, so a part filed a moment
+    /// before its breakdown is recorded never runs out of order.
+    registered: bool,
 }
 
 /// Whether a ticket's breakdown lets the steward scout it now (luuna-e286).
@@ -260,9 +264,11 @@ const REPLAN_EVENT: &str = "autonomy.replan";
 /// events, so removing the label alone changes nothing; this event does.
 const RETURNED_EVENT: &str = "autonomy.returned";
 
-/// The steward's record that a ticket's scouting broke it down into ordered
-/// child tickets instead of one plan (luuna-e286). Not a failed cycle.
-const BROKEN_DOWN_EVENT: &str = "autonomy.broken_down";
+/// Scouting's record that it broke a ticket down into ordered child tickets
+/// instead of one plan (luuna-e286). Scouting writes it whoever started the
+/// run, a person's `lu scout` included, and the ledger folds it like the
+/// steward's own records. Not a failed cycle.
+const BROKEN_DOWN_EVENT: &str = "scouting.broken_down";
 
 fn ledger(state: &AppState, project: &str) -> Ledger {
     let events = state
@@ -280,10 +286,37 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
     let mut consecutive_failures = 0;
     for event in events {
         let kind = event.event_type.as_str();
+        let p = &event.payload;
+        if kind == BROKEN_DOWN_EVENT {
+            let Some(ticket) = p["ticket_id"].as_str() else {
+                continue;
+            };
+            let children: Vec<String> = p["children"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|c| c.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut earlier: Option<String> = None;
+            for child in &children {
+                let part = tracks.entry(child.clone()).or_default();
+                part.after = earlier.replace(child.clone());
+                part.registered = true;
+            }
+            let track = tracks.entry(ticket.to_owned()).or_default();
+            if track.scouting.as_deref() == p["scouting_id"].as_str() {
+                track.scouting = None;
+            }
+            track.waiting_plan = None;
+            track.workflow = None;
+            track.children = children;
+            continue;
+        }
         if !kind.starts_with("autonomy.") {
             continue;
         }
-        let p = &event.payload;
         match kind {
             "autonomy.adopted" => {
                 if chrono::DateTime::parse_from_rfc3339(&event.timestamp)
@@ -298,26 +331,6 @@ fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono
         let Some(ticket) = p["ticket"].as_str() else {
             continue;
         };
-        if kind == BROKEN_DOWN_EVENT {
-            let children: Vec<String> = p["children"]
-                .as_array()
-                .map(|c| {
-                    c.iter()
-                        .filter_map(|c| c.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut earlier: Option<String> = None;
-            for child in &children {
-                tracks.entry(child.clone()).or_default().after = earlier.replace(child.clone());
-            }
-            let track = tracks.entry(ticket.to_owned()).or_default();
-            track.scouting = None;
-            track.waiting_plan = None;
-            track.workflow = None;
-            track.children = children;
-            continue;
-        }
         let track = tracks.entry(ticket.to_owned()).or_default();
         match kind {
             "autonomy.scouting_started" => {
@@ -683,20 +696,11 @@ async fn follow(
                 );
                 continue;
             }
-            if let Some(children) = view["children"]
-                .as_array()
-                .filter(|c| !c.is_empty() && view["state"] == "settled")
+            if view["state"] == "settled"
+                && view["children"].as_array().is_some_and(|c| !c.is_empty())
             {
-                record(
-                    state,
-                    project,
-                    BROKEN_DOWN_EVENT,
-                    json!({"ticket": ticket, "scouting": scouting, "children": children,
-                    "reason": format!(
-                        "scouting {scouting} found the ticket too big for one writer attempt and filed {} ordered parts; each is planned once the one before it is closed",
-                        children.len()
-                    )}),
-                );
+                // Scouting recorded the breakdown itself, before it settled,
+                // and the ledger already holds the ticket and orders its parts.
                 continue;
             }
             let Some(plan_id) = view["plan_id"].as_str() else {
@@ -1331,6 +1335,14 @@ async fn start_new(state: &AppState, project: &str, setting: &Setting, ledger: &
         if busy(&track) || track.needs_human || has_current_work(state, &ticket, &track) {
             continue;
         }
+        if !track.registered
+            && ticket
+                .labels
+                .iter()
+                .any(|l| l == crate::scout_session::BREAKDOWN_PART)
+        {
+            continue;
+        }
         match hold(&track, done) {
             Hold::Free => {}
             Hold::Waiting => continue,
@@ -1811,9 +1823,11 @@ mod tests {
         );
         let broken = envelope(
             BROKEN_DOWN_EVENT,
-            json!({"ticket": "parent", "scouting": "s", "children": ["a", "b", "c"]}),
+            json!({"ticket_id": "parent", "scouting_id": "s", "children": ["a", "b", "c"]}),
         );
         let ledger = fold(&[started.clone(), broken.clone()], day_ago);
+        assert!(ledger.tracks["a"].registered && ledger.tracks["c"].registered);
+        assert!(!ledger.tracks["parent"].registered);
         assert_eq!(ledger.consecutive_failures, 0);
         let parent = &ledger.tracks["parent"];
         assert!(parent.scouting.is_none());
@@ -1832,12 +1846,19 @@ mod tests {
         let returned = fold(
             &[
                 started,
-                broken,
+                broken.clone(),
                 envelope(RETURNED_EVENT, json!({"ticket": "parent"})),
             ],
             day_ago,
         );
         assert_eq!(hold(&returned.tracks["parent"], closed(&[])), Hold::Free);
+        // A person's own `lu scout` records the same event and the steward
+        // never started that run: the parts are still ordered and the parent
+        // held (luuna-e286 review).
+        let manual = fold(&[broken], day_ago);
+        assert_eq!(manual.tracks["parent"].children, ["a", "b", "c"]);
+        assert_eq!(manual.tracks["b"].after.as_deref(), Some("a"));
+        assert_eq!(manual.tracks["parent"].cycles, 0, "not one of its cycles");
         assert_eq!(
             returned.tracks["b"].after.as_deref(),
             Some("a"),
