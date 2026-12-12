@@ -17,7 +17,7 @@ use std::{
 
 /// The column that names the owner of each row: every fixture id of project
 /// `p` starts with `p`.
-const OWNERS: [(&str, &str); 29] = [
+const OWNERS: [(&str, &str); 30] = [
     ("approvals", "id"),
     ("attempts", "id"),
     ("baselines", "id"),
@@ -30,6 +30,7 @@ const OWNERS: [(&str, &str); 29] = [
     ("component_projects", "project_id"),
     ("discoveries", "id"),
     ("events", "run_id"),
+    ("manifest_base_rebinds", "project_id"),
     ("manifest_revisions", "project_id"),
     ("memory_retention", "project_id"),
     ("plan_requests", "ticket_id"),
@@ -62,6 +63,7 @@ const BUSY: [&str; 6] = [
 const ROWS: &str = r#"
 INSERT INTO projects(id,name,revision,manifest_hash,created_at,updated_at) VALUES ('{p}','{p}',1,'h-{p}','2026-12-01T00:00:00.000Z','2026-12-01T00:00:00.000Z');
 INSERT INTO manifest_revisions(project_id,revision,hash,payload,base_commits,confirmed_at) VALUES ('{p}',1,'h-{p}','{}','{}','2026-12-01T00:00:00.000Z');
+INSERT INTO manifest_base_rebinds(project_id,revision,repository_id,from_commit,to_commit,recorded_at) VALUES ('{p}',1,'app','a','b','2026-12-01T00:00:00.000Z');
 INSERT INTO discoveries(id,project_id,created_at,payload) VALUES ('{p}-discovery','{p}','2026-12-01T00:00:00.000Z','{}');
 INSERT INTO project_events(project_id,sequence,event_id,envelope) VALUES ('{p}',1,'project:{p}:1','{"type":"orbit.executed","payload":{"id":"{p}-orbit"}}');
 INSERT INTO project_events(project_id,sequence,event_id,envelope) VALUES ('{p}',2,'project:{p}:2','{"type":"project.registered","payload":{"id":"not-an-orbit"}}');

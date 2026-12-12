@@ -720,6 +720,28 @@ async fn plan_bases(state: &AppState, ticket: &Ticket) -> Result<PlanBases, ApiE
             }
             Err(error) => Err(format!("repository inspection failed: {error}")),
         };
+        let base = match base {
+            Ok((base, Some(rebound))) => {
+                // A squash merge took the confirmed base out of main's
+                // history (luuna-154a): the manifest is unchanged, so its base
+                // moves to where main meets origin, recorded as an event.
+                state
+                    .store
+                    .lock()
+                    .map_err(internal)?
+                    .rebind_manifest_base(
+                        &ticket.project_id,
+                        manifest.revision,
+                        &repository.id,
+                        confirmed,
+                        &rebound,
+                    )
+                    .map_err(internal)?;
+                Ok(base)
+            }
+            Ok((base, None)) => Ok(base),
+            Err(reason) => Err(reason),
+        };
         bases.insert(repository.id.clone(), base);
     }
     Ok((manifest.hash, bases))
