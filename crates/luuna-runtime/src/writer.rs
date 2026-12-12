@@ -675,9 +675,9 @@ pub async fn list_plans(
 /// checkout's HEAD on the default branch, walked back past Luuna's
 /// store-only commits to no earlier than the confirmed base. A repository
 /// without one carries the reason, which refuses only a task that targets it.
-type PlanBases = (String, BTreeMap<String, Result<String, String>>);
+pub(crate) type PlanBases = (String, BTreeMap<String, Result<String, String>>);
 
-async fn plan_bases(state: &AppState, ticket: &Ticket) -> Result<PlanBases, ApiError> {
+pub(crate) async fn plan_bases(state: &AppState, ticket: &Ticket) -> Result<PlanBases, ApiError> {
     let (manifest, registrations) = {
         let store = state.store.lock().map_err(internal)?;
         let manifest = store
