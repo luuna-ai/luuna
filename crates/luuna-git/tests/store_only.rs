@@ -107,3 +107,28 @@ async fn any_other_change_after_the_base_moves_it() {
         .await
         .unwrap());
 }
+
+#[tokio::test]
+async fn developer_paths_between_names_changes_but_not_the_store() {
+    let inspector = GitInspector::default();
+    let (dir, base) = repository();
+    assert!(inspector
+        .developer_paths_between(dir.path(), &base, &base)
+        .await
+        .unwrap()
+        .is_empty());
+    commit(dir.path(), ".luuna/missions/issues.jsonl", "{}\n");
+    commit(dir.path(), "docs/notes.md", "notes\n");
+    let head = commit(dir.path(), "src/main.py", "print('moved')\n");
+    let mut paths = inspector
+        .developer_paths_between(dir.path(), &base, &head)
+        .await
+        .unwrap();
+    paths.sort();
+    assert_eq!(paths, ["docs/notes.md", "src/main.py"]);
+    // An unknown commit is an error, never "nothing changed".
+    assert!(inspector
+        .developer_paths_between(dir.path(), &base, &"f".repeat(40))
+        .await
+        .is_err());
+}

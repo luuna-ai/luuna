@@ -219,6 +219,11 @@ struct Ledger {
     consecutive_failures: usize,
 }
 
+/// The steward's record that a ticket's workflow stopped because the default
+/// branch changed the paths its plan writes: the ticket is scouted again, and
+/// unlike `autonomy.cycle_failed` it does not count toward pausing the project.
+const REPLAN_EVENT: &str = "autonomy.replan";
+
 fn ledger(state: &AppState, project: &str) -> Ledger {
     let events = state
         .store
@@ -226,7 +231,10 @@ fn ledger(state: &AppState, project: &str) -> Ledger {
         .ok()
         .and_then(|s| s.project_events_after(project, 0).ok())
         .unwrap_or_default();
-    let day_ago = chrono::Utc::now() - chrono::Duration::hours(24);
+    fold(&events, chrono::Utc::now() - chrono::Duration::hours(24))
+}
+
+fn fold(events: &[luuna_domain::EventEnvelope], day_ago: chrono::DateTime<chrono::Utc>) -> Ledger {
     let mut tracks: BTreeMap<String, Track> = BTreeMap::new();
     let mut adopted_last_day = 0;
     let mut consecutive_failures = 0;
@@ -287,6 +295,11 @@ fn ledger(state: &AppState, project: &str) -> Ledger {
                 track.waiting_plan = None;
                 track.workflow = None;
                 consecutive_failures += 1;
+            }
+            REPLAN_EVENT => {
+                track.scouting = None;
+                track.waiting_plan = None;
+                track.workflow = None;
             }
             "autonomy.scouting_interrupted" => {
                 track.cycles = track.cycles.saturating_sub(1);
@@ -630,6 +643,19 @@ async fn follow(
                     "autonomy.published",
                     json!({"ticket": ticket, "run": run_id,
                         "reason": "the workflow opened its pull request; merging is the developer's"}),
+                );
+            } else if events.iter().any(|e| e == "workflow.hands_off_stopped")
+                && stop_reason(state, run_id).contains(crate::writer::MAIN_CHANGED_WRITER_PATHS)
+            {
+                // Main moved under the plan's own paths (luuna-fbca): the plan
+                // is stale, not failed. Scout the ticket again; the new plan
+                // bases on the current code. Cycles per ticket still bound it.
+                record(
+                    state,
+                    project,
+                    REPLAN_EVENT,
+                    json!({"ticket": ticket, "run": run_id,
+                        "reason": format!("workflow {run_id} needs a new plan: {}", stop_reason(state, run_id))}),
                 );
             } else if events.iter().any(|e| e == "publication.failed")
                 || events.iter().any(|e| e == "workflow.hands_off_stopped")
@@ -1204,6 +1230,47 @@ mod tests {
         ] {
             assert!(changed.unwrap().contains("re-plan before repair"));
         }
+    }
+
+    #[test]
+    fn a_replan_frees_the_ticket_without_counting_a_failed_cycle() {
+        let event = |kind: &str, payload: Value| luuna_domain::EventEnvelope {
+            schema_version: "1".into(),
+            event_id: kind.into(),
+            sequence: 0,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            project_id: "project".into(),
+            run_id: String::new(),
+            event_type: kind.into(),
+            payload,
+        };
+        let day_ago = chrono::Utc::now() - chrono::Duration::hours(24);
+        let started = event(
+            "autonomy.scouting_started",
+            json!({"ticket": "t", "scouting": "s"}),
+        );
+        let approved = event("autonomy.approved", json!({"ticket": "t", "run": "w"}));
+        let replan = fold(
+            &[
+                started.clone(),
+                approved.clone(),
+                event(REPLAN_EVENT, json!({"ticket": "t", "run": "w"})),
+            ],
+            day_ago,
+        );
+        let track = &replan.tracks["t"];
+        assert!(track.workflow.is_none() && track.scouting.is_none());
+        assert_eq!(track.cycles, 1);
+        assert_eq!(replan.consecutive_failures, 0);
+        let failed = fold(
+            &[
+                started,
+                approved,
+                event("autonomy.cycle_failed", json!({"ticket": "t"})),
+            ],
+            day_ago,
+        );
+        assert_eq!(failed.consecutive_failures, 1);
     }
 
     #[test]

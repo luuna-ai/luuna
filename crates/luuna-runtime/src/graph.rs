@@ -255,6 +255,7 @@ pub(crate) async fn implement_graph(
                 &observation.head_commit,
                 &repository.default_branch,
                 &base,
+                &crate::writer::writer_paths(&plan, repository_id),
             )
             .await?;
             plan.base_commits.insert(repository_id.clone(), actual);
