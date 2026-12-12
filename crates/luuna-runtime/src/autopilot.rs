@@ -95,7 +95,13 @@ pub fn resume_on_start(state: &AppState) {
         return;
     };
     let mut pending = Vec::new();
+    let mut stranded = Vec::new();
     for run in runs {
+        // A restart lost the validation the runtime owed a candidate recorded
+        // after hands-off stopped (luuna-6bc5); start it again below.
+        if stranded_candidate(&store, &run.id).is_some() {
+            stranded.push(run.id.clone());
+        }
         let repair = crate::candidates::pending_repair(&store, &run.id);
         if run.metadata["kind"] != "workflow"
             || (!matches!(
@@ -119,6 +125,9 @@ pub fn resume_on_start(state: &AppState) {
         pending.push((run.id, settings));
     }
     drop(store);
+    for run_id in stranded {
+        after_settle(state, &run_id);
+    }
     for (run_id, settings) in pending {
         if let Ok(mut store) = state.store.lock() {
             let _ = store.append_event(
@@ -285,19 +294,28 @@ fn last_settings(store: &luuna_storage::Store, run_id: &str) -> Option<HandsOff>
 }
 
 /// The candidate a hands-off workflow whose driving stopped is waiting to
-/// have validated: the run is at `validating` with a pending candidate and no
-/// driver will come for it. Returns the validation request to make.
+/// have validated, so no driver will come for it: the run is at `validating`
+/// with a pending candidate, or a restart interrupted a candidate recorded
+/// after the stop before its validation finished. Returns the validation
+/// request to make.
 fn stranded_candidate(store: &luuna_storage::Store, run_id: &str) -> Option<CandidateRequest> {
     if settings_of(store, run_id).is_some() {
         return None;
     }
     let settings = last_settings(store, run_id)?;
     let run = store.get_run(run_id).ok()??;
-    if run.metadata["kind"] != "workflow" || run.state != RunState::Validating {
+    if run.metadata["kind"] != "workflow" {
         return None;
     }
     let evidence = store.current_candidate(run_id).ok()??;
-    if evidence.status != CandidateStatus::Pending {
+    let stranded = match (run.state, evidence.status) {
+        (RunState::Validating, CandidateStatus::Pending) => true,
+        (RunState::Interrupted, CandidateStatus::Interrupted) => {
+            recorded_after_stop(store, run_id, &evidence.candidate.hash)
+        }
+        _ => false,
+    };
+    if !stranded {
         return None;
     }
     Some(CandidateRequest {
@@ -307,6 +325,30 @@ fn stranded_candidate(store: &luuna_storage::Store, run_id: &str) -> Option<Cand
         provider: settings.provider,
         model: settings.model,
     })
+}
+
+/// Whether the candidate was recorded after hands-off driving last stopped,
+/// so it is a person's work the runtime validates, not one hands-off left.
+fn recorded_after_stop(store: &luuna_storage::Store, run_id: &str, hash: &str) -> bool {
+    let Ok(events) = store.events_after(run_id, 0) else {
+        return false;
+    };
+    let mut after_stop = false;
+    let mut recorded = false;
+    for event in events {
+        match event.event_type.as_str() {
+            STOPPED_EVENT => {
+                after_stop = true;
+                recorded = false;
+            }
+            HANDS_OFF_EVENT => after_stop = false,
+            "candidate.recorded" if after_stop && event.payload["candidate"]["hash"] == hash => {
+                recorded = true
+            }
+            _ => {}
+        }
+    }
+    after_stop && recorded
 }
 
 /// After a run's worker settles (luuna-6bc5): a candidate recorded on a

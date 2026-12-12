@@ -933,3 +933,62 @@ async fn loop_until_published(harness: &Harness, id: &str) -> Value {
         harness.events(id).await
     );
 }
+
+#[tokio::test]
+async fn a_restart_during_the_validation_after_a_stop_validates_the_repair_again() {
+    let mut harness = Harness::new().await;
+    let repo = Repo::new();
+    harness
+        .register(repo.path(), vec![check(SLOW_REGRESSION)])
+        .await;
+    let id = harness
+        .approve_hands_off_with("repair_after_release", json!({"max_attempts": 4}), Some(3))
+        .await;
+    harness
+        .wait_for_event(&id, "workflow.hands_off_stopped")
+        .await;
+    let hash = harness.candidate(&id).await["evidence"]["candidate"]["hash"].clone();
+    // The person's repair still fails its (slow) check.
+    fs::write(
+        harness.root.join("worktrees").join(&id).join("RELEASE"),
+        "once",
+    )
+    .unwrap();
+    let (status, repair) = harness
+        .request(
+            "POST",
+            &format!("/api/v1/runs/{id}/repair"),
+            Some(json!({"candidate_hash": hash, "provider": "test", "model": "synthetic"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{repair}");
+    harness
+        .wait_for_event(&id, "workflow.validation_started")
+        .await;
+    harness.restart().await;
+    // The runtime validates the interrupted candidate again, without
+    // automatic repair or publication: hands-off stays stopped.
+    let mut failed = Value::Null;
+    for _ in 0..2400 {
+        failed = harness.candidate(&id).await;
+        if failed["evidence"]["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(failed["evidence"]["status"], "failed", "{failed}");
+    assert_eq!(failed["evidence"]["candidate"]["revision"], 2, "{failed}");
+    assert_eq!(
+        harness
+            .payloads(&id, "workflow.validation_started")
+            .await
+            .len(),
+        2
+    );
+    let events = harness.events(&id).await;
+    assert!(
+        !events.iter().any(|e| e == "workflow.hands_off_resumed"),
+        "{events:?}"
+    );
+    assert_eq!(harness.pull_requests(), 0);
+}
